@@ -74,12 +74,13 @@ open build/Barista.xcodeproj
 
 ## Integration Configurations
 
-### Yaze
+### Yaze and Oracle of Secrets
 
-Configuration file: `.yaze-integration.json`
-- Defines paths and build information
-- Menu items configuration
-- Workflow settings
+Configuration file: `~/.config/barista/oracle.json`
+- One source for the Zelda items in the Triforce popup and the Barista dock
+- Project launcher, Mesen2 OOS app, z3ed, Main test ROM command, review URL,
+  source and notes folders
+- The yaze checkout path is `paths.yaze` (`~/src/hobby/yaze`)
 
 ### halext-org
 

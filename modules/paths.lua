@@ -77,7 +77,7 @@ function M.build_paths_table(config_dir, code_dir, profile_paths)
     menu_data      = config_dir .. "/data",
     workflow_data  = config_dir .. "/data/workflow_shortcuts.json",
     rom_doc        = code_dir .. "/docs/workflow/rom-hacking.org",
-    yaze           = code_dir .. "/yaze",
+    yaze           = code_dir .. "/hobby/yaze",
     afs            = code_dir .. "/afs",
     halext_org     = code_dir .. "/halext-org",
     halext_windows = code_dir .. "/halext-org/docs/BACKGROUND_AGENTS.md",

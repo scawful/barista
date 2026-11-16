@@ -168,6 +168,14 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   binding, `~/.config/barista/oracle.json` (`repo`, `version`, `project`,
   `project_launcher`, `evidence`, `test_instance`; override with
   `BARISTA_ORACLE_BINDING`), and never guesses a ROM from file times.
+- `oracle.json` is the one source for the 8 Zelda items shared by the dock
+  group and the Triforce popup. Extra keys: `mesen_app`, `z3ed`,
+  `main_test_command`, `review_url`, `source_dir`, `notes_dir`. Dock actions
+  read them with `plugins/oracle_triforce.sh get <key>`; Main test ROM runs
+  `oracle_triforce.sh launch_main_test`. Dock folder and app items cannot
+  expand variables, so their literal paths in `dock.json` mirror
+  `source_dir`, `notes_dir` and `mesen_app`: change both together. Repin the
+  Main test ROM in `main_test_command` only.
   `info` prints the rows:
   - Editing: the bound yaze project, when it was saved, and whether its ROM
     is the build's base. Click opens the project.

@@ -1,4 +1,42 @@
-# Sketchybar Control Panel V2 - Design Document
+# Barista Control Panel - Design Document
+
+## Current panel: SwiftUI (native/BaristaControlPanel)
+
+`bin/open_control_panel.sh` opens `~/.cache/barista-control-panel/Barista.app`
+(bundle `dev.barista.panel`, built by `scripts/barista_control_panel.sh bundle`)
+whenever it is built and the preference is native. `BARISTA_LEGACY_PANEL=1`
+opens the Objective-C V2 panel described further down. The rollback copy of the
+launcher from before the switch is
+`~/.config/barista/rollback/open_control_panel.sh.20261123.bak`.
+
+- **Window**: a normal window. Level `.normal`; never on all Spaces, never
+  floating or on top; `PanelWindow.swift` holds the policy and
+  `PanelWindowTests` checks it. One panel at a time: a second launch hands its
+  `--tab` to the running panel and exits.
+- **Four surfaces**, not tabs per settings file:
+  - **Style**: a live preview of the bar, a popup, and the dock. Click any
+    element for its overrides (glyph, widget color, weight). Theme cards and
+    ten design tokens (accent, bar surface, text, radius, height, density,
+    font, and more), each writing the `state.json` keys it owns
+    (`StyleTokens.swift`), with Reset to theme and one undo per edit.
+  - **Layout**: the bar's left, center, and right zones as chips you drag and
+    hide; Spaces, the Apple menu, and the dock as sections.
+  - **Keys**: shortcuts and launchers in one searchable list, with conflicts.
+  - **System**: health, maintenance, launch agents, logs, paths, and the raw
+    `state.json` editor, last and collapsed.
+- **Old tab ids** (`--tab appearance`, `widgets`, `shortcuts`, `debug`, …) map to
+  a surface in `Surface.from(tab:)`; unknown ids open Style.
+- **Checks**: `swift test --package-path native/BaristaControlPanel` (includes
+  offscreen renders of every surface); `scripts/barista_control_panel.sh
+  snapshot DIR` writes them as PNGs without opening a window;
+  `tests/test_open_control_panel_swift.sh` covers the launcher.
+- **Not wired yet**: Layout's zone order (`bar_layout`) is saved and previewed,
+  but the bar's Lua still places items itself.
+
+## Legacy: Sketchybar Control Panel V2 (Objective-C)
+
+The rest of this document describes the Objective-C panel, which is no longer
+the default. Its floating, all-Spaces window was dropped on purpose.
 
 ## Overview
 Modern, tabbed macOS configuration panel for Sketchybar with persistent window management and native API integration.

@@ -1,0 +1,147 @@
+{
+  "schema": "barista.oracle-rom-sources.v1",
+  "sources": [
+    {
+      "title": "Private Goron Mines \u00b7 Wave 1",
+      "rom": "goron-mines-wave1/oos_d6_wave1_compiled.sfc",
+      "sha256": "cdbc0dd84b1d710d82aed6160d8f75cd06335d52b5e216ea02d91e0ce8a36230",
+      "receipt": "handoffs/goron_mines_swarm_2026-11-23/WAVE1_RECEIPT.md",
+      "preview": {
+        "root": "scratch",
+        "file": "goron-mines-wave1/renders/goron_mines_wave1_proof.png",
+        "sha256": "76ce60ca90dd3923f83570ee3709b7882ce1ab7285b13d393a1d42fc04816d5e"
+      },
+      "baseline": "goron-mines-swarm-20261123/live_snapshot.sfc",
+      "baseline_sha256": "c352ef94b0d77bef659009b5f21f03ff4558093c51dd0fb5c54af9752b98b4b9"
+    },
+    {
+      "title": "Goron Mines \u00b7 Edited base",
+      "rom": "goron-mines-wave1/oos_d6_wave1_base.sfc",
+      "sha256": "0f2df25087c1c08c698bee25a479a4498a0a4b6865911d7b46fbe518f910d91f",
+      "receipt": "handoffs/goron_mines_swarm_2026-11-23/WAVE1_RECEIPT.md",
+      "baseline": "goron-mines-swarm-20261123/live_snapshot.sfc",
+      "baseline_sha256": "c352ef94b0d77bef659009b5f21f03ff4558093c51dd0fb5c54af9752b98b4b9",
+      "room": 120
+    },
+    {
+      "title": "Red Rock \u00b7 Canyon",
+      "rom": "red-rock-v2-20261123/red_rock/red_rock_v2.sfc",
+      "sha256": "c72d08bfc0161bae832803f6024909350c1a21473de0a94bd6d4eee02b451374",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_03_RED_ROCK_AND_CANYON_REDESIGN.md",
+      "preview": {
+        "root": "evidence",
+        "file": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_visuals/v2_red_rock_36_before_after.png",
+        "sha256": "bb353680d8330c0e515b163cb5210a414de156e95bf0d7fdef5aef42134aabe2"
+      },
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c"
+    },
+    {
+      "title": "Abyss Beach \u00b7 Lupo",
+      "rom": "red-rock-v2-20261123/abyss_lupo/abyss_lupo_v2.sfc",
+      "sha256": "0ced607704b4a94dbf9ae5fe382d33122e409292dc884f5fb9181ad478d29e52",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_04_ABYSS_BEACH_LUPO_REDESIGN.md",
+      "preview": {
+        "root": "evidence",
+        "file": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_visuals/v2_abyss_beach_76_before_after.png",
+        "sha256": "fa33dba54ac3afce13d61f07ea76d575a6f8888e3370de3541925fbe4cf7c949"
+      },
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c"
+    },
+    {
+      "title": "Garo Dojo \u00b7 Lava islands",
+      "rom": "red-rock-v2-20261123/garo_shrine/garo_shrine_v2.sfc",
+      "sha256": "a8954527f1a594135ac0209bd43eee38a97fa9aa3d04dc57c26f9d9eaeb77e1f",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_05_GARO_SHRINE_LAVA_REDESIGN.md",
+      "preview": {
+        "root": "evidence",
+        "file": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_visuals/v2_garo_dojo_3F_2x_before_after.png",
+        "sha256": "dcf0b9d23bc32a567082e0df27b2dbfd126bc2a2da8a01ed0a46604ec94a7b3f"
+      },
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c"
+    },
+    {
+      "title": "Red Rock \u00b7 Unified terrain prototype",
+      "rom": "red-rock-v2-20261123/unified/unified_red_rock_lupo_v2.sfc",
+      "sha256": "93d008c1917e7055a70635eac73261cf72bd347a07a10cc2827b74857308f599",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/V2_REAL_ROM_REDESIGN_PROPOSALS.md",
+      "preview": {
+        "root": "evidence",
+        "file": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_visuals/v2_unified_red_rock_36_3F_before_after.png",
+        "sha256": "b138acb0c7365c953b3cf91668690be8d408e88d0134ec32e118f5026383b96d"
+      },
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c"
+    },
+    {
+      "title": "Volcanic Bathhouse \u00b7 Interior prototype",
+      "rom": "red-rock-v2-20261123/world_life/proto_bathhouse_010D.sfc",
+      "sha256": "146c77d313e6a775be7ffa52e267f36545805560c9b1f634eb2e170d783de1ff",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_06_CREATIVE_MECHANICS_AND_LIVING_WORLD.md",
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c",
+      "room": 269
+    },
+    {
+      "title": "Goron Smithy \u00b7 Interior prototype",
+      "rom": "red-rock-v2-20261123/world_life/proto_smithy_013F.sfc",
+      "sha256": "825af1609ebfee2637ef5886dde55229181ff6cb7182ac1fff9db76869ed4141",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_06_CREATIVE_MECHANICS_AND_LIVING_WORLD.md",
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c",
+      "room": 289
+    },
+    {
+      "title": "Red Rock \u00b7 Terrain and living cast",
+      "rom": "red-rock-v2-20261123/world_life/world_life_v2.sfc",
+      "sha256": "158b9945bbf46fc0c23bed73193bd450516e8c27c7edc8ba946b716140f23c8e",
+      "receipt": "handoffs/red_rock_desert_overworld_swarm_2026-11-23/v2_06_CREATIVE_MECHANICS_AND_LIVING_WORLD.md",
+      "baseline": "red-rock-overworld-swarm-20261123/base_b83fc832.sfc",
+      "baseline_sha256": "b83fc8329bcb458ce02bca0eff7c525dbd087ce430d8cb16967f6fc6e5d2915c",
+      "room": 269
+    },
+    {
+      "title": "Sky \u00b7 Unified playable draft",
+      "rom": "sky-swarm-20261122/final-unified/oos_final_unified_playable.sfc",
+      "sha256": "3c8453fb4ca4625fc3be11f43f03cb687ff33ce7122f94a1a50f706be4caff52",
+      "receipt": "handoffs/sky_swarm_2026-11-22/CROSS_AGENT_INTEGRATION_PLAN.md",
+      "preview": {
+        "root": "scratch",
+        "file": "sky-swarm-20261122/final-unified/final_unified_integration_proof.png",
+        "sha256": "7efd7be2c6d890a63a171fc9b3827ecaa465af7dc1dc1df81d505b14575fba1f"
+      },
+      "baseline": "sky-swarm-20261122/base_rom_f81a22f4.sfc",
+      "baseline_sha256": "f81a22f41d16976f2e1e7ecd11d4178ec11eb7ff4ac2c946d1e868a6acf15704"
+    },
+    {
+      "title": "Glacia \u00b7 Ice chutes",
+      "rom": "glacia-twinrova-swarm-20261123/art_chutes/sandbox_build/out_chutes/oos168x.sfc",
+      "sha256": "326be7c5f4437232ead28b37744e2e24800b7f1ef4b00c38fc9e99cbe635775c",
+      "receipt": "glacia-twinrova-swarm-20261123/art_chutes/sandbox_build/out_chutes/oos168x.build.json",
+      "receipt_root": "scratch",
+      "room": 207
+    },
+    {
+      "title": "Menu expansion \u00b7 Unified playtest",
+      "rom": "menu-expansion-playtest-20261123/oos168x.sfc",
+      "sha256": "17a0a64bcf8bfd8f318a9cc6342fd81466acc221fb42158c64bc23999847af36",
+      "receipt": "menu-expansion-playtest-20261123/oos168x.build.json",
+      "receipt_root": "scratch"
+    },
+    {
+      "title": "Hall of Secrets \u00b7 Root Nexus rooms",
+      "rom": "claude-hos-minish-20261123/native/rnr1_native.sfc",
+      "sha256": "8623aab462c83a6e07998b7317ab01956253f0ab1a21f83237d0bd27dbdc8b51",
+      "receipt": "handoffs/hos_heartwood_network_2026-11-23.md",
+      "author": "Claude-rootnexus",
+      "preview": {
+        "root": "scratch",
+        "file": "claude-rootnexus-rooms-20261123/native/log_arrive.png",
+        "sha256": "23a535996e9477551d162ba5c5190a5aeb3a1aed73fe6f4b22437b4f75394139",
+        "label": "Owner screenshot \u00b7 Hollow-log room"
+      }
+    }
+  ]
+}

@@ -110,11 +110,11 @@ local function compact_ai_apps(rendered, theme)
 end
 
 local afs_app_names = {
-  ["menu.tools.afs_browser"] = true,
+  ["menu.tools.barista_files"] = true,
   ["menu.tools.cortex"] = true,
 }
 
--- With the agents widget on, its popup takes the AFS and AI launchers:
+-- With the agents widget on, its popup takes the Barista Files, Cortex, and AI launchers:
 -- `tools` sit beside Codex/Claude/Cursor, `apps` below the sessions and
 -- `workflows` (the Agentic AI extensions) in a child popup.
 local function split_agent_entries(rendered)
@@ -290,16 +290,17 @@ local function resolve_afs_studio_root(ctx, afs_root)
   return locator.resolve_afs_studio_root(ctx, afs_root)
 end
 
-local function resolve_afs_studio_launcher(ctx)
-  return locator.resolve_afs_studio_launcher(ctx)
-end
-
-local function resolve_afs_apps_launcher(ctx)
-  return locator.resolve_afs_apps_launcher(ctx)
-end
-
-local function resolve_afs_browser_app(ctx)
-  return locator.resolve_afs_browser_app(ctx)
+local function resolve_barista_files_app(ctx)
+  local use_global_apps = not (type(ctx) == "table" and ctx.use_global_apps == false)
+  local paths = type(ctx) == "table" and type(ctx.paths) == "table" and ctx.paths or nil
+  local home = os.getenv("HOME") or ""
+  return locator.resolve_path({
+    paths and paths.barista_files_app or nil,
+    type(ctx) == "table" and ctx.barista_files_app or nil,
+    use_global_apps and os.getenv("BARISTA_FILES_APP") or nil,
+    use_global_apps and (home ~= "" and (home .. "/Applications/Barista Files.app") or nil) or nil,
+    use_global_apps and "/Applications/Barista Files.app" or nil,
+  }, true)
 end
 
 local function resolve_stemforge_app(ctx)
@@ -440,10 +441,12 @@ local function build_prepared(ctx)
 
   local afs_root = select(1, resolve_afs_root(ctx))
   local studio_root = select(1, resolve_afs_studio_root(ctx, afs_root))
-  local afs_apps_launcher, afs_apps_launcher_ok = resolve_afs_apps_launcher(ctx)
-  local afs_studio_launcher, afs_studio_launcher_ok = resolve_afs_studio_launcher(ctx)
-  local afs_studio_bin, afs_studio_bin_ok = locator.resolve_afs_studio_binary(studio_root)
-  local afs_browser_app, afs_browser_ok = resolve_afs_browser_app(ctx)
+  local use_global_apps = not (type(ctx) == "table" and ctx.use_global_apps == false)
+  local barista_files_app, barista_files_app_ok = resolve_barista_files_app(ctx)
+  local barista_agent_script, barista_agent_ok = resolve_executable_path({
+    ctx.paths and ctx.paths.barista_agent_script or nil,
+    config_dir and (config_dir .. "/scripts/barista_agent.sh") or nil,
+  })
   local ghostty_app, ghostty_ok = locator.resolve_ghostty_app(ctx)
   local lm_studio_app, lm_studio_ok = locator.resolve_lm_studio_app(ctx)
   local chatgpt_app, chatgpt_ok = locator.resolve_chatgpt_app(ctx)
@@ -516,24 +519,26 @@ local function build_prepared(ctx)
   if not reload_action or reload_action == "" then
     reload_action = string.format("%q --reload", sketchybar_bin)
   end
-  local afs_action = ""
-  local afs_available = false
-  if afs_browser_app and afs_browser_ok then
-    afs_action = string.format("open %s", shell_quote(afs_browser_app))
-    afs_available = true
-  elseif afs_apps_launcher and afs_apps_launcher_ok then
-    afs_action = string.format("%s launch afs_studio", shell_quote(afs_apps_launcher))
-    afs_available = true
-  elseif afs_studio_launcher and afs_studio_launcher_ok then
-    afs_action = shell_quote(afs_studio_launcher)
-    afs_available = true
-  elseif afs_studio_bin and afs_studio_bin_ok then
-    if afs_studio_bin:match("%.app/?$") then
-      afs_action = string.format("open %s", shell_quote(afs_studio_bin))
-    else
-      afs_action = shell_quote(afs_studio_bin)
-    end
-    afs_available = true
+  local barista_files_url = ctx.paths and ctx.paths.barista_files_url or nil
+  local barista_files_action = ""
+  local barista_files_available = false
+  if barista_files_app and barista_files_app_ok then
+    barista_files_action = string.format("open %s", shell_quote(barista_files_app))
+    barista_files_available = true
+  elseif barista_agent_script and barista_agent_ok then
+    barista_files_action = string.format("%s files", shell_quote(barista_agent_script))
+    barista_files_available = true
+  elseif type(barista_files_url) == "string" and barista_files_url ~= "" then
+    barista_files_action = type(ctx.open_url) == "function"
+      and ctx.open_url(barista_files_url)
+      or string.format("open %s", shell_quote(barista_files_url))
+    barista_files_available = true
+  elseif type(ctx.open_url) == "function" then
+    barista_files_action = ctx.open_url("barista-files://hub")
+    barista_files_available = true
+  elseif use_global_apps and ctx.open_url ~= false and (not ctx.paths or ctx.paths.barista_files_url ~= false) then
+    barista_files_action = string.format("open %s", shell_quote("barista-files://hub"))
+    barista_files_available = true
   end
   local ghostty_action = ""
   if ghostty_app and ghostty_ok then
@@ -590,14 +595,14 @@ local function build_prepared(ctx)
 
   local base_items = {
     {
-      id = "afs_browser",
-      label = "AFS Browser",
-      icon = "󰈙",
+      id = "barista_files",
+      label = "Barista Files",
+      icon = "󰉋",
       icon_color = tc("SAPPHIRE"),
       section = "apps",
-      action = afs_action,
-      shortcut_action = "launch_afs_browser",
-      available = afs_available,
+      action = barista_files_action,
+      shortcut_action = "launch_barista_files",
+      available = barista_files_available,
       default_enabled = true,
     },
     {

@@ -2080,7 +2080,7 @@ rules_expected_json() {
   {"label":"About This Mac","app":"System Information","title":"About This Mac","sub_layer":"normal"},
   {"label":"Emacs","app":"^Emacs$","sub_layer":"normal"},
   {"label":"Mesen","app":"^(Mesen|Mesen2.*)$","sub_layer":"below"},
-  {"label":"Yaze","app":"^Yaze$","sub_layer":"below"},
+  {"label":"Yaze","app":"^[Yy]aze$","sub_layer":"below"},
   {"label":"Oracle manager","app":"^oracle_manager_gui$","sub_layer":"normal"},
   {"label":"Alfred","app":"^Alfred$","sub_layer":"normal"},
   {"label":"Raycast","app":"^Raycast$","sub_layer":"normal"},

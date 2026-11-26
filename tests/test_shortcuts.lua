@@ -206,14 +206,13 @@ end)
 run_test("shortcuts.list_declared: documentation catalog is machine-independent", function()
   local declared = shortcuts.list_declared()
   assert_equal(#declared, #shortcuts.global, "declared catalog should include every global shortcut")
-  local found_z3ed = false
+  local found_conditional = false
   for _, shortcut in ipairs(declared) do
-    if shortcut.action == "launch_z3ed" then
-      found_z3ed = true
-      assert_equal(shortcut.requires, "z3ed", "declared shortcut should retain availability metadata")
+    if shortcut.action == "toggle_task_source_popup" or shortcut.requires == "window_manager" then
+      found_conditional = found_conditional or shortcut.requires ~= nil
     end
   end
-  assert_true(found_z3ed, "declared catalog should retain conditional shortcuts")
+  assert_true(found_conditional, "declared catalog should retain conditional shortcuts and their availability metadata")
 end)
 
 run_test("shortcuts.get_command: window display moves route through yabai_control", function()
@@ -247,27 +246,14 @@ run_test("shortcuts.get_command: open_terminal prefers Ghostty-style launch", fu
   end
 end)
 
-run_test("shortcuts.get: launch_z3ed is exposed when z3ed is available", function()
-  local command = shortcuts.get_command("launch_z3ed")
-  if command == "" then
-    print("    ⊘ launch_z3ed unavailable in this environment")
-    assert_true(true, "skipped — z3ed not resolved")
-    return
-  end
-
-  local shortcut = shortcuts.get("launch_z3ed")
-  assert_true(shortcut ~= nil, "launch_z3ed shortcut should be listed")
-  assert_equal(shortcut.symbol, "⌘⌥Z", "launch_z3ed symbol")
-  assert_true(
-    command:match("Ghostty") ~= nil or command:match("Terminal") ~= nil,
-    "launch_z3ed should launch through Ghostty or Terminal fallback"
-  )
-  assert_true(command:match("z3ed") ~= nil, "launch_z3ed should invoke z3ed")
-  if command:match("Ghostty") ~= nil then
-    assert_true(command:match("mkdir") ~= nil, "launch_z3ed should be debounced")
-    assert_true(command:match("bash %-lc '") ~= nil, "launch_z3ed should pass a literal bash payload")
-    assert_true(command:match("%$lock_dir") ~= nil, "launch_z3ed should preserve lock_dir for bash")
-  end
+run_test("shortcuts.get: cmd+alt+Z opens the Oracle yaze hub popup (2026-11-16)", function()
+  local shortcut = shortcuts.get("toggle_oracle_hub")
+  assert_true(shortcut ~= nil, "toggle_oracle_hub shortcut should be listed")
+  assert_equal(shortcut.symbol, "⌘⌥Z", "toggle_oracle_hub symbol")
+  local command = shortcuts.get_command("toggle_oracle_hub")
+  assert_true(command:find("invoke_popup_click.sh", 1, true) ~= nil, "hub shortcut should open a popup")
+  assert_true(command:find("triforce", 1, true) ~= nil, "hub shortcut should target the triforce popup")
+  assert_nil(shortcuts.get("launch_z3ed"), "launch_z3ed shortcut should be gone")
 end)
 
 run_test("shortcuts.list_declared: includes agentic launchers and direct space shortcuts", function()

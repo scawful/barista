@@ -10,7 +10,7 @@ BIN_DIR="$TMP_DIR/bin"
 EXPECTED_JSON='[
   {"label":"Finder","app":"^Finder$","sub_layer":"normal"},
   {"label":"Barista","app":"^Barista$","sub_layer":"normal"},
-  {"label":"Yaze","app":"^Yaze$","sub_layer":"below"},
+  {"label":"Yaze","app":"^[Yy]aze$","sub_layer":"below"},
   {"label":"Mesen","app":"^(Mesen|Mesen2.*)$","sub_layer":"below"},
   {"label":"Cortex","app":"^Cortex$","sub_layer":"normal"}
 ]'
@@ -20,8 +20,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-grep -Fq 'yabai -m rule --add app="^Yaze$" manage=off sub-layer=below' "$YABAIRC" || {
-  echo "FAIL: shipped yabairc must keep Yaze below unrelated windows" >&2
+grep -Fq 'yabai -m rule --add label="yaze-window-policy" app="^[Yy]aze$" manage=off sub-layer=below sticky=off' "$YABAIRC" || {
+  echo "FAIL: shipped yabairc must keep the Yaze editor floating below unrelated windows" >&2
   exit 1
 }
 grep -Fq 'yabai -m rule --add app="^(Mesen|Mesen2.*)$" manage=off sub-layer=below' "$YABAIRC"
@@ -38,7 +38,7 @@ case "$*" in
 [
   {"app":"^Finder$","title":"","manage":false,"sub-layer":"below"},
   {"app":"^Barista$","title":"","manage":false,"sub-layer":"normal"},
-  {"app":"^Yaze$","title":"","manage":false,"sub-layer":"below"},
+  {"app":"^[Yy]aze$","title":"","manage":false,"sub-layer":"below","sticky":false},
   {"app":"^(Mesen|Mesen2.*)$","title":"","manage":false,"sub-layer":"below"}
 ]
 JSON

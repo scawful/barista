@@ -2,11 +2,19 @@
 
 ## Issues Fixed
 
+### Yaze stacks normally on its own Space (November 2026)
+
+The named `yaze-window-policy` rule matches the standard Yaze editor
+(`^[Yy]aze$`). Its `manage=off sub-layer=normal sticky=off` settings let its
+windows float, rise when focused, and stay on their assigned Space. To apply
+the policy to open standard Yaze windows, use
+`yabai -m rule --apply yaze-window-policy`.
+
 ### Emacs covering Yaze despite focus (October 2026)
 
 If Emacs remains above a focused Yaze window, compare `sub-layer` before
-changing sticky state. A legacy Emacs rule used `normal`, while Yaze uses
-`below`, the tiled-window layer. The labeled `emacs-window-layer` rule now
+changing sticky state. Older Yaze sessions may still use `below`. The
+labeled `emacs-window-layer` rule
 uses `sub-layer=below sticky=off`. Apply `yabai -m window <id> --sub-layer below`
 to an existing Emacs window; this preserves its frame, Space, and tiled/floating
 state. Do not restart the apps or reapply the floating rule to existing windows.

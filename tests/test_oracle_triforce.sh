@@ -135,6 +135,30 @@ if [ -s "$SKETCHYBAR_LOG" ] || [ -s "$STATUS_LOG" ]; then
   exit 1
 fi
 
+# Main test row runs oracle.json main_test_command, nothing else.
+MAIN_LOG="$TMP_DIR/main.log"
+cat > "$TMP_DIR/oracle.json" <<EOF
+{"repo":"/tmp","version":168,"source_dir":"~/src/hobby/oracle-of-secrets","main_test_command":"printf 'main\\n' > '$MAIN_LOG'"}
+EOF
+BARISTA_ORACLE_BINDING="$TMP_DIR/oracle.json" "$SCRIPT" launch_main_test
+if [ "$(cat "$MAIN_LOG" 2>/dev/null)" != "main" ]; then
+  echo "FAIL: Main test action should run oracle.json main_test_command" >&2
+  exit 1
+fi
+if BARISTA_ORACLE_BINDING="$TMP_DIR/missing.json" "$SCRIPT" launch_main_test >"$TMP_DIR/missing-main.out" 2>&1; then
+  echo "FAIL: missing oracle.json should fail explicitly" >&2
+  exit 1
+fi
+# `get` expands ~ and fails on a missing key.
+if [ "$(BARISTA_ORACLE_BINDING="$TMP_DIR/oracle.json" "$SCRIPT" get source_dir)" != "$HOME/src/hobby/oracle-of-secrets" ]; then
+  echo "FAIL: get should print the ~-expanded oracle.json value" >&2
+  exit 1
+fi
+if BARISTA_ORACLE_BINDING="$TMP_DIR/oracle.json" "$SCRIPT" get missing_key >/dev/null 2>&1; then
+  echo "FAIL: get should fail for a missing key" >&2
+  exit 1
+fi
+
 # Hover remains cheap and never invokes the Oracle status producer.
 run_plugin mouse.entered
 grep -Fq $'ARG\tbackground.drawing=on' "$SKETCHYBAR_LOG" || {
@@ -180,11 +204,7 @@ grep -Fqx "$EXPECTED_REPO_PATH"$'\tstatus-json --barista' "$STATUS_LOG" || {
 for expected in \
   $'ARG\tlabel=M0*' \
   $'ARG\ticon.color=0xfff9e2af' \
-  $'ARG\toracle.triforce.header' \
-  $'ARG\toracle.triforce.play.launch_test' \
-  $'ARG\tlabel=Dev build' \
-  $'ARG\toracle.triforce.play.play_status' \
-  $'ARG\tlabel=oos168x ready '; do
+  $'ARG\toracle.triforce.header'; do
   grep -Fqx "$expected" "$SKETCHYBAR_LOG" || {
     echo "FAIL: missing batched refresh argument: $expected" >&2
     exit 1
@@ -192,7 +212,8 @@ for expected in \
 done
 # Popup rows are static: the refresh no longer rewrites ROM, focus or
 # continue labels, so the popup keeps its width.
-for retired in oracle.triforce.rom oracle.triforce.focus oracle.triforce.play.continue; do
+for retired in oracle.triforce.rom oracle.triforce.focus oracle.triforce.play.continue \
+  oracle.triforce.play.launch_test oracle.triforce.play.play_status; do
   if grep -Fqx $'ARG\t'"$retired" "$SKETCHYBAR_LOG"; then
     echo "FAIL: refresh should not update retired row: $retired" >&2
     exit 1

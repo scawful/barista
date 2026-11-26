@@ -455,6 +455,36 @@ local function afs_studio_action()
   })
 end
 
+local function resolve_barista_files_app(opts)
+  local use_global_apps = not (type(opts) == "table" and opts.use_global_apps == false)
+  local state_paths = type(opts) == "table"
+    and type(opts.state) == "table"
+    and type(opts.state.paths) == "table"
+    and opts.state.paths
+    or nil
+  local explicit = (type(opts) == "table" and type(opts.paths) == "table" and opts.paths.barista_files_app)
+    or (type(opts) == "table" and opts.barista_files_app)
+    or (state_paths and state_paths.barista_files_app)
+  return locator.resolve_path({
+    explicit,
+    use_global_apps and os.getenv("BARISTA_FILES_APP") or nil,
+    use_global_apps and (HOME ~= "" and (HOME .. "/Applications/Barista Files.app") or nil) or nil,
+    use_global_apps and "/Applications/Barista Files.app" or nil,
+  }, true)
+end
+
+local function barista_files_action()
+  local app, app_ok = resolve_barista_files_app(shared_opts)
+  if app_ok and app and app ~= "" then
+    return open_path_command(app)
+  end
+  local agent_script = CONFIG_DIR .. "/scripts/barista_agent.sh"
+  if locator.path_is_executable(agent_script) then
+    return script_action(agent_script, "files")
+  end
+  return open_path_command("barista-files://hub")
+end
+
 local function afs_labeler_action()
   local afs_root = select(1, locator.resolve_afs_root(shared_opts))
   local studio_root = select(1, locator.resolve_afs_studio_root(shared_opts, afs_root))
@@ -543,6 +573,13 @@ shortcuts.global = {
   },
   {
     mods = {"cmd", "alt"},
+    key = "e",
+    action = "open_barista_files",
+    desc = "Open Barista Files",
+    symbol = "⌘⌥E"
+  },
+  {
+    mods = {"cmd", "alt"},
     key = "d",
     action = "open_task_focus",
     desc = "Open Task Focus",
@@ -587,10 +624,9 @@ shortcuts.global = {
   {
     mods = {"cmd", "alt"},
     key = "z",
-    action = "launch_z3ed",
-    desc = "Launch z3ed",
-    symbol = "⌘⌥Z",
-    requires = "z3ed"
+    action = "toggle_oracle_hub",
+    desc = "Oracle yaze hub (proposals, edit, play)",
+    symbol = "⌘⌥Z"
   },
   {
     mods = {"cmd", "alt"},
@@ -750,6 +786,9 @@ shortcuts.actions = setmetatable({
   toggle_keyboard_overlay = script_action(CONFIG_DIR .. "/scripts/open_keyboard_overlay.sh"),
   -- The arrow keys move through the bar's popups until Esc (barista-agent).
   navigate_menus = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "menus"),
+  -- Barista Files.app: its front window, or a new one at Home.
+  open_barista_files = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "files"),
+  open_agent_hub = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "hub"),
 
   -- Yabai
   toggle_yabai_shortcuts = script_action(SCRIPTS_DIR .. "/toggle_shortcuts.sh", "toggle"),
@@ -846,10 +885,8 @@ shortcuts.actions = setmetatable({
       else
         val = ""
       end
-    elseif key == "launch_afs_browser" then
-      local app = select(1, locator.resolve_afs_browser_app(shared_opts))
-      local cmd = open_app_command(app, "")
-      val = (cmd ~= "") and cmd or afs_studio_action()
+    elseif key == "launch_barista_files" or key == "launch_afs_browser" then
+      val = barista_files_action()
     elseif key == "launch_afs_studio" then
       val = afs_studio_action()
     elseif key == "launch_afs_labeler" then
@@ -864,6 +901,8 @@ shortcuts.actions = setmetatable({
       val = get_yaze_action()
     elseif key == "launch_z3ed" then
       val = get_z3ed_action()
+    elseif key == "toggle_oracle_hub" then
+      val = script_action(SCRIPTS_DIR .. "/invoke_popup_click.sh", "triforce")
     else
       local focus_index = key:match("^focus_space_(%d+)$")
       if focus_index then
@@ -921,11 +960,16 @@ function shortcuts.get(action_name)
   return nil
 end
 
+local symbol_action_aliases = {
+  launch_barista_files = "open_barista_files",
+}
+
 -- Get shortcut symbol for display
 function shortcuts.get_symbol(action_name)
+  local target_action = symbol_action_aliases[action_name] or action_name
   local symbols = {}
   for _, shortcut in ipairs(all_shortcuts()) do
-    if shortcut.action == action_name and shortcut.symbol then
+    if shortcut.action == target_action and shortcut.symbol then
       table.insert(symbols, shortcut.symbol)
     end
   end

@@ -156,7 +156,7 @@ local function get_layout(ctx)
   if agents_enabled then
     local agents_script = PLUGIN_DIR .. "/agents.sh"
     local lmstudio_script = PLUGIN_DIR .. "/lmstudio_model.sh"
-    local agents_session_rows = 8
+    local agents_session_rows = 4
     table.insert(layout, factory.create_item("agents", optional_display_props(icon_only_label({
       position = "left",
       drawing = true,
@@ -202,7 +202,8 @@ local function get_layout(ctx)
       { id = "codex", label = "Codex", action = "open -b com.openai.codex" },
       { id = "claude", label = "Claude", action = "open -b com.anthropic.claudefordesktop" },
       { id = "cursor", label = "Cursor", action = "open -a Cursor" },
-      { id = "gemini", label = "Gemini" },
+      { id = "agy", label = "Antigravity", action = "open -b com.google.antigravity" },
+      { id = "local", label = "Local AI", action = "open -b ai.elementlabs.lmstudio" },
     }
     for _, tool in ipairs(agent_tools) do
       table.insert(layout, add_agent("agents.tool." .. tool.id, {

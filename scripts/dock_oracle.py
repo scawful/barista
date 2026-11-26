@@ -49,7 +49,7 @@ from pathlib import Path
 
 BINDING = Path(os.environ.get("BARISTA_ORACLE_BINDING") or "~/.config/barista/oracle.json").expanduser()
 BUILD_ACTION = "Build ROM"
-EDIT_ACTION = "Edit Oracle Project"
+EDIT_ACTION = "Yaze OoS"
 SOCKET_DIR = Path(os.environ.get("BARISTA_MESEN_SOCKET_DIR", "/tmp"))
 REPORTS = Path(os.environ.get("BARISTA_ORACLE_REPORTS")
                or "~/Library/Logs/sketchybar-barista/oracle-tests").expanduser()
@@ -373,10 +373,41 @@ def mesen_rows(binding: Binding, play: dict) -> list[dict]:
     return rows
 
 
+def binding_freshness_rows() -> list[dict]:
+    """Surface stale Main-test / editor pins in the dock info popover."""
+    sync = Path(__file__).resolve().parent / "oracle_binding_sync.py"
+    if not sync.is_file():
+        return []
+    try:
+        spec = importlib.util.spec_from_file_location("oracle_binding_sync", sync)
+        if spec is None or spec.loader is None:
+            return []
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        data = module.load_binding()
+        checks = module.audit(data)
+    except (OSError, SystemExit, AttributeError, TypeError, ValueError):
+        return []
+    rows = []
+    for check in checks:
+        if check.ok and check.tone == "ok":
+            continue
+        if check.id not in {"main_test", "editor", "oracle_symlink", "mesen_launcher", "main_test_label", "mesen_app"}:
+            continue
+        rows.append({
+            "title": check.title,
+            "detail": check.detail or ("fresh" if check.ok else "refresh oracle binding"),
+            "tone": check.tone if not check.ok else "warn",
+            "run": f"{shlex.quote(str(Path(__file__).resolve().parent / 'oracle_binding_sync.py'))} audit",
+        })
+    return rows
+
+
 def status_rows(binding: Binding, status: dict, play: dict | None, now: float) -> list[dict]:
     paths = status.get("paths") or {}
     tracker = paths.get("tracker") or (status.get("tracker") or {}).get("path")
     out = [row for row in (editing_row(binding, now), built_row(binding, now), testing_row(binding, now)) if row]
+    out += binding_freshness_rows()
     if play is not None:
         out += mesen_rows(binding, play)
 

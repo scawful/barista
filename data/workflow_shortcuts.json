@@ -14,6 +14,11 @@
           "action": "open_control_panel"
         },
         {
+          "keys": "⌘⌥E",
+          "description": "Open Barista Files",
+          "action": "open_barista_files"
+        },
+        {
           "keys": "⌘⌥D",
           "description": "Open Task Focus",
           "action": "open_task_focus"
@@ -46,9 +51,8 @@
         },
         {
           "keys": "⌘⌥Z",
-          "description": "Launch z3ed",
-          "action": "launch_z3ed",
-          "requires": "z3ed"
+          "description": "Oracle yaze hub (proposals, edit, play)",
+          "action": "toggle_oracle_hub"
         },
         {
           "keys": "⌘⌥O",

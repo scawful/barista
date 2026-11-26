@@ -132,7 +132,7 @@ local function rom_hacking_items(ctx)
     return ctx.integrations.yaze.create_menu_items(ctx)
   end
   local yaze_repo = select(1, locator.resolve_yaze_dir(ctx))
-    or (resolve_code_dir(ctx) .. "/yaze")
+    or (resolve_code_dir(ctx) .. "/hobby/yaze")
   local repo_ok = path_exists(yaze_repo, true)
   local yaze_app = resolve_yaze_app(ctx)
   local yaze_launcher = resolve_yaze_launcher()
@@ -513,6 +513,28 @@ function menu.render_all_menus(ctx)
     })
   end
 
+  table.insert(apple_menu_items, {
+    type = "item",
+    name = "menu.tools.barista.files",
+    icon = "󰉋",
+    label = "Barista Files",
+    action = ctx.call_script(CONFIG_DIR .. "/scripts/barista_agent.sh", "files"),
+    shortcut = "⌘⌥E",
+  })
+  table.insert(apple_menu_items, {
+    type = "item",
+    name = "menu.tools.barista.hub",
+    icon = "󰚩",
+    label = "Agent Hub",
+    action = ctx.call_script(CONFIG_DIR .. "/scripts/barista_agent.sh", "hub"),
+  })
+  table.insert(apple_menu_items, {
+    type = "item",
+    name = "menu.tools.barista.chat",
+    icon = "󰭹",
+    label = "Agent Chat",
+    action = ctx.call_script(CONFIG_DIR .. "/scripts/barista_agent.sh", "chat"),
+  })
   table.insert(apple_menu_items, {
     type = "item",
     name = "menu.tools.barista.config",

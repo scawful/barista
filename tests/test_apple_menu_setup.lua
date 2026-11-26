@@ -125,11 +125,11 @@ run_test("apple_menu_enhanced: actionable popup rows get hover scripts by defaul
       hover_script_cmd = "/tmp/popup_hover",
       rendered = {
         {
-          name = "apple_menu.apps.afs_browser",
-          label = "AFS Browser",
-          icon = "󰈙",
+          name = "apple_menu.apps.barista_files",
+          label = "Barista Files",
+          icon = "󰉋",
           section = "apps",
-          action = "open /tmp/afs",
+          action = "open /tmp/barista-files",
         },
       },
       sections = { apps = { id = "apps", label = "Apps" } },
@@ -139,16 +139,16 @@ run_test("apple_menu_enhanced: actionable popup rows get hover scripts by defaul
     end,
   })
 
-  local afs_item = nil
+  local files_item = nil
   for _, entry in ipairs(added) do
-    if entry.name == "apple_menu.apps.afs_browser" then
-      afs_item = entry
+    if entry.name == "apple_menu.apps.barista_files" then
+      files_item = entry
       break
     end
   end
 
-  assert_true(afs_item ~= nil, "AFS Browser row should be added")
-  assert_equal(afs_item.props.script, "/tmp/popup_hover", "actionable popup rows should attach hover highlight by default")
+  assert_true(files_item ~= nil, "Barista Files row should be added")
+  assert_equal(files_item.props.script, "/tmp/popup_hover", "actionable popup rows should attach hover highlight by default")
 end)
 
 run_test("apple_menu_enhanced: missing rows keep explicit recovery actions", function()
@@ -197,11 +197,11 @@ run_test("apple_menu_enhanced: missing rows keep explicit recovery actions", fun
       hover_script_cmd = nil,
       rendered = {
         {
-          name = "apple_menu.apps.build_afs_browser",
-          label = "Build AFS Browser",
-          icon = "󰈙",
+          name = "apple_menu.apps.build_barista_files",
+          label = "Build Barista Files",
+          icon = "󰉋",
           section = "apps",
-          action = "osascript -e 'display notification \"Need rebuild\" with title \"Barista\"'; open /tmp/afs",
+          action = "osascript -e 'display notification \"Need rebuild\" with title \"Barista\"'; open /tmp/barista-files",
           missing = true,
         },
       },
@@ -212,16 +212,16 @@ run_test("apple_menu_enhanced: missing rows keep explicit recovery actions", fun
     end,
   })
 
-  local afs_item = nil
+  local files_item = nil
   for _, entry in ipairs(added) do
-    if entry.name == "apple_menu.apps.build_afs_browser" then
-      afs_item = entry
+    if entry.name == "apple_menu.apps.build_barista_files" then
+      files_item = entry
       break
     end
   end
 
-  assert_true(afs_item ~= nil, "Build AFS Browser row should be added")
-  assert_true((afs_item.props.click_script or ""):find("Need rebuild", 1, true) ~= nil, "missing rows with explicit actions should keep their recovery action")
+  assert_true(files_item ~= nil, "Build Barista Files row should be added")
+  assert_true((files_item.props.click_script or ""):find("Need rebuild", 1, true) ~= nil, "missing rows with explicit actions should keep their recovery action")
 end)
 
 run_test("apple_menu_enhanced: AI Apps renders as one child whose actions close both levels", function()

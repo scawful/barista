@@ -338,8 +338,11 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   shows what opens the file and changes it the same ways.
   Return renames in place, as in Finder: the name up to its extension is
   selected, so typing keeps `.asm`; ⌘O, ⌘↓, or a double-click opens. The
-  folder shows as a list, icons, or columns (⌥⌘1–3, since ⌘1–9 pick tabs;
-  the toolbar picker; or View on the empty-space menu, beside Sort By). In columns the shown folder is
+  folder shows as a list, icons, columns, or a gallery (⌥⌘1–4, since ⌘1–9 pick tabs;
+  the toolbar picker; or View on the empty-space menu, beside Sort By). The
+  gallery is one large picture over a strip of thumbnails. Thumbnails can be
+  natural, rounded, square, or circles (⋯ ▸ Picture Thumbnails), and Icons
+  Follow Window Width scales icons with the window. In columns the shown folder is
   the live column, so search, file operations, and git work as in the list;
   the folders above it (from Home, or the root outside it) are columns to
   its left, a selected folder's contents a column to its right, → enters
@@ -350,11 +353,34 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   Path (relative to the enclosing git repo or worktree). Right-click on empty
   space for the folder's own menu. Name clashes keep both (`name 2`), copies
   are `name copy`, and a failed operation shows an alert. The Finder tile
-  opens it (⌥-click opens Finder; `files_browser: "finder"` turns this off),
-  as do Browse in Barista Files on any folder callout or file, a folder
-  tile's Open, and a folder parked on the shelf. While a
-  Files or viewer window is open the agent is a regular app, so ⌘Tab
-  reaches it; it goes back to an accessory when the last one closes.
+  always opens Finder. Barista Files opens from its own tile, ⌘⌥E, the
+  bar's menu (Barista Files, Agent Hub), Browse in Barista Files on any
+  folder callout or file, a folder tile's Open (`files_browser: "finder"`
+  sends those to Finder), and a folder parked on the shelf. While a viewer
+  window (or, without Barista Files.app, a Files window) is open the agent
+  is a regular app, so ⌘Tab reaches it; it goes back to an accessory when
+  the last one closes.
+- Barista Files is its own app: `scripts/barista_agent.sh build` installs
+  the same binary again as `~/Applications/Barista Files.app` (bundle
+  `dev.barista.files`, its own icon from `scripts/barista_files_icon.swift`),
+  so it has its own name in the Dock, ⌘Tab, the menu bar, and yabai, apart
+  from Finder and the dock agent. While it is installed the agent forwards
+  every browse request to it. Requests are `barista-files://` URLs that
+  anything can `open`: `browse?path=P[&new=1]`, `show?path=P&note=TEXT&from=NAME`,
+  and `hub`. Agents show the user a file with
+  `scripts/barista_agent.sh show PATH --note TEXT --from NAME`: it opens in
+  a new tab with the preview and a banner, and is listed under Shown to You.
+- The Agent Hub (⇧⌘J, or the sidebar's first row) replaces the listing with
+  AFS activity, handoffs, docs to review, agent sessions, and token use from
+  `scripts/agent_hub.py`; the sidebar row counts what needs you.
+- Tabs tear off: drag one down out of the strip for a new window, or onto
+  another Barista Files window to join its tabs. Pictures, web links, and
+  text dropped or pasted (⌘V) into a folder become files. A drop on a file
+  goes to the folder shown; a drop on a folder goes into it.
+- Window ▸ Tile Windows in Columns (⌥⌘T) sets the Files windows on the
+  front window's screen side by side in equal columns, inside yabai's bar,
+  padding, and gap; on a space yabai tiles it only balances. New Window
+  Beside (⌥⌘N) opens the shown folder in a second column.
 - Inside a git repo, each changed file in the list carries a letter (M, A,
   D, R, ? untracked, U conflicted) and folders that hold changes a dot. The
   sidebar's Repository section shows the branch, change count, and
@@ -426,7 +452,7 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   done for a recipient through `afs messages ack --done`. That entry needs
   the `afs` CLI, found through `AFS_ROOT`, `PATH`, or the usual checkouts.
 - A folder with `tasks.org` or `tasks.md` at its top is a workspace, and
-  shows as a board instead of a listing (⌥⌘4, or the first view segment;
+  shows as a board instead of a listing (⌥⌘0, or the first view segment;
   any other view leaves it, and each workspace you enter starts on it).
   Make Workspace Here, on the empty-space menu, adds `tasks.org` and
   `notes` and `ideas` folders. Tasks come from the org and Markdown files

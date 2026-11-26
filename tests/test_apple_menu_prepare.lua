@@ -113,7 +113,8 @@ run_test("apple_menu.prepare: expands approved app launchers and keeps Oracle ou
   local root = make_temp_dir("apple_menu_prepare_dedup")
   local config_dir = root .. "/config"
   local code_dir = root .. "/code"
-  local browser_app = root .. "/apps/afs-browser.app"
+  local barista_files_app = root .. "/apps/Barista Files.app"
+  local legacy_browser_app = root .. "/apps/afs-browser.app"
   local studio_root = root .. "/afs_suite"
   local studio_launcher = root .. "/bin/afs-studio"
   local cortex_bin = root .. "/bin/cortex"
@@ -128,7 +129,8 @@ run_test("apple_menu.prepare: expands approved app launchers and keeps Oracle ou
 
   mkdir(config_dir .. "/bin")
   mkdir(code_dir .. "/lab")
-  mkdir(browser_app)
+  mkdir(barista_files_app)
+  mkdir(legacy_browser_app)
   mkdir(studio_root)
   mkdir(root .. "/bin")
   mkdir(lm_studio_app)
@@ -149,7 +151,8 @@ run_test("apple_menu.prepare: expands approved app launchers and keeps Oracle ou
 
   local prepared = apple_menu.prepare(build_ctx(root, {
     paths = {
-      afs_browser_app = browser_app,
+      barista_files_app = barista_files_app,
+      afs_browser_app = legacy_browser_app,
       afs_studio = studio_root,
       afs_studio_launcher = studio_launcher,
       cortex_bin = cortex_bin,
@@ -179,9 +182,11 @@ run_test("apple_menu.prepare: expands approved app launchers and keeps Oracle ou
     end
   end
 
-  assert_true(by_id.afs_browser ~= nil, "AFS Browser should stay in the Apple menu apps section")
-  assert_equal(by_id.afs_browser.label, "AFS Browser", "AFS Browser should stay labeled as the canonical AFS app")
-  assert_true(by_id.afs_browser.action:find("afs%-browser%.app", 1, false) ~= nil, "AFS Browser row should open the app bundle")
+  assert_nil(by_id.afs_browser, "deprecated AFS Browser should stay retired even when afs-browser.app exists")
+  assert_true(by_id.barista_files ~= nil, "Barista Files should appear in the Apple menu apps section")
+  assert_equal(by_id.barista_files.label, "Barista Files", "Barista Files row label")
+  assert_equal(by_id.barista_files.shortcut_action, "launch_barista_files", "Barista Files should expose its launch shortcut action")
+  assert_true(by_id.barista_files.action:find("Barista Files%.app", 1, false) ~= nil, "Barista Files row should open the app bundle")
   assert_true(by_id.cortex ~= nil, "Cortex should appear as an approved app launcher")
   assert_equal(by_id.cortex.label, "Cortex", "Cortex row label")
   assert_equal(by_id.cortex.action, string.format("%q", cortex_bin), "Cortex should launch the app binary directly")
@@ -195,7 +200,7 @@ run_test("apple_menu.prepare: expands approved app launchers and keeps Oracle ou
   assert_equal(#by_id.ai_apps.items, 4, "AI submenu should preserve every available launcher")
   assert_equal(
     table.concat(root_app_ids, "|"),
-    "afs_browser|cortex|ghostty|ai_apps",
+    "barista_files|cortex|ghostty|ai_apps",
     "the root should keep non-AI launchers direct and replace four AI rows with one child"
   )
   assert_true(ai_by_id.lm_studio ~= nil, "LM Studio should appear in the AI Apps submenu")
@@ -222,23 +227,23 @@ run_test("apple_menu.prepare: expands approved app launchers and keeps Oracle ou
   cleanup(root)
 end)
 
-run_test("apple_menu.prepare: agents widget takes the AFS and AI launchers", function()
+run_test("apple_menu.prepare: agents widget takes the Files and AI launchers", function()
   local root = make_temp_dir("apple_menu_prepare_agents_split")
-  local browser_app = root .. "/apps/afs-browser.app"
+  local barista_files_app = root .. "/apps/Barista Files.app"
   local ghostty_app = root .. "/apps/Ghostty.app"
   local chatgpt_app = root .. "/apps/ChatGPT.app"
   local claude_app = root .. "/apps/Claude.app"
 
   mkdir(root .. "/config")
   mkdir(root .. "/code/lab")
-  mkdir(browser_app)
+  mkdir(barista_files_app)
   mkdir(ghostty_app)
   mkdir(chatgpt_app)
   mkdir(claude_app)
 
   local ctx = build_ctx(root, {
     paths = {
-      afs_browser_app = browser_app,
+      barista_files_app = barista_files_app,
       ghostty_app = ghostty_app,
       chatgpt_app = chatgpt_app,
       claude_app = claude_app,
@@ -260,12 +265,12 @@ run_test("apple_menu.prepare: agents widget takes the AFS and AI launchers", fun
   end
 
   assert_true(root_ids.ghostty, "Ghostty should stay in the Apple menu")
-  assert_nil(root_ids.afs_browser, "AFS Browser should leave the Apple menu")
+  assert_nil(root_ids.barista_files, "Barista Files should leave the Apple menu")
   assert_nil(root_ids.ai_apps, "AI Apps should leave the Apple menu")
   assert_true(root_ids.reload_bar, "controls should stay in the Apple menu")
   assert_equal(ids(prepared.agent_entries.tools), "chatgpt|claude", "AI apps should move to the agents tool rows")
-  assert_equal(ids(prepared.agent_entries.apps), "afs_browser", "AFS Browser should move below the agent sessions")
-  assert_true(prepared.agent_entries.apps[1].display_label:find("^AFS Browser") ~= nil,
+  assert_equal(ids(prepared.agent_entries.apps), "barista_files", "Barista Files should move below the agent sessions")
+  assert_true(prepared.agent_entries.apps[1].display_label:find("^Barista Files") ~= nil,
     "moved rows should carry a display label (with any shortcut hint)")
 
   ctx.state.widgets = { agents = false }
@@ -274,7 +279,7 @@ run_test("apple_menu.prepare: agents widget takes the AFS and AI launchers", fun
   for _, entry in ipairs(without.rendered or {}) do
     kept[entry.id] = true
   end
-  assert_true(kept.afs_browser and kept.ai_apps, "without the agents widget the Apple menu keeps its launchers")
+  assert_true(kept.barista_files and kept.ai_apps, "without the agents widget the Apple menu keeps its launchers")
   assert_equal(#without.agent_entries.tools, 0, "without the agents widget nothing moves")
 
   cleanup(root)
@@ -350,18 +355,21 @@ run_test("apple_menu.prepare: project shortcut IDs cannot enter the AI Apps chil
   cleanup(root)
 end)
 
-run_test("apple_menu.prepare: AFS Browser fallback uses manifest-backed Studio launcher", function()
-  local root = make_temp_dir("apple_menu_prepare_afs_apps_launcher")
+run_test("apple_menu.prepare: Barista Files falls back to barista_agent.sh files when no app bundle exists", function()
+  local root = make_temp_dir("apple_menu_prepare_barista_files_script")
   local config_dir = root .. "/config"
   local code_dir = root .. "/code"
   local afs_root = code_dir .. "/lab/afs"
   local apps_launcher = code_dir .. "/tools/afs/launch.sh"
+  local agent_script = config_dir .. "/scripts/barista_agent.sh"
 
-  mkdir(config_dir)
+  mkdir(config_dir .. "/scripts")
   mkdir(afs_root)
   mkdir(code_dir .. "/tools/afs")
   write_file(apps_launcher, "#!/bin/sh\nexit 0\n")
+  write_file(agent_script, "#!/bin/sh\nexit 0\n")
   chmod_x(apps_launcher)
+  chmod_x(agent_script)
 
   local prepared = apple_menu.prepare(build_ctx(root, {
     paths = {
@@ -375,12 +383,15 @@ run_test("apple_menu.prepare: AFS Browser fallback uses manifest-backed Studio l
     by_id[entry.id] = entry
   end
 
-  assert_true(by_id.afs_browser ~= nil, "AFS Browser fallback row should render")
+  assert_nil(by_id.afs_browser, "deprecated AFS Browser should not be promoted")
+  assert_true(by_id.barista_files ~= nil, "Barista Files fallback row should render")
+  assert_equal(by_id.barista_files.label, "Barista Files", "Barista Files fallback row label")
   assert_equal(
-    by_id.afs_browser.action,
-    string.format("%q launch afs_studio", apps_launcher),
-    "AFS fallback should route through tools/afs/launch.sh"
+    by_id.barista_files.action,
+    string.format("%q files", agent_script),
+    "Barista Files fallback should route through config_dir/scripts/barista_agent.sh files"
   )
+  assert_true(by_id.barista_files.missing ~= true, "Barista Files row should not be marked missing when barista_agent.sh exists")
   assert_nil(by_id.afs_labeler, "missing Labeler should stay hidden")
 
   cleanup(root)
@@ -423,8 +434,8 @@ run_test("apple_menu.prepare: AFS Labeler app bundles launch through open", func
   cleanup(root)
 end)
 
-run_test("apple_menu.prepare: AFS Browser falls back to the studio launcher when no browser app exists", function()
-  local root = make_temp_dir("apple_menu_prepare_afs_studio_fallback")
+run_test("apple_menu.prepare: Barista Files falls back to barista-files://hub when open URL fallback applies", function()
+  local root = make_temp_dir("apple_menu_prepare_barista_files_url")
   local config_dir = root .. "/config"
   local code_dir = root .. "/code"
   local afs_root = code_dir .. "/lab/afs"
@@ -437,40 +448,53 @@ run_test("apple_menu.prepare: AFS Browser falls back to the studio launcher when
   chmod_x(studio_launcher)
 
   local prepared = apple_menu.prepare(build_ctx(root, {
+    open_url = function(url)
+      return string.format("open %q", url)
+    end,
     paths = {
       afs = afs_root,
       afs_studio_launcher = studio_launcher,
     },
   }))
 
-  local afs_browser = nil
+  local by_id = {}
   for _, entry in ipairs(prepared.rendered or {}) do
-    if entry.id == "afs_browser" then
-      afs_browser = entry
-      break
-    end
+    by_id[entry.id] = entry
   end
 
-  assert_true(afs_browser ~= nil, "AFS Browser row should still be rendered")
-  assert_equal(afs_browser.label, "AFS Browser", "canonical AFS row should keep its label")
-  assert_equal(afs_browser.action, string.format("%q", studio_launcher), "AFS Browser row should fall back to the studio launcher")
-  assert_true(afs_browser.missing ~= true, "AFS Browser row should not be marked missing when the studio launcher exists")
+  assert_nil(by_id.afs_browser, "deprecated AFS Browser should not be promoted")
+  assert_true(by_id.barista_files ~= nil, "Barista Files row should render with open URL fallback")
+  assert_equal(by_id.barista_files.label, "Barista Files", "canonical row should use Barista Files label")
+  assert_equal(by_id.barista_files.action, 'open "barista-files://hub"', "Barista Files row should fall back to barista-files://hub")
+  assert_true(by_id.barista_files.missing ~= true, "Barista Files row should not be marked missing when open URL fallback applies")
 
   cleanup(root)
 end)
 
 run_test("apple_menu.prepare: missing app rows stay hidden instead of becoming CLI build affordances", function()
   local root = make_temp_dir("apple_menu_prepare_afs_missing")
+  local legacy_browser_app = root .. "/apps/afs-browser.app"
+  local studio_launcher = root .. "/bin/afs-studio"
   mkdir(root .. "/config")
   mkdir(root .. "/code/lab")
+  mkdir(legacy_browser_app)
+  mkdir(root .. "/bin")
+  write_file(studio_launcher, "#!/bin/sh\nexit 0\n")
+  chmod_x(studio_launcher)
 
-  local prepared = apple_menu.prepare(build_ctx(root))
+  local prepared = apple_menu.prepare(build_ctx(root, {
+    paths = {
+      afs_browser_app = legacy_browser_app,
+      afs_studio_launcher = studio_launcher,
+    },
+  }))
   local by_id = {}
   for _, entry in ipairs(prepared.rendered or {}) do
     by_id[entry.id] = entry
   end
 
-  assert_nil(by_id.afs_browser, "missing AFS Browser should be hidden")
+  assert_nil(by_id.afs_browser, "deprecated AFS Browser should remain hidden even with legacy paths")
+  assert_nil(by_id.barista_files, "missing Barista Files without app, script, or URL fallback should be hidden")
   assert_nil(by_id.cortex, "missing Cortex should be hidden")
   assert_nil(by_id.lm_studio, "missing LM Studio should be hidden")
   assert_nil(by_id.ghostty, "missing Ghostty should be hidden")

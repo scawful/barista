@@ -5,7 +5,7 @@ local yaze = {}
 
 local HOME = os.getenv("HOME")
 local CODE_DIR = os.getenv("BARISTA_CODE_DIR") or (HOME .. "/src")
-local YAZE_DIR = os.getenv("BARISTA_YAZE_DIR") or (CODE_DIR .. "/yaze")
+local YAZE_DIR = os.getenv("BARISTA_YAZE_DIR") or (CODE_DIR .. "/hobby/yaze")
 
 -- Helper to check file existence
 local function file_exists(path)
@@ -75,6 +75,22 @@ local function resolve_external_yaze_app()
 
   add_candidate(os.getenv("BARISTA_YAZE_APP"))
   add_candidate(os.getenv("YAZE_APP"))
+  -- Match Open Oracle.command's qualified pin before the convenience symlink /
+  -- Nightly so "Launch Yaze" cannot open a week-old development build.
+  do
+    local launcher = os.getenv("BARISTA_ORACLE_PROJECT_LAUNCHER")
+      or (HOME .. "/Zelda/Projects/Oracle-of-Secrets/Open Oracle.command")
+    local handle = io.open(expand_path(launcher) or launcher, "r")
+    if handle then
+      local text = handle:read("*a") or ""
+      handle:close()
+      local relative = text:match("oracle_app=%$HOME(/%.yaze/qualified/[0-9a-f]+/yaze%.app)/Contents/MacOS/yaze")
+      if relative then
+        add_candidate(HOME .. relative)
+      end
+    end
+  end
+  add_candidate(HOME .. "/.yaze/oracle/yaze.app")
   add_candidate(HOME .. "/Applications/yaze.app")
   add_candidate("/Applications/yaze.app")
   add_candidate(nightly_prefix and (nightly_prefix .. "/current/yaze.app") or nil)
@@ -119,10 +135,13 @@ local function resolve_yaze_launcher()
   return nil
 end
 
--- Resolve Yaze build directory (prefer build_ai)
+-- Resolve Yaze build directory (prefer CMake presets, then build_ai)
 local function resolve_yaze_paths(repo_path)
   local root = repo_path or YAZE_DIR
   local candidates = {
+    root .. "/build/presets/mac-ai/bin/Debug",
+    root .. "/build/presets/mac-ai-fast/bin/Debug",
+    root .. "/build/presets/mac-ai/bin/Release",
     root .. "/build_ai/bin/Debug",
     root .. "/build_ai/bin/Release",
     root .. "/build_ai/bin",

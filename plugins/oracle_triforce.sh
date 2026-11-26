@@ -23,6 +23,48 @@ if [ "${1:-}" = "launch_ganondorf" ]; then
   exec "$launcher"
 fi
 
+# ~/.config/barista/oracle.json is the one source for the Zelda menu items
+# (Triforce popup and Barista dock). `get <key>` prints one value with a
+# leading ~ expanded, so dock actions can read it instead of copying paths.
+ORACLE_BINDING="${BARISTA_ORACLE_BINDING:-$HOME/.config/barista/oracle.json}"
+oracle_binding_get() {
+  "${PYTHON_BIN:-python3}" - "$ORACLE_BINDING" "$1" <<'PY' 2>/dev/null || true
+import json, os, sys
+with open(sys.argv[1]) as fh:
+    value = json.load(fh).get(sys.argv[2])
+if isinstance(value, str) and value:
+    print(os.path.expanduser(value) if value.startswith("~") else value, end="")
+PY
+}
+
+if [ "${1:-}" = "get" ]; then
+  value=$(oracle_binding_get "${2:-}")
+  if [ -z "$value" ]; then
+    printf 'Key %s not found in %s\n' "${2:-}" "$ORACLE_BINDING" >&2
+    exit 1
+  fi
+  printf '%s\n' "$value"
+  exit 0
+fi
+
+# Main test ROM = the integrated test package (~/Zelda/DevBuilds/...). Its
+# exact command (ROM hash guard, private instance and profile) lives in
+# oracle.json `main_test_command`; repin it there, not in dock.json.
+if [ "${1:-}" = "launch_main_test" ]; then
+  main_cmd=$(oracle_binding_get main_test_command)
+  if [ -z "$main_cmd" ]; then
+    printf 'main_test_command not found in %s\n' "$ORACLE_BINDING" >&2
+    exit 1
+  fi
+  # mesen2_launch_instance.sh --reuse never launches; it only attaches to a
+  # live socket. Drop --reuse when this instance's socket is not answering.
+  main_sock=$(printf '%s' "$main_cmd" | sed -n 's/.*--socket \([^ ]*\).*/\1/p')
+  if [ -n "$main_sock" ] && ! "${PYTHON_BIN:-python3}" -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(sys.argv[1])' "$main_sock" 2>/dev/null; then
+    main_cmd="${main_cmd/ --reuse / }"
+  fi
+  exec /bin/bash -c "$main_cmd"
+fi
+
 # Invoked indirectly by the EXIT trap in refresh_triforce.
 # shellcheck disable=SC2329
 release_refresh_lock() {
@@ -146,13 +188,9 @@ emit(
     )
 
     if [ "${#update_args[@]}" -gt 0 ]; then
-      update_args+=(--set oracle.triforce.play.launch_test "label=$(dev_label)")
-      local play_fields
-      play_fields="$(play_status_fields)"
-      if [ -n "$play_fields" ]; then
-        update_args+=(--set oracle.triforce.play.play_status
-          "icon=$(play_status_icon "${play_fields%% *}")" "label=${play_fields#* }")
-      fi
+      # The b46 play-window and Dev rows were removed 2026-11-07; no row
+      # labels to refresh here any more (a --set on a missing item would
+      # fail the whole batched call).
       sketchybar "${update_args[@]}"
     fi
     return
@@ -228,6 +266,13 @@ esac
 
 case "${SENDER:-}" in
   ""|forced|popup_refresh|system_woke)
+    # A publisher may finish the files inside a new DevBuild directory after
+    # launchd has observed the directory itself. Refresh on the next reveal.
+    if [ "${SENDER:-}" = popup_refresh ] &&
+       [ -f "$HOME/Library/LaunchAgents/dev.barista.oracle-beta-pin.plist" ] &&
+       [ -f "$ORACLE_BINDING" ]; then
+      "${PYTHON_BIN:-python3}" "$_d/../scripts/oracle_binding_sync.py" pin-latest --apply --dock </dev/null >/dev/null 2>&1 &
+    fi
     refresh_triforce
     ;;
 esac

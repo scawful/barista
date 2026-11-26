@@ -171,6 +171,8 @@ bash tests/test_calendar_tasks.sh >/dev/null
 bash tests/test_generate_shortcuts.sh >/dev/null
 bash tests/test_install_skhd.sh >/dev/null
 bash tests/test_open_local_workflow.sh >/dev/null
+bash tests/test_open_control_panel_swift.sh >/dev/null
+"$python_bin" tests/test_agent_hub.py >/dev/null
 bash tests/test_onboard_portable.sh >/dev/null
 bash tests/test_yabai_control_shortcuts.sh >/dev/null
 bash tests/test_set_space_mode.sh >/dev/null

@@ -1,5 +1,33 @@
 # SketchyBar Configuration Changelog
 
+## November 23, 2026 - Barista Files App, Agent Hub, Float-First yabai
+
+- yabai: every space starts unmanaged (`layout float`); tile one on demand
+  with the yabai popup or `yabai_control.sh toggle-layout`. Tiling is columns:
+  `split_type vertical` and `auto_balance y-axis` keep splits side by side at
+  equal widths. `state.json` space modes were reset to float.
+- Barista Files is its own app, `~/Applications/Barista Files.app`
+  (`dev.barista.files`), with its own icon and a dock tile beside Finder; the
+  Finder tile opens Finder again. ⌘⌥E and the bar menu's Barista Files and
+  Agent Hub items open it. `barista-files://` URLs and
+  `barista_agent.sh show PATH --note TEXT --from NAME` let agents put a file
+  in front of you.
+- Agent Hub page (⇧⌘J): AFS activity, handoffs, docs to review, agent
+  sessions, tokens, and Shown to You.
+- Files fixes: the sidebar button no longer slides under the window buttons
+  when the window narrows (a compact toolbar below 720 points); tabs tear off
+  into windows and merge into others; drag-select starts in the gaps between
+  icons and selects only what it touches; drops and pastes land on pictures
+  and other files (into the shown folder), and pictures, links, and text
+  become files. Selecting a file no longer scrolls the list sideways.
+- Files views: Gallery (⌥⌘4), thumbnail shapes, icons that follow the window
+  width, and Window ▸ Tile Windows in Columns (⌥⌘T) and New Window Beside
+  (⌥⌘N). A workspace's board moves from ⌥⌘4 to ⌥⌘0.
+- Control Panel: the bar's Barista item opens the new SwiftUI panel
+  (`native/BaristaControlPanel`): four surfaces (Style, Layout, Keys, System)
+  instead of the fourteen Objective-C tabs, in a normal window that is never
+  floating or on every Space. `BARISTA_LEGACY_PANEL=1` opens the old panel.
+
 ## October 29, 2026 - Bar Layout, Dock Sections, Files and Viewer Trash
 
 - Left side order: yabai controls (`control_center`) first, then one

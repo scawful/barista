@@ -6,6 +6,7 @@ local json = require("json")
 
 local display_profile = {}
 local CACHE_TTL_SECONDS = tonumber(os.getenv("BARISTA_DISPLAY_PROFILE_CACHE_TTL") or "10") or 10
+local PROBE_TIMEOUT_SECONDS = tonumber(os.getenv("BARISTA_DISPLAY_PROFILE_TIMEOUT") or "3") or 3
 
 -- Logical point widths: portrait externals often land near 800–1080.
 local DENSE_MAX_WIDTH = tonumber(os.getenv("BARISTA_DENSE_MAX_WIDTH") or "1000") or 1000
@@ -118,8 +119,49 @@ local function parse_resolution(value)
   return nil, nil
 end
 
+local function shell_single_quote(value)
+  return "'" .. tostring(value):gsub("'", "'\"'\"'") .. "'"
+end
+
+local function is_executable(path)
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local ok = os.execute(string.format("test -x %q", path))
+  return ok == true or ok == 0
+end
+
+local function resolve_timeout_bin()
+  for _, candidate in ipairs({
+    "/opt/homebrew/bin/gtimeout",
+    "/usr/local/bin/gtimeout",
+    "/usr/bin/timeout",
+  }) do
+    if is_executable(candidate) then
+      return candidate
+    end
+  end
+  return nil
+end
+
+local TIMEOUT_BIN = nil
+local TIMEOUT_CHECKED = false
+
 local function read_command_output(cmd)
-  local handle = io.popen(cmd)
+  if not TIMEOUT_CHECKED then
+    TIMEOUT_BIN = resolve_timeout_bin()
+    TIMEOUT_CHECKED = true
+  end
+  local exec_cmd = cmd
+  if TIMEOUT_BIN and PROBE_TIMEOUT_SECONDS > 0 then
+    exec_cmd = string.format(
+      "%s -s KILL %s sh -c %s",
+      shell_single_quote(TIMEOUT_BIN),
+      tostring(PROBE_TIMEOUT_SECONDS),
+      shell_single_quote(cmd)
+    )
+  end
+  local handle = io.popen(exec_cmd)
   if not handle then return nil end
 
   local output = handle:read("*a")
@@ -295,7 +337,18 @@ end
 
 function display_profile.load_display_frames(reader)
   local read_output = reader or read_command_output
-  local sketchybar_bin = os.getenv("BARISTA_SKETCHYBAR_BIN") or "sketchybar"
+  local sketchybar_bin = os.getenv("BARISTA_SKETCHYBAR_BIN")
+  if not sketchybar_bin or sketchybar_bin == "" then
+    sketchybar_bin = nil
+    if reader == nil then
+      local home = os.getenv("HOME")
+      local fork_bin = home and (home .. "/.local/libexec/sketchybar-barista/sketchybar") or nil
+      if fork_bin and is_executable(fork_bin) then
+        sketchybar_bin = fork_bin
+      end
+    end
+    sketchybar_bin = sketchybar_bin or "sketchybar"
+  end
   local raw = read_output(string.format("%q --query displays 2>/dev/null", sketchybar_bin))
   if type(raw) ~= "string" or raw == "" then
     return {}
@@ -446,7 +499,10 @@ function display_profile.detect(reader)
 
   local snapshot = display_profile.load_snapshot(reader)
   local result = display_profile.analyze(snapshot)
-  local inset_rows = display_profile.load_screen_insets(reader)
+  local inset_rows = {}
+  if result.more_space_active or #frames == 0 then
+    inset_rows = display_profile.load_screen_insets(reader)
+  end
 
   local max_top_inset = 0
   local max_bottom_inset = 0

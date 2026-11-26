@@ -407,6 +407,21 @@ if [[ "${BARISTA_TUI_ONLY:-0}" == "1" || "${BARISTA_LUA_ONLY:-0}" == "1" || "${B
   fi
 fi
 
+# The SwiftUI panel (native/BaristaControlPanel, built by
+# scripts/barista_control_panel.sh bundle). It keeps one window: a second
+# launch hands its --tab to the running panel and exits. Old tab ids map to
+# its four surfaces. BARISTA_LEGACY_PANEL=1 opens the Objective-C panel below.
+SWIFT_PANEL_APP="${BARISTA_SWIFT_PANEL_APP:-$HOME/.cache/barista-control-panel/Barista.app}"
+if [[ "$CONTROL_PREF" == "native" && -x "$SWIFT_PANEL_APP/Contents/MacOS/Barista" && "${BARISTA_LEGACY_PANEL:-0}" != "1" ]]; then
+  echo "[barista] Launching control panel: $SWIFT_PANEL_APP"
+  if [[ -n "$CONTROL_TAB" ]]; then
+    open -na "$SWIFT_PANEL_APP" --args --tab "$CONTROL_TAB" >"$LOG_FILE" 2>&1
+  else
+    open -na "$SWIFT_PANEL_APP" >"$LOG_FILE" 2>&1
+  fi
+  exit 0
+fi
+
 # Use built app bundle or fallback to raw binaries
 resolve_panel_app || true
 resolve_panel_bin || true

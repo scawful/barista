@@ -2,22 +2,19 @@
 """Running coding-agent sessions for the Barista `agents` widget.
 
 Sources (all local, no network; archived chats are skipped):
-  Codex   ~/.codex/sessions/YYYY/MM/DD/*.jsonl written recently (Codex Desktop
-          and CLI); names and the archived flag come from the `threads` table
-          in ~/.codex/state_*.sqlite, and the newest rollout's `rate_limits`
-          gives usage.
-  Claude  ~/.claude/sessions/<pid>.json whose pid is alive (desktop and CLI);
-          Claude Desktop's claude-code-sessions records give title/isArchived.
-  Cursor  ~/.cursor/projects/*/agent-transcripts/**/*.jsonl written recently;
-          Cursor's state.vscdb `composerData:<id>` gives name/isArchived.
-  Gemini  running `gemini` CLI processes.
+  Codex        ~/.codex/sessions/YYYY/MM/DD/*.jsonl written recently (Codex
+               Desktop and CLI); names and the archived flag come from the
+               `threads` table in ~/.codex/state_*.sqlite.
+  Claude       ~/.claude/sessions/<pid>.json whose pid is alive (desktop and CLI);
+               Claude Desktop's claude-code-sessions records give title/isArchived.
+  Cursor       ~/.cursor/projects/*/agent-transcripts/**/*.jsonl written recently;
+               Cursor's state.vscdb `composerData:<id>` gives name/isArchived.
+  Antigravity  ~/.gemini/antigravity/conversation_summaries.db and brain/*/transcript.jsonl
+               plus Antigravity SDK runs dispatched through Barista Hub.
+  Local AI     Active LM Studio / Ollama models and dispatched local SDK runs.
 
-A session needs you when it is blocked on an answer: Claude's session status is
-`waiting` (a permission dialog or a question), a Codex request_user_input call
-has no later user message, or a Cursor transcript ends in CreatePlan. A
-pending Cursor AskQuestion cannot be seen: Cursor saves transcripts and chat
-state only now and then, and runs no hooks for it. Those sessions stay listed for BARISTA_AGENTS_NEEDS_SECONDS (a day)
-instead of dropping out when quiet.
+A session needs you when it is blocked on an answer or waiting for follow-up
+input inside a managed Barista Hub run (`tmux` + `agy-sdk` / CLIs).
 
 Usage:
   agent_sessions.py json            print the snapshot
@@ -29,7 +26,7 @@ Usage:
                                     this when it comes up, so its question
                                     card never waits on the bar's refresh
   agent_sessions.py focus <target>  jump to a session (app:<bundle>,
-                                    pid:<pid>, cursor:<path>)
+                                    pid:<pid>, cursor:<path>, agy:<id>, tmux:<name>)
 """
 
 from __future__ import annotations
@@ -44,8 +41,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 ACTIVE_SECONDS = int(os.environ.get("BARISTA_AGENTS_ACTIVE_SECONDS", "600"))
 # A transcript written this recently means the agent is still producing output.
@@ -54,7 +54,7 @@ NEEDS_SECONDS = int(os.environ.get("BARISTA_AGENTS_NEEDS_SECONDS", "86400"))
 # Codex files a rollout under the day the session started, so a resumed
 # session keeps writing into an older day folder.
 CODEX_SCAN_DAYS = int(os.environ.get("BARISTA_AGENTS_CODEX_SCAN_DAYS", "14"))
-MAX_ROWS = int(os.environ.get("BARISTA_AGENTS_ROWS", "8"))
+MAX_ROWS = int(os.environ.get("BARISTA_AGENTS_ROWS", "4"))
 HOME = Path(os.environ.get("BARISTA_AGENTS_HOME", str(Path.home())))
 SKETCHYBAR = os.environ.get("BARISTA_SKETCHYBAR_BIN") or "sketchybar"
 YABAI = os.environ.get("BARISTA_YABAI_BIN") or "yabai"
@@ -70,7 +70,8 @@ TOOLS = {
     "codex": {"label": "Codex", "color": "0xffa6e3a1", "open": "app:com.openai.codex"},
     "claude": {"label": "Claude", "color": "0xfffab387", "open": "app:com.anthropic.claudefordesktop"},
     "cursor": {"label": "Cursor", "color": "0xff89b4fa", "open": "app:com.todesktop.230313mzl4w4u92"},
-    "gemini": {"label": "Gemini", "color": "0xffcba6f7", "open": ""},
+    "agy": {"label": "Antigravity", "color": "0xff89dceb", "open": "app:com.google.antigravity"},
+    "local": {"label": "Local AI", "color": "0xffcba6f7", "open": "app:ai.elementlabs.lmstudio"},
 }
 MUTED = "0xff6c7086"
 TEXT = "0xffcdd6f4"
@@ -222,12 +223,15 @@ def codex_sessions(now: float) -> list[dict]:
         meta = first_json_line(path).get("payload") or {}
         if meta.get("thread_source") == "subagent":
             continue
+        cwd = meta.get("cwd") or ""
         sessions.append({
             "id": f"codex:{path.stem}",
             "tool": "codex",
-            "title": name or Path(meta.get("cwd") or "").name or "session",
+            "title": name or Path(cwd).name or "session",
             "detail": age(idle),
             "target": TOOLS["codex"]["open"],
+            "cwd": cwd,
+            "path": str(path),
             "idle": idle,
             "working": idle <= WORKING_SECONDS,
             "needs": question,
@@ -329,13 +333,16 @@ def claude_sessions(now: float) -> list[dict]:
         updated = updated_ms / 1000 if isinstance(updated_ms, (int, float)) else 0
         status = data.get("status") or ""
         waiting = status == "waiting"
+        cwd = data.get("cwd") or ""
         sessions.append({
             "id": f"claude:{data.get('sessionId') or pid}",
             "tool": "claude",
             "title": (record.get("title") or data.get("name")
-                      or Path(data.get("cwd") or "").name or "session"),
+                      or Path(cwd).name or "session"),
             "detail": status or age(now - updated),
             "target": TOOLS["claude"]["open"] if desktop else f"pid:{pid}",
+            "cwd": cwd,
+            "path": "",
             "idle": 0 if status == "busy" else max(0, now - updated),
             "working": status == "busy",
             # Claude names what it waits on: a permission dialog, "input needed", ...
@@ -408,6 +415,8 @@ def cursor_sessions(now: float) -> list[dict]:
             "title": name or cursor_title(path) or Path(root).name or project.name,
             "detail": age(idle),
             "target": f"cursor:{root}" if root else TOOLS["cursor"]["open"],
+            "cwd": root,
+            "path": str(path),
             "idle": idle,
             "working": idle <= WORKING_SECONDS and not question,
             "needs": question,
@@ -429,25 +438,352 @@ def process_table() -> dict[int, tuple[int, str]]:
     return table
 
 
-def gemini_sessions(processes: dict[int, tuple[int, str]]) -> list[dict]:
+def runs_root() -> Path:
+    override = os.environ.get("BARISTA_HUB_RUNS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return HOME / ".local" / "state" / "barista" / "hub" / "runs"
+
+
+def live_tmux_sessions() -> set[str]:
+    tmux = shutil_which("tmux")
+    if not tmux:
+        return set()
+    try:
+        res = subprocess.run(
+            [tmux, "list-sessions", "-F", "#{session_name}"],
+            capture_output=True, text=True, timeout=0.5, check=False,
+        )
+        if res.returncode != 0:
+            return set()
+        return {line.strip() for line in res.stdout.splitlines() if line.strip()}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+def shutil_which(name: str) -> str:
+    env_path = ":".join(["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"), os.environ.get("PATH", "")])
+    for folder in env_path.split(":"):
+        if not folder:
+            continue
+        cand = Path(folder) / name
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return ""
+
+
+def managed_run_sessions(now: float) -> list[dict]:
+    root = runs_root()
+    if not root.is_dir():
+        return []
+    alive_tmux = live_tmux_sessions()
+    provider_tool = {
+        "agy-sdk": "agy",
+        "agy": "agy",
+        "claude": "claude",
+        "codex": "codex",
+        "cursor": "cursor",
+        "local": "local",
+    }
     sessions = []
-    for pid, (_, args) in processes.items():
-        argv = args.split()
-        # The CLI runs as `gemini …` or `node …/gemini …`; `rg gemini` is not a session.
-        launcher = Path(argv[0]).name if argv else ""
-        script = Path(argv[1]).name if len(argv) > 1 else ""
-        if launcher == "gemini" or (launcher in ("node", "bun") and script == "gemini"):
-            sessions.append({
-                "id": f"gemini:{pid}",
-                "tool": "gemini",
-                "title": f"gemini {pid}",
-                "detail": "cli",
-                "target": f"pid:{pid}",
-                "idle": 0,
-                # A running CLI says nothing about whether it is mid-answer.
-                "working": False,
-                "needs": "",
-            })
+    for path in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not path.is_file() or path.suffix != ".json" or path.name.endswith(".tmp"):
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not data.get("run_id"):
+            continue
+        status = str(data.get("status") or "")
+        needs = str(data.get("needs") or "").strip()
+        tmux_name = str(data.get("tmux") or "")
+        tmux_on = bool(tmux_name and tmux_name in alive_tmux)
+        updated = parse_agy_time(str(data.get("updated_at") or ""))
+        if updated <= 0:
+            try:
+                updated = path.stat().st_mtime
+            except OSError:
+                updated = 0.0
+        idle = max(0, int(now - updated)) if updated else 0
+        if status in ("working", "waiting") and tmux_name and not tmux_on and idle > 5:
+            status = "done"
+            needs = ""
+        if status not in ("working", "waiting"):
+            if needs and idle <= NEEDS_SECONDS:
+                pass
+            elif idle > ACTIVE_SECONDS:
+                continue
+        provider = str(data.get("provider") or "agy-sdk")
+        tool = provider_tool.get(provider, "agy")
+        model = str(data.get("model") or "")
+        if status == "waiting":
+            detail = needs or "waiting"
+        elif provider == "agy-sdk":
+            detail = f"sdk · {model or 'gemini'}"
+        elif provider == "local":
+            detail = f"local · {model or str(data.get('backend') or 'lmstudio')}"
+        elif status == "done":
+            detail = "done"
+        elif status == "failed":
+            detail = "failed"
+        else:
+            detail = f"tmux · {age(idle)}"
+        cwd = str(data.get("cwd") or "")
+        log_path = str(data.get("log_path") or "")
+        target = f"tmux:{tmux_name}" if tmux_on else TOOLS[tool]["open"]
+        sessions.append({
+            "id": f"run:{data['run_id']}",
+            "tool": tool,
+            "title": clip(str(data.get("title") or data["run_id"]), 60),
+            "detail": detail,
+            "target": target,
+            "cwd": cwd,
+            "path": log_path if (log_path and Path(log_path).is_file()) else cwd,
+            "idle": idle,
+            "working": status == "working",
+            "needs": needs if status == "waiting" else "",
+            "run_id": str(data["run_id"]),
+            "tmux": tmux_name,
+        })
+    return sessions
+
+
+def local_model_sessions() -> list[dict]:
+    if os.environ.get("BARISTA_AGENTS_NO_LOCAL_PROBE") == "1":
+        return []
+    if HOME != Path.home() and os.environ.get("BARISTA_AGENTS_FORCE_LOCAL_PROBE") != "1":
+        return []
+    sessions = []
+    # LM Studio loaded models
+    lm_base = os.environ.get("BARISTA_LMSTUDIO_URL", "http://127.0.0.1:1234").rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{lm_base}/api/v0/models", timeout=0.25) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        for item in (payload.get("data") if isinstance(payload, dict) else None) or []:
+            if isinstance(item, dict) and item.get("state") == "loaded" and item.get("id"):
+                mid = str(item["id"])
+                sessions.append({
+                    "id": f"local:lmstudio:{mid}",
+                    "tool": "local",
+                    "title": clip(mid, 50),
+                    "detail": "LM Studio",
+                    "target": "app:ai.elementlabs.lmstudio",
+                    "cwd": "",
+                    "path": "",
+                    "idle": 0,
+                    "working": False,
+                    "needs": "",
+                })
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    # Ollama loaded models
+    ol_base = os.environ.get("BARISTA_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{ol_base}/api/ps", timeout=0.25) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        for item in (payload.get("models") if isinstance(payload, dict) else None) or []:
+            if isinstance(item, dict) and item.get("name"):
+                mid = str(item["name"])
+                sessions.append({
+                    "id": f"local:ollama:{mid}",
+                    "tool": "local",
+                    "title": clip(mid, 50),
+                    "detail": "Ollama",
+                    "target": "app:com.electron.ollama",
+                    "cwd": "",
+                    "path": "",
+                    "idle": 0,
+                    "working": False,
+                    "needs": "",
+                })
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    return sessions
+
+
+def antigravity_root() -> Path:
+    override = os.environ.get("BARISTA_AGENTS_AGY", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return HOME / ".gemini" / "antigravity"
+
+
+def parse_agy_time(raw: str) -> float:
+    text = (raw or "").strip()
+    if not text or text.startswith("0001-"):
+        return 0.0
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    text = text.replace(" ", "T", 1)
+    text = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], text, count=1)
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
+def agy_annotation_title(root: Path, cid: str) -> str:
+    pbtxt = root / "annotations" / f"{cid}.pbtxt"
+    try:
+        text = pbtxt.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    match = re.search(r'title:"((?:\\.|[^"\\])*)"', text)
+    if not match:
+        return ""
+    return clip(match.group(1).replace('\\"', '"').replace("\\\\", "\\"), 60)
+
+
+def agy_transcript_state(transcript: Path) -> tuple[float, str, bool]:
+    file_mtime = mtime(transcript)
+    if file_mtime <= 0:
+        return 0.0, "", False
+    lines = [line for line in tail_lines(transcript, 1 << 18) if line.strip()]
+    if not lines:
+        return file_mtime, "", False
+    needs = ""
+    last_active = False
+    for index, raw in enumerate(reversed(lines)):
+        step = json_record(raw)
+        if not step:
+            continue
+        step_type = step.get("type") or ""
+        if step_type == "USER_INPUT" or step.get("source") == "USER_EXPLICIT":
+            break
+        step_status = str(step.get("status") or "").upper()
+        tool_calls = step.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            tool_calls = []
+        if index == 0:
+            last_active = (step_status not in ("", "DONE")) or bool(tool_calls)
+            if "WAITING" in step_status:
+                needs = "Waiting for you"
+        for tc in reversed(tool_calls):
+            if not isinstance(tc, dict):
+                continue
+            name = tc.get("name") or ""
+            raw_args = tc.get("args") if tc.get("args") is not None else tc.get("arguments")
+            if isinstance(raw_args, str):
+                try:
+                    raw_args = json.loads(raw_args)
+                except ValueError:
+                    raw_args = {}
+            args = as_dict(raw_args)
+            if name == "ask_question":
+                questions = args.get("questions")
+                first = as_dict(questions[0]) if isinstance(questions, list) and questions else {}
+                question = str(first.get("question") or first.get("title") or "").strip()
+                return file_mtime, clip(question, 60) if question else "Question", False
+            if name in ("write_file", "edit_file"):
+                meta = as_dict(args.get("ArtifactMetadata"))
+                if meta.get("RequestFeedback"):
+                    needs = needs or "Review requested"
+    return file_mtime, needs, last_active
+
+
+def agy_workspace_cwd(raw_uris: str) -> str:
+    if not raw_uris:
+        return ""
+    try:
+        items = json.loads(raw_uris)
+    except ValueError:
+        return ""
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        if item.startswith("file://"):
+            path = unquote(urlparse(item).path)
+            if path:
+                return path
+        elif item.startswith("/"):
+            return item
+    return ""
+
+
+def antigravity_sessions(now: float) -> list[dict]:
+    root = antigravity_root()
+    db_path = root / "conversation_summaries.db"
+    if not db_path.is_file():
+        return []
+    rows: list[tuple] = []
+    sub_rows: list[tuple] = []
+    query_top = (
+        "select conversation_id, coalesce(title, ''), coalesce(preview, ''), coalesce(status, ''), "
+        "coalesce(not_fully_idle, 0), coalesce(last_modified_time, ''), coalesce(workspace_uris, '') "
+        "from conversation_summaries "
+        "where coalesce(parent_conversation_id, '') = '' "
+        "and coalesce(nesting_depth, 0) = 0 "
+        "and coalesce(killed, 0) = 0 "
+        "order by last_modified_time desc limit 60"
+    )
+    query_sub = (
+        "select parent_conversation_id, "
+        "sum(case when status = 'CASCADE_RUN_STATUS_RUNNING' then 1 else 0 end) "
+        "from conversation_summaries "
+        "where coalesce(parent_conversation_id, '') != '' and coalesce(killed, 0) = 0 "
+        "group by parent_conversation_id"
+    )
+    for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
+        try:
+            with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}{suffix}", uri=True, timeout=0.5)) as db:
+                rows = db.execute(query_top).fetchall()
+                sub_rows = db.execute(query_sub).fetchall()
+            break
+        except sqlite3.Error:
+            rows = []
+            sub_rows = []
+    subagent_running = {str(parent): int(count or 0) for parent, count in sub_rows if parent}
+    sessions = []
+    for cid, raw_title, raw_preview, status, _nfi, raw_modified, raw_uris in rows:
+        if not cid:
+            continue
+        transcript = root / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        transcript_mtime, needs, last_active = agy_transcript_state(transcript)
+        db_ts = parse_agy_time(str(raw_modified or ""))
+        updated = max(db_ts, transcript_mtime)
+        if updated <= 0:
+            continue
+        idle = max(0.0, now - updated)
+        running_subagents = subagent_running.get(cid, 0)
+        working = (
+            status == "CASCADE_RUN_STATUS_RUNNING"
+            or running_subagents > 0
+            or (idle <= WORKING_SECONDS and not needs and last_active)
+        )
+        if not (working or idle <= ACTIVE_SECONDS or (needs and idle <= NEEDS_SECONDS)):
+            continue
+        cwd = agy_workspace_cwd(str(raw_uris or ""))
+        preview_line = next((line.strip() for line in str(raw_preview or "").splitlines() if line.strip()), "")
+        title = (
+            str(raw_title or "").strip()
+            or agy_annotation_title(root, cid)
+            or (clip(preview_line, 48) if preview_line else "")
+            or (Path(cwd).name if cwd else "")
+            or "session"
+        )
+        if running_subagents > 0:
+            noun = "subagent" if running_subagents == 1 else "subagents"
+            detail = f"{running_subagents} {noun}"
+        else:
+            detail = age(idle)
+        sessions.append({
+            "id": f"agy:{cid}",
+            "tool": "agy",
+            "title": clip(title, 60),
+            "detail": detail,
+            "target": f"agy:{cid}",
+            "cwd": cwd,
+            "path": str(transcript) if transcript.is_file() else cwd,
+            "idle": idle,
+            "working": working,
+            "needs": needs,
+        })
     return sessions
 
 
@@ -465,7 +801,9 @@ def snapshot() -> dict:
     now = time.time()
     sessions = (guarded(codex_sessions, now, default=[]) + guarded(claude_sessions, now, default=[])
                 + guarded(cursor_sessions, now, default=[])
-                + guarded(lambda: gemini_sessions(process_table()), default=[]))
+                + guarded(antigravity_sessions, now, default=[])
+                + guarded(managed_run_sessions, now, default=[])
+                + guarded(local_model_sessions, default=[]))
     sessions.sort(key=lambda s: (not s["needs"], list(TOOLS).index(s["tool"]), s["idle"]))
     counts = {tool: sum(1 for s in sessions if s["tool"] == tool) for tool in TOOLS}
     needs = {tool: sum(1 for s in sessions if s["tool"] == tool and s["needs"]) for tool in TOOLS}
@@ -574,6 +912,17 @@ def focus(target: str) -> int:
         return subprocess.run(["open", "-b", value]).returncode
     if kind == "cursor" and value:
         return subprocess.run(["open", "-b", TOOLS["cursor"]["open"][4:], value]).returncode
+    if kind == "agy":
+        result = subprocess.run(["open", "-b", "com.google.antigravity"], capture_output=True)
+        if result.returncode == 0:
+            return 0
+        return subprocess.run(["open", "-b", "com.google.antigravity-ide"]).returncode
+    if kind == "tmux" and value and re.match(r"^[A-Za-z0-9_.-]+$", value):
+        attach_cmd = f"tmux attach -t {shlex.quote(value)}"
+        if Path("/Applications/Ghostty.app").exists():
+            return subprocess.run(["open", "-na", "Ghostty", "--args", "-e", "zsh", "-lc", attach_cmd]).returncode
+        script = f'tell application "Terminal" to do script "{attach_cmd}"\ntell application "Terminal" to activate'
+        return subprocess.run(["osascript", "-e", script]).returncode
     if kind == "pid" and value.isdigit():
         window = window_for_pid(int(value), process_table())
         if window is not None:

@@ -153,3 +153,24 @@ run_test("display_profile.detect: multi-display portrait topology", function()
   assert_true(not result.hide_anchor_labels, "wide desktop keeps labels")
   assert_equal(result.clock_style, "full", "wide desktop keeps full clock")
 end)
+
+run_test("display_profile.detect: skips osascript inset probe when native scale has frames", function()
+  local osascript_called = false
+  local result = display_profile.detect(function(cmd)
+    if cmd:find("system_profiler", 1, true) then
+      return [[{"SPDisplaysDataType":[{"spdisplays_ndrvs":[{"spdisplays_connection_type":"spdisplays_internal","_spdisplays_pixels":"3024 x 1964","spdisplays_pixelresolution":"spdisplays_3024x1964Retina"}]}]}]]
+    end
+    if cmd:find("osascript", 1, true) then
+      osascript_called = true
+      return [[{"screen":0,"topInset":38,"bottomInset":0,"frameWidth":1512,"frameHeight":982}]]
+    end
+    if cmd:find("--query displays", 1, true) then
+      return [=[[{"arrangement-id":1,"frame":{"w":1512,"h":982}}]]=]
+    end
+    return ""
+  end)
+
+  assert_true(not osascript_called, "osascript should be skipped when not more_space_active and frames exist")
+  assert_equal(result.density, "comfortable", "comfortable density")
+  assert_equal(result.min_width, 1512, "min width")
+end)

@@ -1272,7 +1272,7 @@ local function test_items_right_agents_widget()
             { id = "lm_studio", label = "LM Studio", action = "open lmstudio" },
           },
           apps = {
-            { id = "afs_browser", label = "AFS Browser", action = "open afs-browser" },
+            { id = "barista_files", label = "Barista Files", action = "open barista-files" },
             { id = "missing_tool", label = "Missing" },
           },
           workflows = {
@@ -1311,11 +1311,12 @@ local function test_items_right_agents_widget()
   assert_true(agents.props.script:find("/tmp/plugins/agents.sh", 1, true) ~= nil, "agents should run its plugin")
   assert_true(agents.props.click_script:find("agents.sh' popup", 1, true) ~= nil,
     "agents click should refresh sessions and local models")
-  for _, tool in ipairs({ "codex", "claude", "cursor", "gemini" }) do
+  for _, tool in ipairs({ "codex", "claude", "cursor", "agy", "local" }) do
     assert_true(entries["agents.tool." .. tool] ~= nil, tool .. " row should render")
   end
-  assert_true(entries["agents.session.8"] ~= nil and entries["agents.session.8"].props.drawing == false,
+  assert_true(entries["agents.session.4"] ~= nil and entries["agents.session.4"].props.drawing == false,
     "session slots should start hidden")
+  assert_nil(entries["agents.session.5"], "reduced chat lanes should cap at 4 session slots")
   local local_models = entries.lmstudio
   assert_true(local_models ~= nil and local_models.props.position == "popup.agents",
     "local models should be a row inside the agents popup")
@@ -1334,7 +1335,7 @@ local function test_items_right_agents_widget()
   assert_equal(entries["agents.tool.claude"].props.click_script:find("claude-path", 1, true), nil,
     "an app that already has a tool row should not be added twice")
   assert_nil(entries["agents.tool.lm_studio"], "LM Studio stays under Local")
-  assert_equal(entries["agents.app.afs_browser"].props.position, "popup.agents", "AFS Browser should move into the agents popup")
+  assert_equal(entries["agents.app.barista_files"].props.position, "popup.agents", "Barista Files should move into the agents popup")
   assert_nil(entries["agents.app.missing_tool"], "entries without an action should be skipped")
   local workflow = entries["agents.workflow.claude_code"]
   assert_true(workflow ~= nil and workflow.props.position == "popup.agents.workflows",
@@ -1344,8 +1345,8 @@ local function test_items_right_agents_widget()
     "workflow rows should close the submenu and the agents popup")
   local index = {}
   for i, name in ipairs(order) do index[name] = i end
-  assert_true(index["agents.local.sep"] < index["agents.app.afs_browser"]
-    and index["agents.app.afs_browser"] < index["agents.workflows"]
+  assert_true(index["agents.local.sep"] < index["agents.app.barista_files"]
+    and index["agents.app.barista_files"] < index["agents.workflows"]
     and index["agents.workflows"] < index["lmstudio"],
     "launchers should sit between the sessions and Local")
   assert_equal(entries["lmstudio.extension.local_model"].props.position, "popup.lmstudio",

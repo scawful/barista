@@ -141,7 +141,7 @@ class AgentSessionsTests(unittest.TestCase):
             ])
 
         snap = json.loads(self.run_script("json").stdout)
-        self.assertEqual(snap["counts"], {"codex": 1, "claude": 1, "cursor": 1, "gemini": 0})
+        self.assertEqual(snap["counts"], {"codex": 1, "claude": 1, "cursor": 1, "agy": 0, "local": 0})
         titles = {s["tool"]: s["title"] for s in snap["sessions"]}
         self.assertEqual(titles, {"codex": "Oracle Coordinator", "claude": "Desktop title",
                                   "cursor": "Popup lag"})
@@ -155,7 +155,7 @@ class AgentSessionsTests(unittest.TestCase):
         args = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(args[:3], ["--set", "agents", "label="], "no number while nothing needs you")
         self.assertEqual(args[args.index("agents.tool.codex") + 1], "label=Codex 1 · 88% wk")
-        self.assertEqual(args[args.index("agents.tool.gemini") + 1], "label=Gemini")
+        self.assertEqual(args[args.index("agents.tool.local") + 1], "label=Local AI")
         self.assertIn("agents.session.4", args)
         session_clicks = [a for a in args if a.startswith("click_script=")]
         self.assertTrue(any("focus 'pid:" in a or f"focus pid:{os.getpid()}" in a for a in session_clicks))
@@ -209,7 +209,7 @@ class AgentSessionsTests(unittest.TestCase):
         ids = [s["id"] for s in snap["sessions"]]
         self.assertNotIn("codex:rollout-answered", ids, "an answered question in a quiet rollout drops out")
         self.assertEqual(set(ids[:3]), set(needs), "sessions that need you come first")
-        self.assertEqual(snap["needs"], {"codex": 1, "claude": 1, "cursor": 1, "gemini": 0})
+        self.assertEqual(snap["needs"], {"codex": 1, "claude": 1, "cursor": 1, "local": 0, "agy": 0})
 
         log = self.home / "sketchybar.log"
         fake = self.home / "sketchybar"
@@ -262,11 +262,49 @@ class AgentSessionsTests(unittest.TestCase):
             self.assertEqual(module.guarded(claude_sessions, default=[]), [])
         self.assertIn("claude_sessions failed", error.getvalue())
 
-    def test_only_the_gemini_cli_counts_as_gemini(self):
+    def test_managed_run_sessions_include_sdk_and_tmux_targets(self):
+        from datetime import datetime
         module = self.load_module()
-        processes = {1: (0, "gemini"), 2: (0, "/opt/homebrew/bin/node /opt/homebrew/bin/gemini chat"),
-                     3: (0, "rg gemini"), 4: (0, "vim gemini"), 5: (0, "man gemini")}
-        self.assertEqual([s["id"] for s in module.gemini_sessions(processes)], ["gemini:1", "gemini:2"])
+        now = time.time()
+        ts = datetime.now().astimezone().isoformat(timespec="seconds")
+        runs_dir = self.home / ".local" / "state" / "barista" / "hub" / "runs"
+        runs_dir.mkdir(parents=True)
+        log_path = runs_dir / "run-agy.log"
+        log_path.write_text("sdk ready\n", encoding="utf-8")
+        (runs_dir / "run-agy.json").write_text(json.dumps({
+            "run_id": "run-agy",
+            "provider": "agy-sdk",
+            "model": "gemini-3.1-pro",
+            "status": "waiting",
+            "needs": "Waiting for follow-up",
+            "title": "Check ROM",
+            "cwd": str(self.home / "proj"),
+            "updated_at": ts,
+            "tmux": "barista-run-agy",
+            "log_path": str(log_path),
+        }), encoding="utf-8")
+        (runs_dir / "run-local.json").write_text(json.dumps({
+            "run_id": "run-local",
+            "provider": "local",
+            "backend": "lmstudio",
+            "model": "qwen3-8b",
+            "status": "working",
+            "title": "Refactor helper",
+            "cwd": str(self.home / "proj"),
+            "updated_at": ts,
+            "tmux": "",
+            "log_path": "",
+        }), encoding="utf-8")
+        module.live_tmux_sessions = lambda: {"barista-run-agy"}
+        rows = {s["id"]: s for s in module.managed_run_sessions(now)}
+        self.assertEqual(set(rows), {"run:run-agy", "run:run-local"})
+        self.assertEqual(rows["run:run-agy"]["tool"], "agy")
+        self.assertEqual(rows["run:run-agy"]["target"], "tmux:barista-run-agy")
+        self.assertEqual(rows["run:run-agy"]["needs"], "Waiting for follow-up")
+        self.assertEqual(rows["run:run-agy"]["run_id"], "run-agy")
+        self.assertEqual(rows["run:run-local"]["tool"], "local")
+        self.assertTrue(rows["run:run-local"]["working"])
+        self.assertEqual(rows["run:run-local"]["detail"], "local · qwen3-8b")
 
     def test_the_newest_codex_database_wins_by_number(self):
         module = self.load_module()
@@ -284,6 +322,64 @@ class AgentSessionsTests(unittest.TestCase):
         codex = next(s for s in snap["sessions"] if s["tool"] == "codex")
         self.assertFalse(codex["working"])
         self.assertEqual(codex["detail"], "5m")
+
+    def test_antigravity_sessions_subagents_and_questions(self):
+        agy = self.home / ".gemini" / "antigravity"
+        agy.mkdir(parents=True)
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        old_iso = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat()
+        with sqlite3.connect(agy / "conversation_summaries.db") as db:
+            db.execute("""
+                create table conversation_summaries (
+                    conversation_id text, title text, preview text, status text,
+                    not_fully_idle integer, last_modified_time text, workspace_uris text,
+                    parent_conversation_id text, nesting_depth integer, killed integer
+                )
+            """)
+            db.executemany(
+                "insert into conversation_summaries values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("conv-parent", "", "Fallback preview title", "CASCADE_RUN_STATUS_RUNNING", 1,
+                     now_iso, json.dumps(["file:///Users/scawful/src/lab/barista"]), "", 0, 0),
+                    ("conv-sub", "", "Subagent task", "CASCADE_RUN_STATUS_RUNNING", 1,
+                     now_iso, json.dumps(["file:///Users/scawful/src/lab/barista"]), "conv-parent", 1, 0),
+                    ("conv-wait", "Plan review", "Waiting", "CASCADE_RUN_STATUS_IDLE", 1,
+                     old_iso, json.dumps(["file:///Users/scawful/src/hobby/yaze"]), "", 0, 0),
+                    ("conv-killed", "Killed", "Gone", "CASCADE_RUN_STATUS_RUNNING", 1,
+                     now_iso, "[]", "", 0, 1),
+                ],
+            )
+        ann = agy / "annotations"
+        ann.mkdir()
+        (ann / "conv-parent.pbtxt").write_text('title:"Barista Improvements" pinned:true', encoding="utf-8")
+        write_jsonl(
+            agy / "brain" / "conv-wait" / ".system_generated" / "logs" / "transcript.jsonl",
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "check"},
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+                {"name": "ask_question", "args": {"questions": [{"question": "Pick option 1 or 2?"}]}}
+            ]},
+        )
+        old_ts = time.time() - 7200
+        os.utime(agy / "brain" / "conv-wait" / ".system_generated" / "logs" / "transcript.jsonl", (old_ts, old_ts))
+
+        snap = json.loads(self.run_script("json").stdout)
+        self.assertEqual(snap["counts"]["agy"], 2)
+        self.assertEqual(snap["needs"]["agy"], 1)
+        agy_sessions = {s["id"]: s for s in snap["sessions"] if s["tool"] == "agy"}
+        self.assertNotIn("agy:conv-sub", agy_sessions)
+        self.assertNotIn("agy:conv-killed", agy_sessions)
+        parent = agy_sessions["agy:conv-parent"]
+        self.assertEqual(parent["title"], "Barista Improvements")
+        self.assertEqual(parent["detail"], "1 subagent")
+        self.assertTrue(parent["working"])
+        self.assertEqual(parent["cwd"], "/Users/scawful/src/lab/barista")
+        waiting = agy_sessions["agy:conv-wait"]
+        self.assertEqual(waiting["needs"], "Pick option 1 or 2?")
+        self.assertEqual(waiting["cwd"], "/Users/scawful/src/hobby/yaze")
+
+        self.run_script("badges")
+        badges = json.loads((self.home / "badges.json").read_text(encoding="utf-8"))
+        self.assertEqual(badges["needs"]["com.google.antigravity"], 1)
 
 
 if __name__ == "__main__":

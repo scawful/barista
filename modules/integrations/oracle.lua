@@ -1,6 +1,6 @@
 -- Oracle workflow integration for Barista.
--- The Triforce popup stays shallow: launch the stable ROM or the newest test
--- build, plus the editor and emulator apps.
+-- The Triforce and Oracle dock group share their launcher bindings in
+-- ~/.config/barista/oracle.json (BARISTA_ORACLE_BINDING overrides it).
 
 local oracle = {}
 
@@ -25,15 +25,6 @@ oracle.config = {
   status_script = os.getenv("BARISTA_ORACLE_STATUS_SCRIPT")
     or state_paths.oracle_status_script
     or (ORACLE_DIR .. "/Scripts/Build/oos-triforce.sh"),
-  ganondorf_launcher = os.getenv("BARISTA_GANONDORF_LAUNCHER")
-    or state_paths.ganondorf_launcher
-    or "",
-  -- The working yaze project: Lyra Sea sidecar ($A0-$BF) + native maps.
-  lyra_project = os.getenv("BARISTA_ORACLE_LYRA_PROJECT")
-    or state_paths.oracle_lyra_project
-    or ((os.getenv("HOME") or "") .. "/Zelda/Projects/Oracle-of-Secrets/Oracle-Working/Oracle-of-Secrets-Working.yaze"),
-  project_launcher = os.getenv("BARISTA_ORACLE_PROJECT_LAUNCHER")
-    or state_paths.oracle_project_launcher,
   handoff = ORACLE_DIR .. "/.context/scratchpad/agent_handoff.md",
   tracker = ORACLE_DIR .. "/oracle.org",
   workflow_plan = ORACLE_DIR .. "/Docs/Planning/Plans/development_workflow_alignment_2026-03-28.md",
@@ -41,9 +32,39 @@ oracle.config = {
 }
 
 local section_defaults = {
-  play = { label = "Play", order = 10, color_key = "GREEN", enabled = true, limit = 5, icon = "󰐃", presentation = "direct" },
-  apps = { label = "Apps", order = 20, color_key = "LAVENDER", enabled = true, limit = 5, icon = "󰀻", presentation = "direct" },
+  yaze = { label = "Edit", order = 2, color_key = "BLUE", enabled = true, limit = 5, icon = "󰯙", presentation = "direct" },
+  play = { label = "Play", order = 4, color_key = "GREEN", enabled = true, limit = 4, icon = "󰐃", presentation = "direct" },
+  tools = { label = "Tools", order = 10, color_key = "LAVENDER", enabled = true, limit = 4, icon = "󰆍", presentation = "direct" },
 }
+
+-- One read of oracle.json per model build; a missing or invalid file gives {}.
+local function read_json_file(path)
+  local ok_json, json = pcall(require, "json")
+  local handle = ok_json and io.open(path, "r") or nil
+  if not handle then
+    return {}
+  end
+  local contents = handle:read("*a")
+  handle:close()
+  local ok_decode, data = pcall(json.decode, contents or "")
+  if ok_decode and type(data) == "table" then
+    return data
+  end
+  return {}
+end
+
+local function load_binding()
+  return read_json_file(os.getenv("BARISTA_ORACLE_BINDING")
+    or ((os.getenv("HOME") or "") .. "/.config/barista/oracle.json"))
+end
+
+local function binding_path(binding, key)
+  local value = binding[key]
+  if type(value) ~= "string" or value == "" then
+    return nil
+  end
+  return locator.expand_path(value) or value
+end
 
 local function normalize_bool(value)
   if type(value) == "boolean" then
@@ -94,7 +115,8 @@ local function open_app_action(path)
   if type(path) ~= "string" or path == "" then
     return ""
   end
-  return string.format("open %s", shell_quote(path))
+  -- Main and Preview share a bundle identifier. Request this exact bundle.
+  return "/usr/bin/open -n -a " .. bash_literal(path)
 end
 
 local function terminal_action(command, ctx)
@@ -196,62 +218,6 @@ local function get_field(value, path)
   return value
 end
 
-local function parse_version_from_command(command)
-  if type(command) ~= "string" then
-    return nil
-  end
-  local version = command:match("oos%-verify%.sh%s+(%d+)")
-    or command:match("oos%-quick%.sh%s+(%d+)")
-  if version then
-    return tonumber(version)
-  end
-  return nil
-end
-
-local function detect_rom_version(repo_path)
-  local handle = io.popen(string.format("ls %s 2>/dev/null", shell_quote(repo_path .. "/Roms")))
-  if not handle then
-    return nil
-  end
-  local best
-  for name in handle:lines() do
-    local version = tonumber(name:match("^oos(%d+)x%.sfc$") or "")
-    if version and (not best or version > best) then
-      best = version
-    end
-  end
-  handle:close()
-  return best
-end
-
--- Newest dev build, the same pick as `oos-triforce.sh launch test`: the
--- Roms/TestBuilds/<name>/ folder whose oos*x.sfc changed last. Agents put a
--- build there when the user should try it before it is staged for playtest.
-local function detect_dev_build(repo_path)
-  local handle = io.popen(string.format(
-    "ls -t %s/Roms/TestBuilds/*/oos*x.sfc 2>/dev/null",
-    shell_quote(repo_path)
-  ))
-  if not handle then
-    return nil
-  end
-  local newest = handle:read("*l")
-  handle:close()
-  if not newest or newest == "" then
-    return nil
-  end
-  return newest:match("/Roms/TestBuilds/([^/]+)/[^/]+$")
-end
-
--- "kydreeok-pr209-2026-10-19" -> "Dev kydreeok-pr209" (the date is in the folder).
-local function dev_build_label(name)
-  if not name or name == "" then
-    return "Dev build"
-  end
-  local short = name:gsub("%-%d%d%d%d%-%d%d%-%d%d$", "")
-  return "Dev " .. short
-end
-
 local function finishline_color(level)
   local colors = {
     ok = "0xffa6e3a1",
@@ -340,54 +306,17 @@ local function build_state(ctx)
     or {}
   local finish_line = get_field(status, "finish_line") or {}
   local focus = get_field(finish_line, "focus") or {}
-  local version = parse_version_from_command(get_field(status, "commands.verify"))
-    or parse_version_from_command(get_field(status, "commands.quick"))
-    or (repo_ok and detect_rom_version(oracle.config.repo_path))
-    or nil
-  local rom_label = version and string.format("oos%dx.sfc", version) or nil
   local ui = ui_config(ctx)
 
-  local yaze_action = ""
-  local lyra_project_action = ""
-  local lyra_project_label = "Edit Lyra Sea"
-  local yaze_enabled = not (ctx and ctx.integration_flags and ctx.integration_flags.yaze == false)
-  if yaze_enabled then
-    local yaze_app, yaze_ok = locator.resolve_yaze_app(ctx or {})
-    local yaze_launcher, yaze_launcher_ok = locator.resolve_yaze_launcher()
-    if yaze_ok and yaze_app then
-      yaze_action = open_app_action(yaze_app)
-    elseif yaze_launcher_ok and yaze_launcher then
-      yaze_action = binary_action(yaze_launcher)
-    end
-    -- Opens the working project on the first Lyra Sea map ($A0 = 160).
-    local lyra_project = (ctx and type(ctx.paths) == "table" and ctx.paths.lyra_project)
-      or oracle.config.lyra_project
-    local project_launcher = oracle.config.project_launcher
-    if ctx and type(ctx.paths) == "table" and ctx.paths.oracle_project_launcher ~= nil then
-      project_launcher = ctx.paths.oracle_project_launcher
-    end
-    if project_launcher ~= nil and project_launcher ~= "" then
-      lyra_project_label = "Edit Oracle Project"
-      if type(project_launcher) == "string" and path_is_executable(project_launcher) then
-        lyra_project_action = string.format(
-          "(%s >/tmp/oos-open-oracle.log 2>&1 &)", bash_literal(project_launcher))
-      end
-    elseif yaze_ok and yaze_app and path_exists(lyra_project, false) then
-      lyra_project_action = string.format(
-        "open -n -a %s --args --rom_file=%s --editor=Overworld --map=160 --startup_welcome=hide --startup_dashboard=hide",
-        shell_quote(yaze_app), shell_quote(lyra_project))
-    end
-  end
+  local binding = (ctx and type(ctx.oracle_binding) == "table" and ctx.oracle_binding) or load_binding()
+  local controller = (ctx and ctx.CONFIG_DIR or locator.resolve_config_dir()) .. "/plugins/oracle_triforce.sh"
 
-  -- The Dock app, the same bundle the play window and Dev builds open
-  -- (Oracle Scripts/Mesen2/mesen2_launch_instance.sh default). mesen-run is
-  -- the fallback; SketchyBar's PATH often lacks the dotfiles bin.
+  -- Mesen2 OOS: oracle.json mesen_app; mesen-run is the fallback because
+  -- SketchyBar's PATH often lacks the dotfiles bin.
   local mesen_action = ""
   local mesen_app = (ctx and type(ctx.paths) == "table" and ctx.paths.mesen_app)
-    or os.getenv("BARISTA_MESEN_APP")
-    or state_paths.mesen_app
-    or "/Applications/Mesen2 OOS.app"
-  if path_exists(mesen_app, true) then
+    or binding_path(binding, "mesen_app")
+  if mesen_app and path_exists(mesen_app, true) then
     mesen_action = open_app_action(mesen_app)
   else
     local mesen_run_bin, mesen_run_ok = locator.resolve_mesen_run(ctx or {})
@@ -396,47 +325,46 @@ local function build_state(ctx)
     end
   end
 
+  -- z3ed opens in a terminal inside the Oracle source folder.
   local z3ed_action = ""
-  local z3ed_launcher, z3ed_ok = locator.resolve_z3ed_launcher(ctx or {})
-  if z3ed_ok and z3ed_launcher then
-    local yaze_dir = select(1, locator.resolve_yaze_dir(ctx or {})) or (CODE_DIR .. "/hobby/yaze")
+  local z3ed_bin = binding_path(binding, "z3ed")
+  local source_dir = binding_path(binding, "source_dir")
+  if z3ed_bin and path_exists(z3ed_bin) and source_dir and path_exists(source_dir, true) then
     local command = string.format(
       "cd %s && clear && printf 'z3ed\\n\\n' && %s --help; printf '\\n'; exec /bin/zsh -l",
-      shell_quote(yaze_dir),
-      shell_quote(z3ed_launcher)
+      shell_quote(source_dir),
+      shell_quote(z3ed_bin)
     )
     z3ed_action = terminal_action(command, ctx)
   end
-  -- Launches run in the background so the popup closes at once; each channel
-  -- logs to /tmp/oos-launch-<channel>.log.
-  local function launch_action(channel)
-    return repo_action(string.format(
-      "nohup ./Scripts/Build/oos-triforce.sh launch %s >/tmp/oos-launch-%s.log 2>&1 &",
-      channel,
-      channel
-    ))
+
+  -- Main test ROM: oracle.json main_test_command, run by oracle_triforce.sh.
+  -- The label belongs to the actual pinned play ROM.
+  local main_test_action = ""
+  local main_test_label = "Main test ROM"
+  if type(binding.main_test_label) == "string" and binding.main_test_label ~= "" then
+    main_test_label = binding.main_test_label
+  elseif type(binding.main_test_devbuild) == "string" then
+    local beta = binding.main_test_devbuild:match("oracle%-beta%-b(%d+[%d%.]*)%-")
+    if beta then
+      main_test_label = "OoS-b" .. beta
+    end
   end
-  -- The user's Mesen play window (Oracle Scripts/Mesen2/oos_play.py, instance
-  -- oos-rc-play): open it on the latest staged playtest build, or offer /
-  -- load that build into the open window. Logs to /tmp/oos-play.log.
-  local function play_window_action(flag)
-    return repo_action(string.format(
-      "nohup python3 ./Scripts/Mesen2/oos_play.py %s>/tmp/oos-play.log 2>&1 &",
-      flag ~= "" and (flag .. " ") or ""
-    ))
-  end
-  local ganondorf_action = ""
-  local ganondorf_launcher = locator.expand_path(oracle.config.ganondorf_launcher)
-  local launcher_executable = ganondorf_launcher and path_exists(ganondorf_launcher)
-    and os.execute("test -x " .. bash_literal(ganondorf_launcher))
-  if launcher_executable == true or launcher_executable == 0 then
-    local controller = (ctx and ctx.CONFIG_DIR or locator.resolve_config_dir()) .. "/plugins/oracle_triforce.sh"
-    ganondorf_action = "bash -lc " .. bash_literal(string.format(
-      "nohup env BARISTA_GANONDORF_LAUNCHER=%s %s launch_ganondorf >/tmp/oos-launch-ganondorf.log 2>&1 &",
-      bash_literal(ganondorf_launcher),
+  if type(binding.main_test_command) == "string" and binding.main_test_command ~= "" then
+    main_test_action = "bash -lc " .. bash_literal(string.format(
+      "nohup %s launch_main_test >/tmp/oos-launch-main-test.log 2>&1 &",
       bash_literal(controller)
     ))
   end
+
+  local function folder_action(key)
+    local folder = binding_path(binding, key)
+    if folder and path_exists(folder, true) then
+      return "open " .. shell_quote(folder)
+    end
+    return ""
+  end
+
   local density = current_density(ctx and ctx.state or {})
   local widget_icon = ui.triforce.icon
   if widget_icon == "" then
@@ -454,18 +382,17 @@ local function build_state(ctx)
   return {
     repo_ok = repo_ok,
     ui = ui,
-    yaze_action = yaze_action,
-    lyra_project_action = lyra_project_action,
-    lyra_project_label = lyra_project_label,
     mesen_action = mesen_action,
     z3ed_action = z3ed_action,
-    play_window_action = play_window_action(""),
-    play_now_action = play_window_action("--now"),
-    launch_test_action = launch_action("test"),
-    ganondorf_action = ganondorf_action,
+    main_test_action = main_test_action,
+    main_test_label = main_test_label,
+    stable_app = binding_path(binding, "stable_yaze_app"),
+    stable_version = binding.stable_yaze_version,
+    dev_launcher = binding_path(binding, "dev_launcher"),
+    atlas_url = binding.atlas_url or "http://127.0.0.1:55260/atlas",
+    source_action = folder_action("source_dir"),
+    notes_action = folder_action("notes_dir"),
     menu_title = menu_title,
-    rom_label = rom_label,
-    dev_label = dev_build_label(repo_ok and detect_dev_build(oracle.config.repo_path) or nil),
     show_label = ui.triforce.show_label,
     widget_label = widget_label,
     widget_label_override = ui.triforce.label,
@@ -502,8 +429,8 @@ local function take_entries(entries, limit)
   return result
 end
 
--- opts.extension_items: interface extensions on the "triforce" surface; they
--- join the Apps section after the built-in rows.
+-- opts.extension_items (the "triforce" surface) are accepted but not shown:
+-- keep the project launcher list compact.
 function oracle.build_menu_model(ctx, opts)
   opts = opts or {}
   local state = build_state(ctx)
@@ -530,55 +457,53 @@ function oracle.build_menu_model(ctx, opts)
 
   local sections = {}
 
-  -- Play = the staged playtest build in the play window (shared save).
-  -- Dev = the newest Roms/TestBuilds build in its own instance
-  -- (oos-<user>-test), so it never touches the play save. The old "stable"
-  -- row opened Roms/oos168x.sfc, which nothing rebuilds any more.
-  local play_entries = {
-    -- Icon + label filled by plugins/oracle_triforce.sh from
-    -- `oos_play.py --status --json` (icon = window state, label = build).
-    make_entry("play_status", "—", "󰍹", ""),
-    make_entry("play_latest", "Play", "󰐊", state.play_window_action, { prominent = true }),
-    make_entry("play_now", "Load now", "󰑐", state.play_now_action),
-    -- Label refreshed by plugins/oracle_triforce.sh when the popup opens.
-    make_entry("launch_test", state.dev_label, "󰙨", state.launch_test_action, { prominent = true }),
+  local scripts = (ctx and ctx.CONFIG_DIR or locator.resolve_config_dir()) .. "/scripts/"
+  local editors = {
+    make_entry("open_project", "Yaze OoS", "󰯙",
+      "/usr/bin/python3 " .. bash_literal(scripts .. "oracle_yaze_hub.py") .. " open-yaze",
+      { prominent = true, icon_color = theme_color(ctx, "BLUE") }),
   }
-  if state.ganondorf_action ~= "" then
-    table.insert(play_entries, make_entry("launch_ganondorf", "Ganondorf test", "󰙨", state.ganondorf_action, { prominent = true }))
+  if state.dev_launcher and path_exists(state.dev_launcher) then
+    table.insert(editors, make_entry("dev", "Yaze Dev", "󰯙",
+      "/usr/bin/python3 " .. bash_literal(scripts .. "oracle_yaze_hub.py") .. " open-yaze-dev",
+      { icon_color = theme_color(ctx, "MAUVE") }))
+  end
+  if state.stable_app and path_exists(state.stable_app, true) and type(state.stable_version) == "string"
+      and state.stable_version:match("^%d+%.%d+%.%d+$") then
+    table.insert(editors, make_entry("stable", "Yaze " .. state.stable_version, "󰯙",
+      "/usr/bin/open " .. bash_literal(state.stable_app)))
+  end
+  table.insert(editors, make_entry("roms", "ROM Library", "󰋩",
+    "/usr/bin/python3 " .. bash_literal(scripts .. "oracle_rom_library.py") .. " --open"))
+  table.insert(editors, make_entry("atlas", "Oracle Atlas", "󰖟", "/usr/bin/open " .. bash_literal(state.atlas_url)))
+  add_section(sections, "yaze", editors)
+
+  local play_entries = {}
+  if state.main_test_action ~= "" then
+    table.insert(play_entries, make_entry(
+      "launch_main_test",
+      state.main_test_label or "Main test ROM",
+      "󰙨",
+      state.main_test_action,
+      { prominent = true }
+    ))
+  end
+  if state.mesen_action ~= "" then
+    table.insert(play_entries, make_entry("mesen", "Mesen2-OOS", "󰊗", state.mesen_action))
   end
   add_section(sections, "play", play_entries)
 
-  local app_entries = {}
-  if state.lyra_project_action ~= "" then
-    table.insert(app_entries, make_entry("lyra_project", state.lyra_project_label, "󰯙", state.lyra_project_action, {
-      icon_color = theme_color(ctx, "BLUE"),
-      prominent = true,
-    }))
-  end
-  if state.yaze_action ~= "" then
-    table.insert(app_entries, make_entry("yaze", "Yaze", "󰯙", state.yaze_action, {
-      icon_color = theme_color(ctx, "YELLOW"),
-    }))
-  end
+  local tool_entries = {}
   if state.z3ed_action ~= "" then
-    table.insert(app_entries, make_entry("z3ed", "z3ed", "", state.z3ed_action, {
-      icon_color = theme_color(ctx, "SKY"),
-    }))
+    table.insert(tool_entries, make_entry("z3ed", "z3ed terminal", "󰆍", state.z3ed_action))
   end
-  if state.mesen_action ~= "" then
-    table.insert(app_entries, make_entry("mesen_oos", "Mesen2 OoS", "󰁆", state.mesen_action, {
-      icon_color = theme_color(ctx, "RED"),
-    }))
+  if state.source_action ~= "" then
+    table.insert(tool_entries, make_entry("source", "Oracle source", "󰉋", state.source_action))
   end
-  for _, item in ipairs(opts.extension_items or {}) do
-    if item.available ~= false and (item.action or "") ~= "" then
-      table.insert(app_entries, make_entry(item.id, item.label, item.icon, item.action, {
-        icon_color = item.icon_color,
-        label_color = item.label_color,
-      }))
-    end
+  if state.notes_action ~= "" then
+    table.insert(tool_entries, make_entry("notes", "Oracle notes", "󰠮", state.notes_action))
   end
-  add_section(sections, "apps", app_entries)
+  add_section(sections, "tools", tool_entries)
 
   table.sort(sections, function(a, b)
     if a.order == b.order then

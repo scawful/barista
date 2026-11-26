@@ -16,7 +16,6 @@ NAME="${NAME:-agents}"
 SKETCHYBAR_BIN="${BARISTA_SKETCHYBAR_BIN:-${SKETCHYBAR_BIN:-}}"
 [ -n "$SKETCHYBAR_BIN" ] || SKETCHYBAR_BIN="/opt/homebrew/bin/sketchybar"
 export BARISTA_SKETCHYBAR_BIN="$SKETCHYBAR_BIN"
-SESSIONS_SCRIPT="${BARISTA_AGENT_SESSIONS_SCRIPT:-${_d}/../scripts/agent_sessions.py}"
 LMSTUDIO_SCRIPT="${BARISTA_LMSTUDIO_SCRIPT:-${_d}/lmstudio_model.sh}"
 
 case "${SENDER:-}" in
@@ -30,7 +29,26 @@ case "${SENDER:-}" in
     ;;
 esac
 
-"$SESSIONS_SCRIPT" apply
+BARISTA_BIN=""
+for candidate in \
+  "${BARISTA_AGENT_BIN:-}" \
+  "$HOME/.cache/barista-agent/release/barista-agent" \
+  "$HOME/.local/bin/barista-agent" \
+  "${_d}/../native/BaristaAgent/.build/release/barista-agent" \
+  "$(command -v barista-agent 2>/dev/null || true)"; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    BARISTA_BIN="$candidate"
+    break
+  fi
+done
+
+if [ -n "${BARISTA_AGENT_SESSIONS_SCRIPT:-}" ]; then
+  "$BARISTA_AGENT_SESSIONS_SCRIPT" apply
+elif [ -n "$BARISTA_BIN" ]; then
+  "$BARISTA_BIN" sessions apply
+else
+  "${_d}/../scripts/agent_sessions.py" apply
+fi
 if [ "${1:-refresh}" = "popup" ] && [ -x "$LMSTUDIO_SCRIPT" ]; then
   "$LMSTUDIO_SCRIPT" refresh
 fi

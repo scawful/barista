@@ -180,9 +180,9 @@ skhd binding by source file and flags raw yabai commands or missing script
 targets. For window-rule drift, run
 `~/.config/sketchybar/scripts/yabai_control.sh rules-audit`; unmanaged utility
 apps should default to `manage=off sub-layer=normal`, with topmost kept as an
-explicit manual action. Yaze is an intentional `sub-layer=below` exception:
-its ImGui utility windows remain unmanaged while the main editor stacks with
-tiled windows instead of staying in front of them.
+explicit manual action. The named `yaze-window-policy` floats the Yaze editor
+(`^[Yy]aze$`) with normal stacking on its own Space. Separate review bundles
+have their own window rules.
 
 **LaunchAgents:** Templates live in `launch_agents/`; `bin/install-launch-agent`
 renders the current runtime path and Homebrew prefix. See
@@ -210,29 +210,20 @@ back to `cortex-cli oracle` and the legacy C++ binaries only when no OAM build e
 OAM is intended to replace deep SketchyBar popup interaction for Oracle work. The SketchyBar side should stay shallow and quick, but it now keeps one launcher section for the core Zelda tools that belong beside the session controls.
 Those Zelda launchers live in the Triforce popup rather than being duplicated in the Apple menu.
 
-In practice, the Triforce popup should stay close to:
+The Triforce and the Dock’s **Oracle of Secrets** group distinguish the editing tools from the game you play.
 
-- a Play section with staged-build status, `Play`, `Load now`, and the newest `Dev <topic>` build
-- an optional `Ganondorf test` row when a private fight packet is configured
-- an app launcher section with `Yaze`, `z3ed`, and `Mesen2 OoS`
+| Shortcut | Opens |
+| --- | --- |
+| Yaze OoS | The qualified Oracle editor with the bound project and its ROM lock. |
+| Yaze x.y.z | The separately installed public release with its own settings. |
+| OoS-bNN | The packaged beta ROM associated with that number. The launch command checks its recorded hash. |
+| Mesen2-OOS | The Oracle emulator. |
+| ROM Library | The main ROM, staged builds, private candidates, available previews and proposal records. |
+| Oracle Atlas | The project's local map dashboard. |
 
-Set `paths.oracle_project_launcher` in local `state.json`, or
-`BARISTA_ORACLE_PROJECT_LAUNCHER`, to an executable project launcher to show
-`Edit Oracle Project`. It runs that launcher directly, preserving its matching
-editor and project guards; output goes to `/tmp/oos-open-oracle.log`. A configured
-unavailable launcher does not fall back to a global Yaze app.
+In the Dock, right-click **ROM Library** and select **Preview gallery** to view the available images in Barista. Opening the library refreshes its inventory. Choose **Open in Yaze** on a proposal card to review that revision in the Mac editor.
 
-Set `paths.ganondorf_launcher` in local `state.json`, or
-`BARISTA_GANONDORF_LAUNCHER`, to an executable fight-packet launcher. The row
-opens that packet's private Mesen profile and checkpoint; its output goes to
-`/tmp/oos-launch-ganondorf.log`. Missing packets omit the row. The regular Play
-and Dev actions keep their existing instance and save selection.
-
-The Triforce anchor toggles immediately, then refreshes its ROM, focus, Continue,
-and alert fields asynchronously from Oracle's canonical
-`Scripts/Build/oos-triforce.sh status-json --barista` output. The refresh also
-runs after wake and once after configuration; there is no periodic
-Triforce timer. All mutable fields are applied in one SketchyBar request.
+The Triforce keeps z3ed, source and notes under Tools. The Dock keeps other agent actions under More. Shared bindings live in `~/.config/barista/oracle.json`. Inspect them with `scripts/oracle_binding_sync.py audit`. The Triforce anchor uses its existing click and wake events.
 
 For quick workflow access, the generated skhd shortcuts include:
 

@@ -222,8 +222,8 @@ function locator.resolve_yaze_dir(opts)
   return locator.resolve_path({
     option_value(opts, "yaze"),
     os.getenv("BARISTA_YAZE_DIR"),
-    code_dir .. "/yaze",
     code_dir .. "/hobby/yaze",
+    code_dir .. "/yaze",
   }, true)
 end
 
@@ -399,6 +399,25 @@ function locator.resolve_stem_sampler_app(opts)
   }, true)
 end
 
+local function resolve_open_oracle_yaze_app()
+  -- Prefer the hash-checked qualified app named by Open Oracle.command so
+  -- Apple-menu / ROM-hacking fallbacks never open an older Nightly by accident.
+  local launcher = os.getenv("BARISTA_ORACLE_PROJECT_LAUNCHER")
+    or ((HOME or "") .. "/Zelda/Projects/Oracle-of-Secrets/Open Oracle.command")
+  launcher = locator.expand_path(launcher) or launcher
+  local handle = io.open(launcher, "r")
+  if not handle then
+    return nil
+  end
+  local text = handle:read("*a") or ""
+  handle:close()
+  local relative = text:match("oracle_app=%$HOME(/%.yaze/qualified/[0-9a-f]+/yaze%.app)/Contents/MacOS/yaze")
+  if not relative then
+    return nil
+  end
+  return (HOME or "") .. relative
+end
+
 function locator.resolve_yaze_app(opts)
   local code_dir = locator.resolve_code_dir(opts)
   local yaze_dir = os.getenv("BARISTA_YAZE_DIR")
@@ -407,12 +426,16 @@ function locator.resolve_yaze_app(opts)
   local nightly_prefix = os.getenv("BARISTA_YAZE_NIGHTLY_PREFIX")
     or os.getenv("YAZE_NIGHTLY_PREFIX")
     or (HOME .. "/.local/yaze/nightly")
+  local open_oracle_app = resolve_open_oracle_yaze_app()
 
   return locator.resolve_path({
     option_value(opts, "yaze_app"),
     os.getenv("BARISTA_YAZE_APP") or os.getenv("YAZE_APP"),
+    open_oracle_app,
+    HOME .. "/.yaze/oracle/yaze.app",
     "/Applications/yaze.app",
     HOME .. "/Applications/yaze.app",
+    -- Nightly is development-only; keep it after the Oracle-qualified pins.
     nightly_prefix .. "/current/yaze.app",
     nightly_prefix .. "/yaze.app",
     HOME .. "/Applications/Yaze Nightly.app",
@@ -421,12 +444,17 @@ function locator.resolve_yaze_app(opts)
     HOME .. "/applications/yaze nightly.app",
     "/Applications/Yaze Nightly.app",
     "/Applications/yaze nightly.app",
+    yaze_dir and (yaze_dir .. "/build/presets/mac-ai/bin/Debug/yaze.app") or nil,
+    yaze_dir and (yaze_dir .. "/build/presets/mac-ai-fast/bin/Debug/yaze.app") or nil,
+    yaze_dir and (yaze_dir .. "/build/presets/mac-ai/bin/Release/yaze.app") or nil,
     yaze_dir and (yaze_dir .. "/build_ai/bin/Debug/yaze.app") or nil,
     yaze_dir and (yaze_dir .. "/build_ai/bin/Release/yaze.app") or nil,
     yaze_dir and (yaze_dir .. "/build_ai/bin/yaze.app") or nil,
     yaze_dir and (yaze_dir .. "/build/bin/Release/yaze.app") or nil,
     yaze_dir and (yaze_dir .. "/build/bin/Debug/yaze.app") or nil,
     yaze_dir and (yaze_dir .. "/build/bin/yaze.app") or nil,
+    code_dir .. "/hobby/yaze/build/presets/mac-ai/bin/Debug/yaze.app",
+    code_dir .. "/hobby/yaze/build/presets/mac-ai-fast/bin/Debug/yaze.app",
     code_dir .. "/hobby/yaze/build_ai/bin/Debug/yaze.app",
     code_dir .. "/hobby/yaze/build_ai/bin/Release/yaze.app",
     code_dir .. "/hobby/yaze/build_ai/bin/yaze.app",

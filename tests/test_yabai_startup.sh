@@ -39,24 +39,24 @@ grep -Fq 'event=dock_did_restart action=sudo -n /opt/homebrew/bin/yabai --load-s
 grep -Eq 'label=unmanaged-Custom__Beta_(-[0-9]+)? app=\^Custom \\\(Beta\\\)\$ manage=off' "$TMP_DIR/calls"
 foo_labels="$(sed -n 's/.*label=\(unmanaged-Foo_Bar[^ ]*\) app=.*/\1/p' "$TMP_DIR/calls" | sort -u | wc -l | tr -d ' ')"
 [ "$foo_labels" = 2 ] || { echo 'FAIL: apps whose names flatten alike must keep separate unmanaged rules' >&2; exit 1; }
-grep -Fq 'app=^Yaze$ manage=off sub-layer=below' "$TMP_DIR/calls"
+grep -Fxq 'yabai -m rule --add label=yaze-window-policy app=^[Yy]aze$ manage=off sub-layer=below sticky=off' "$TMP_DIR/calls"
 grep -Fq 'app=^(Mesen|Mesen2.*)$ manage=off sub-layer=below' "$TMP_DIR/calls"
 if grep -Fq 'yabai -m space ' "$TMP_DIR/calls"; then echo 'FAIL: startup must not reset hardcoded space indices' >&2; exit 1; fi
 # Only the restack of open windows may follow the global layout.
-after_layout="$(sed -n '/^yabai -m config layout bsp$/,$p' "$TMP_DIR/calls" | tail -n +2)"
-if ! grep -Fxq 'yabai -m config layout bsp' "$TMP_DIR/calls" \
+after_layout="$(sed -n '/^yabai -m config layout float$/,$p' "$TMP_DIR/calls" | tail -n +2)"
+if ! grep -Fxq 'yabai -m config layout float' "$TMP_DIR/calls" \
     || [ "$after_layout" != "restore $TMP_DIR/home/.config/sketchybar/scripts/yabai_restore.py --restack" ]; then
   echo 'FAIL: global layout must follow saved layout pins' >&2; exit 1
 fi
 printf '%s\n' "$after_layout" | grep -q -- '--restack$' || {
   echo 'FAIL: startup must restack open windows after the global layout' >&2; exit 1
 }
-before_default="$(grep -Fx -B1 'yabai -m config layout bsp' "$TMP_DIR/calls" | head -n 1)"
+before_default="$(grep -Fx -B1 'yabai -m config layout float' "$TMP_DIR/calls" | head -n 1)"
 case "$before_default" in restore*' --startup') ;; *) echo 'FAIL: saved app defaults and layouts must restore after base/custom rules and before global layout' >&2; exit 1 ;; esac
-if [ "$(grep -cF 'yabai -m config layout bsp' "$TMP_DIR/calls")" -ne 1 ]; then echo 'FAIL: startup applies global layout before saved pins' >&2; exit 1; fi
+if [ "$(grep -cF 'yabai -m config layout float' "$TMP_DIR/calls")" -ne 1 ]; then echo 'FAIL: startup applies global layout before saved pins' >&2; exit 1; fi
 if TEST_RESTORE_FAIL=1 run_startup; then echo 'FAIL: restore failure hidden by startup' >&2; exit 1; fi
 grep -Fq 'saved preferences could not be fully restored' "$TMP_DIR/err"
-if grep -Fq 'yabai -m config layout bsp' "$TMP_DIR/calls"; then echo 'FAIL: global layout must not run after saved layout restore failure' >&2; exit 1; fi
+if grep -Fq 'yabai -m config layout float' "$TMP_DIR/calls"; then echo 'FAIL: global layout must not run after saved layout restore failure' >&2; exit 1; fi
 if grep -Fq 'configuration loaded successfully' "$TMP_DIR/out"; then echo 'FAIL: startup falsely reports success' >&2; exit 1; fi
 
 # A running bar gets the signals it registered back, after everything else.

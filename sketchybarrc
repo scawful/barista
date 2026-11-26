@@ -109,7 +109,7 @@ local function enforce_singleton()
     if handle then
       handle:close()
     end
-    if command:find("barista/sketchybarrc", 1, true) then
+    if command:find("sketchybarrc", 1, true) then
       os.execute(string.format("kill %s >/dev/null 2>&1", previous_pid))
       trace("sketchybarrc:killed_previous_pid " .. previous_pid)
     end

@@ -11,7 +11,9 @@ fi
 
 yabai -m config window_animation_duration 0.0
 yabai -m config window_animation_easing   ease_out_quint
-yabai -m config auto_balance              off
+# Tiling is columns: every split is side by side (split_type vertical), and
+# y-axis balances those side-by-side splits (yabai's SPLIT_Y) to equal widths.
+yabai -m config auto_balance              y-axis
 # window_topmost was removed in yabai 7.x; use window_shadow instead to keep floats unobtrusive
 yabai -m config window_shadow             off
 
@@ -29,7 +31,7 @@ yabai -m config mouse_action2             resize
 yabai -m config mouse_drop_action         swap
 
 # --- Split Behavior ---
-yabai -m config split_type                auto
+yabai -m config split_type                vertical
 yabai -m config split_ratio               0.50
 
 # Reserve space for sketchybar (28px height matches bar_height in state.json)
@@ -62,10 +64,8 @@ yabai -m rule --add label="About This Mac" app="System Information" title="About
 # Match tiled/editor windows so Emacs participates in focus-based stacking.
 yabai -m rule --add label="emacs-window-layer" app="^Emacs$" manage=off sub-layer=below sticky=off
 yabai -m rule --add app="^(Mesen|Mesen2.*)$" manage=off sub-layer=below
-# Yaze uses ImGui utility windows, so keep it unmanaged while matching the
-# tiled-window sub-layer. This prevents the main editor from staying above
-# unrelated windows.
-yabai -m rule --add app="^Yaze$" manage=off sub-layer=below
+# Keep the standard Yaze editor floating on the shared below sub-layer.
+yabai -m rule --add label="yaze-window-policy" app="^[Yy]aze$" manage=off sub-layer=below sticky=off
 yabai -m rule --add app="^oracle_manager_gui$" manage=off
 yabai -m rule --add app="^Alfred$" manage=off
 yabai -m rule --add app="^Raycast$" manage=off
@@ -160,9 +160,11 @@ if [ -f "$RESTORE_SCRIPT" ]; then
   fi
 fi
 
-# Saved spaces now have explicit per-space layouts; the default applies only
+# Spaces start unmanaged (float); tile one on demand with yabai_control.sh
+# toggle-layout or space-layout bsp. Saved spaces keep their explicit layouts;
+# the default applies only
 # to spaces without a saved choice. Applying this earlier can retile Manual.
-if ! yabai -m config layout bsp; then
+if ! yabai -m config layout float; then
   echo "yabai: default layout could not be configured" >&2
   return 1 2>/dev/null || exit 1
 fi

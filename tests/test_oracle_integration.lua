@@ -143,6 +143,29 @@ local function build_ctx(overrides)
   return ctx
 end
 
+-- oracle.json fixture: launcher entries and their exact destinations.
+local function fixture_binding(root)
+  local z3ed = root .. "/z3ed"
+  assert_true(command_ok(os.execute(string.format("mkdir -p %q %q %q", root .. "/source", root .. "/notes", root .. "/Mesen2 OOS.app"))), "binding dirs")
+  local z3ed_file = assert(io.open(z3ed, "w"))
+  z3ed_file:write("#!/bin/sh\nexit 0\n")
+  z3ed_file:close()
+  assert_true(command_ok(os.execute(string.format("chmod +x %q", z3ed))), "z3ed fixture should be executable")
+  assert_true(command_ok(os.execute(string.format("mkdir -p %q", root .. "/Yaze Stable.app"))), "stable app fixture")
+  return {
+    stable_yaze_app = root .. "/Yaze Stable.app",
+    stable_yaze_version = "0.8.0",
+    repo = root .. "/source",
+    version = 168,
+    mesen_app = root .. "/Mesen2 OOS.app",
+    z3ed = z3ed,
+    main_test_command = "printf 'main test'",
+    review_url = "http://127.0.0.1:55250/",
+    source_dir = root .. "/source",
+    notes_dir = root .. "/notes",
+  }
+end
+
 run_test("oracle integration: shared model respects section visibility overrides", function()
   local root = make_fixture_root()
   local mesen_run = root .. "/mesen-run"
@@ -152,7 +175,7 @@ run_test("oracle integration: shared model respects section visibility overrides
   mesen_file:close()
   assert_true(command_ok(os.execute(string.format("chmod +x %q", mesen_run))), "mesen fixture should be executable")
 
-  local model = oracle.build_menu_model(build_ctx({ paths = { mesen_run = mesen_run } }))
+  local model = oracle.build_menu_model(build_ctx({ paths = { mesen_run = mesen_run }, oracle_binding = fixture_binding(root) }))
   local by_id = {}
   for _, section in ipairs(model.sections) do
     by_id[section.id] = section
@@ -160,30 +183,30 @@ run_test("oracle integration: shared model respects section visibility overrides
 
   assert_equal(model.title, "Zelda Hacking", "menu title should follow the broader Zelda hub")
   assert_true(by_id.play ~= nil, "play section should exist")
-  assert_true(by_id.apps ~= nil, "apps section should exist")
-  assert_equal(#model.sections, 2, "triforce should stay shallow but include session and launcher sections")
+  assert_nil(by_id.review, "review section removed")
+  assert_true(by_id.yaze ~= nil, "yaze section should exist")
+  assert_nil(by_id.build, "build section removed")
+  assert_true(by_id.tools ~= nil, "tools section should exist")
+  assert_nil(by_id.apps, "apps section is gone (2026-11-16 8-item set)")
+  assert_equal(#model.sections, 3, "sections: edit, play, tools")
+  local order = {}
+  for _, section in ipairs(model.sections) do
+    for _, entry in ipairs(section.entries) do table.insert(order, entry.id) end
+  end
+  assert_equal(table.concat(order, ","), "open_project,stable,roms,atlas,launch_main_test,mesen,z3ed,source,notes",
+    "project and stable launchers precede play and tools")
 end)
 
-run_test("oracle integration: triforce-surface extensions join the apps section", function()
+run_test("oracle integration: triforce-surface extensions are not listed (2026-11-16 yaze hub)", function()
   local model = oracle.build_menu_model(build_ctx(), {
     extension_items = {
-      { id = "oracle_prototype_lab", label = "Prototype Lab", icon = "󰯙", icon_color = "0xffa6e3a1", action = "'/tmp/open-prototype-lab.sh'" },
-      { id = "missing_tool", label = "Missing", action = "", available = false },
+      { id = "oracle_prototype_lab", label = "Prototype Lab", icon = "󰯙", action = "'/tmp/open-prototype-lab.sh'" },
     },
   })
-  local apps = nil
   for _, section in ipairs(model.sections) do
-    if section.id == "apps" then
-      apps = section
+    for _, entry in ipairs(section.entries) do
+      assert_true(entry.id ~= "oracle_prototype_lab", "extension rows are no longer part of the triforce popup")
     end
-  end
-  assert_true(apps ~= nil, "apps section should exist")
-  local last = apps.entries[#apps.entries]
-  assert_equal(last.id, "oracle_prototype_lab", "extension row should follow the built-in apps")
-  assert_equal(last.action, "'/tmp/open-prototype-lab.sh'", "extension row keeps its action")
-  assert_equal(last.icon_color, "0xffa6e3a1", "extension row keeps its icon color")
-  for _, entry in ipairs(apps.entries) do
-    assert_true(entry.id ~= "missing_tool", "unavailable extension rows are skipped")
   end
 end)
 
@@ -202,113 +225,45 @@ run_test("oracle integration: triforce widget uses runtime overrides", function(
   assert_true(widget.click_script:match("BARISTA_TRIFORCE_ACTION=click") == nil, "clicks should not route toggle ownership through the controller")
 end)
 
-local function dev_row_label(root)
-  local saved_repo = oracle.config.repo_path
-  oracle.config.repo_path = root
-  local ok, result = pcall(function()
-    local items = oracle.create_triforce_popup_items(build_ctx({
-      oracle_status_snapshot = {},
-    }))
-    local by_name = {}
-    for _, item in ipairs(items) do
-      by_name[item.name] = item
-    end
-    assert_nil(by_name["oracle.triforce.play.launch_stable"], "the stale stable row should be gone")
-    assert_nil(by_name["oracle.triforce.focus"], "focus row should be gone")
-    assert_nil(by_name["oracle.triforce.rom"], "ROM row should be gone")
-    local dev = by_name["oracle.triforce.play.launch_test"]
-    assert_true(dev ~= nil, "dev row should exist before any status refresh")
-    return dev.label
-  end)
-  oracle.config.repo_path = saved_repo
-  assert_true(ok, tostring(result))
-  return result
-end
-
-run_test("oracle integration: dev row names the newest Roms/TestBuilds build", function()
-  local root = make_fixture_root()
-  local fixtures = {
-    { "old-fix-2026-09-01", "oos168x.sfc", "202609010000" },
-    { "kydreeok-pr209-2026-10-19", "oos168x.sfc", "202610190000" },
-    { "notes-only", "random.sfc", "202610200000" }, -- not oos*x.sfc: the launcher skips it
-  }
-  for _, fixture in ipairs(fixtures) do
-    local dir = root .. "/Roms/TestBuilds/" .. fixture[1]
-    assert_true(command_ok(os.execute(string.format("mkdir -p %q", dir))), "TestBuilds fixture should be created")
-    assert_true(command_ok(os.execute(string.format("touch -t %s %q", fixture[3], dir .. "/" .. fixture[2]))), "ROM fixture should be created")
+run_test("oracle integration: Main test row runs oracle.json main_test_command", function()
+  local row
+  for _, item in ipairs(oracle.create_triforce_popup_items(build_ctx({ oracle_binding = { main_test_command = "true" } }))) do
+    if item.name == "oracle.triforce.play.launch_main_test" then row = item end
   end
-  assert_equal(dev_row_label(root), "Dev kydreeok-pr209", "dev row should name the newest oos*x.sfc folder without its date")
+  assert_true(row ~= nil, "main_test_command should add the Main test row")
+  assert_equal(row.label, "Main test ROM", "row label")
+  assert_true(row.click_script:find("launch_main_test", 1, true) ~= nil, "row should use the controller action")
+  assert_true(row.click_script:find("/tmp/oos-launch-main-test.log", 1, true) ~= nil, "launch should have a dedicated log")
+  assert_true(row.click_script:find("oos_play.py", 1, true) == nil, "Main test stays separate from the Play window")
+  for _, item in ipairs(oracle.create_triforce_popup_items(build_ctx({ oracle_binding = {} }))) do
+    assert_true(item.name ~= "oracle.triforce.play.launch_main_test", "no main_test_command, no Main test row")
+  end
 end)
 
-run_test("oracle integration: dev row falls back without test builds", function()
-  local root = make_fixture_root()
-  assert_true(command_ok(os.execute(string.format("mkdir -p %q", root .. "/Roms"))), "Roms fixture should be created")
-  assert_equal(dev_row_label(root), "Dev build", "dev row should keep a generic label")
+run_test("oracle integration: Main test label names the pinned build", function()
+  local row
+  for _, item in ipairs(oracle.create_triforce_popup_items(build_ctx({
+    oracle_binding = {
+      main_test_command = "true",
+      main_test_label = "OoS-b68.1",
+    },
+  }))) do
+    if item.name == "oracle.triforce.play.launch_main_test" then row = item end
+  end
+  assert_true(row ~= nil, "labeled Main test row should exist")
+  assert_equal(row.label, "OoS-b68.1", "VoiceOver/dock label should name the build")
 end)
 
-run_test("oracle integration: Ganondorf row uses its configured private launcher", function()
-  local root = make_fixture_root()
-  local launcher = root .. "/Play Ganondorf's $(literal).command"
-  local file = assert(io.open(launcher, "w"))
-  file:write("#!/bin/sh\nexit 0\n")
-  file:close()
-  local quoted_launcher = "'" .. launcher:gsub("'", "'\"'\"'") .. "'"
-  assert_true(command_ok(os.execute("chmod +x " .. quoted_launcher)), "packet launcher should be executable")
-  local saved = oracle.config.ganondorf_launcher
-  oracle.config.ganondorf_launcher = launcher
-  local ok, result = pcall(function()
-    local items = oracle.create_triforce_popup_items(build_ctx())
-    local row
-    for _, item in ipairs(items) do
-      if item.name == "oracle.triforce.play.launch_ganondorf" then row = item end
-    end
-    assert_true(row ~= nil, "configured executable packet should add the Ganondorf row")
-    assert_equal(row.label, "Ganondorf test", "row should name the fight")
-    assert_true(row.click_script:find("launch_ganondorf", 1, true) ~= nil, "row should use the private packet action")
-    assert_true(row.click_script:find("BARISTA_GANONDORF_LAUNCHER", 1, true) ~= nil, "row should forward its launcher path")
-    assert_true(row.click_script:find("/tmp/oos-launch-ganondorf.log", 1, true) ~= nil, "launch should have a dedicated log")
-    assert_true(row.click_script:find("popup.drawing=off", 1, true) ~= nil, "launch should close the popup")
-    assert_true(row.click_script:find("oos_play.py", 1, true) == nil, "private packet should stay separate from the Play window")
-  end)
-  oracle.config.ganondorf_launcher = saved
-  assert_true(ok, tostring(result))
-end)
-
-run_test("oracle integration: missing Ganondorf packet omits the optional row", function()
-  local saved = oracle.config.ganondorf_launcher
-  oracle.config.ganondorf_launcher = "/missing/Play Ganondorf.command"
-  local ok, result = pcall(function()
-    for _, item in ipairs(oracle.create_triforce_popup_items(build_ctx())) do
-      assert_true(item.name ~= "oracle.triforce.play.launch_ganondorf", "missing packet should not create a dead menu action")
-    end
-  end)
-  oracle.config.ganondorf_launcher = saved
-  assert_true(ok, tostring(result))
-end)
-
-run_test("oracle integration: play window rows run oos_play.py", function()
-  local items = oracle.create_triforce_popup_items(build_ctx({
-    oracle_status_snapshot = {},
-  }))
+run_test("oracle integration: outdated play rows are gone (2026-11-07)", function()
   local by_name = {}
-  for _, item in ipairs(items) do
+  for _, item in ipairs(oracle.create_triforce_popup_items(build_ctx({ oracle_status_snapshot = {} }))) do
     by_name[item.name] = item
   end
-
-  local status = by_name["oracle.triforce.play.play_status"]
-  local latest = by_name["oracle.triforce.play.play_latest"]
-  local now = by_name["oracle.triforce.play.play_now"]
-  assert_true(status ~= nil and latest ~= nil and now ~= nil, "play window rows should exist")
-  assert_equal(status.label, "—", "status row starts with a placeholder until refresh")
-  assert_equal(latest.label, "Play", "play row label stays short")
-  assert_equal(now.label, "Load now", "load row label stays short")
-  local latest_click = latest.click_script or ""
-  local now_click = now.click_script or ""
-  assert_true(latest_click:find("oos_play.py", 1, true) ~= nil, "Play latest should run oos_play.py")
-  assert_true(latest_click:find("--now", 1, true) == nil, "Play latest should offer, not force-load")
-  assert_true(now_click:find("oos_play.py --now", 1, true) ~= nil, "Load latest now should pass --now")
-  assert_true(latest_click:find("/tmp/oos-play.log", 1, true) ~= nil, "play rows should log to /tmp/oos-play.log")
-  assert_true(by_name["oracle.triforce.play.launch_test"] ~= nil, "the dev row should stay next to the play rows")
+  for _, old in ipairs({ "play_status", "play_latest", "play_now", "launch_test", "launch_ganondorf", "launch_stable" }) do
+    assert_nil(by_name["oracle.triforce.play." .. old], old .. " row should be removed")
+  end
+  assert_nil(by_name["oracle.triforce.focus"], "focus row should be gone")
+  assert_nil(by_name["oracle.triforce.rom"], "ROM row should be gone")
 end)
 
 run_test("oracle integration: mesen row falls back to mesen-run without the app", function()
@@ -337,53 +292,62 @@ run_test("oracle integration: configured anchor label is passed to refresh", fun
   assert_true(widget.click_script:find("BARISTA_TRIFORCE_LABEL_OVERRIDE='Zelda $(echo unsafe)'", 1, true) ~= nil, "async refresh should preserve and quote the configured label")
 end)
 
-run_test("oracle integration: guarded project launcher does not need a global Yaze app", function()
-  local root = make_fixture_root()
-  local launcher = root .. "/Open Oracle.command"
-  local file = assert(io.open(launcher, "w"))
-  file:write("#!/bin/sh\nexit 0\n")
-  file:close()
-  assert_true(command_ok(os.execute(string.format("chmod +x %q", launcher))), "launcher fixture executable")
+run_test("oracle integration: Open Oracle project routes through the yaze hub", function()
   local locator = require("tool_locator")
   local resolve = locator.resolve_yaze_app
   locator.resolve_yaze_app = function() return nil, false end
-  local ok, items = pcall(oracle.create_triforce_popup_items, build_ctx({
-    paths = { oracle_project_launcher = launcher },
-  }))
+  local ok, items = pcall(oracle.create_triforce_popup_items, build_ctx({ oracle_binding = fixture_binding(make_fixture_root()) }))
   locator.resolve_yaze_app = resolve
-  assert_true(ok, "project model should build without global Yaze")
-  local project
-  for _, item in ipairs(items) do
-    if item.name == "oracle.triforce.apps.lyra_project" then project = item end
-  end
-  assert_true(project ~= nil, "guarded project row should exist")
-  assert_equal(project.label, "Edit Oracle Project", "unified project label")
-  assert_true(project.click_script:find("('" .. launcher .. "' >/tmp/oos-open-oracle.log 2>&1 &)", 1, true) ~= nil, "quoted launcher should run asynchronously")
+  assert_true(ok, "popup should build without a global Yaze app")
+  local by_name = {}
+  for _, item in ipairs(items) do by_name[item.name] = item end
+  local project = by_name["oracle.triforce.yaze.open_project"]
+  assert_true(project ~= nil, "Open Oracle project row should exist")
+  assert_equal(project.label, "Yaze OoS", "project launcher label")
+  assert_true(project.click_script:find("oracle_yaze_hub.py", 1, true) ~= nil, "row should call the hub script")
+  assert_true(project.click_script:find("open-yaze", 1, true) ~= nil, "row should use the open-yaze command (lock + pinned launcher)")
   assert_nil(project.click_script:find("open -n", 1, true), "no global app invocation")
-  assert_nil(project.click_script:find("--rom_file=", 1, true), "launcher owns project selection")
-  assert_nil(project.click_script:find("--editor=", 1, true), "launcher owns startup editor")
   assert_true(project.click_script:find("popup.drawing=off", 1, true) ~= nil, "popup should close after dispatch")
+  assert_equal(by_name["oracle.triforce.yaze.stable"].label, "Yaze 0.8.0", "stable release version")
+  assert_true(by_name["oracle.triforce.yaze.stable"].click_script:find("Yaze Stable.app", 1, true) ~= nil, "stable uses its separate bundle")
+  assert_true(by_name["oracle.triforce.yaze.atlas"].click_script:find("55260/atlas", 1, true) ~= nil, "opens the Atlas")
+  assert_true(by_name["oracle.triforce.yaze.roms"].click_script:find("oracle_rom_library.py", 1, true) ~= nil, "opens the ROM Library")
 end)
 
-run_test("oracle integration: configured bad project launcher never falls back", function()
+run_test("oracle integration: dev_launcher adds Yaze Dev without truncating Atlas", function()
+  local root = make_fixture_root()
+  local binding = fixture_binding(root)
+  local dev_cmd = root .. "/Open Oracle (Development).command"
+  local f = assert(io.open(dev_cmd, "w"))
+  f:write("#!/bin/zsh\nexit 0\n")
+  f:close()
+  binding.dev_launcher = dev_cmd
+
+  local items = oracle.create_triforce_popup_items(build_ctx({ oracle_binding = binding }))
+  local by_name = {}
+  for _, item in ipairs(items) do by_name[item.name] = item end
+
+  assert_true(by_name["oracle.triforce.yaze.open_project"] ~= nil, "Yaze OoS remains present")
+  assert_true(by_name["oracle.triforce.yaze.dev"] ~= nil, "Yaze Dev row should exist")
+  assert_equal(by_name["oracle.triforce.yaze.dev"].label, "Yaze Dev", "Yaze Dev label")
+  assert_true(by_name["oracle.triforce.yaze.dev"].click_script:find("oracle_yaze_hub.py", 1, true) ~= nil, "dev row calls oracle_yaze_hub.py")
+  assert_true(by_name["oracle.triforce.yaze.dev"].click_script:find("open-yaze-dev", 1, true) ~= nil, "dev row invokes open-yaze-dev")
+  assert_true(by_name["oracle.triforce.yaze.stable"] ~= nil, "Yaze Stable remains present")
+  assert_true(by_name["oracle.triforce.yaze.roms"] ~= nil, "ROM Library remains present")
+  assert_true(by_name["oracle.triforce.yaze.atlas"] ~= nil, "Oracle Atlas must not be truncated")
+end)
+
+run_test("oracle integration: legacy yaze.app and project paths are ignored", function()
   local root = make_fixture_root()
   local global_app = root .. "/yaze.app"
   assert_true(command_ok(os.execute(string.format("mkdir -p %q", global_app))), "global app fixture")
-  local project = root .. "/working.yaze"
-  local descriptor = assert(io.open(project, "w"))
-  descriptor:write("[project]\n")
-  descriptor:close()
-  local plain = root .. "/not-executable.command"
-  local file = assert(io.open(plain, "w"))
-  file:write("not executable\n")
-  file:close()
-  for _, launcher in ipairs({ root .. "/missing.command", plain, false, true }) do
-    local items = oracle.create_triforce_popup_items(build_ctx({
-      paths = { oracle_project_launcher = launcher, lyra_project = project, yaze_app = global_app },
-    }))
-    for _, item in ipairs(items) do
-      assert_true(item.name ~= "oracle.triforce.apps.lyra_project", "bad configured launcher must not select the legacy project")
-    end
+  local items = oracle.create_triforce_popup_items(build_ctx({
+    paths = { oracle_project_launcher = root .. "/missing.command", lyra_project = root .. "/working.yaze", yaze_app = global_app },
+    oracle_binding = fixture_binding(root),
+  }))
+  for _, item in ipairs(items) do
+    assert_true(item.name ~= "oracle.triforce.apps.lyra_project", "legacy project row must not return")
+    assert_true((item.click_script or ""):find(global_app, 1, true) == nil, "no row opens a global yaze.app")
   end
 end)
 
@@ -424,6 +388,7 @@ run_test("oracle integration: triforce popup uses apple-style sections and Oracl
       mesen_run = mesen_run,
       mesen_app = mesen_app,
     },
+    oracle_binding = fixture_binding(root),
   }))
   local by_name = {}
   for _, item in ipairs(items) do
@@ -434,48 +399,36 @@ run_test("oracle integration: triforce popup uses apple-style sections and Oracl
   assert_nil(by_name["oracle.triforce.focus"], "focus row should be gone")
   assert_true(by_name["oracle.triforce.play.header"] ~= nil, "play section header should exist")
   assert_equal(by_name["oracle.triforce.play.header"].label, "Play", "play section header should use the default section label")
-  assert_true(by_name["oracle.triforce.apps.header"] ~= nil, "apps section header should exist")
-  assert_equal(by_name["oracle.triforce.apps.header"].label, "Apps", "apps section header should use the apple-style section label")
+  assert_true(by_name["oracle.triforce.yaze.header"] ~= nil, "yaze section header should exist")
+  assert_nil(by_name["oracle.triforce.build.header"], "no build section")
+  assert_nil(by_name["oracle.triforce.review.header"], "no review section")
+  assert_equal(by_name["oracle.triforce.yaze.header"].label, "Edit", "edit section header label")
+  assert_equal(by_name["oracle.triforce.tools.header"].label, "Tools", "tools section header label")
+  assert_true(by_name["oracle.triforce.tools.z3ed"] ~= nil, "z3ed terminal row should exist")
+  assert_true(by_name["oracle.triforce.tools.source"].click_script:find(root .. "/source", 1, true) ~= nil, "Oracle source opens source_dir")
+  assert_true(by_name["oracle.triforce.tools.notes"].click_script:find(root .. "/notes", 1, true) ~= nil, "Oracle notes opens notes_dir")
+  assert_true(by_name["oracle.triforce.play.mesen"].click_script:find("open -n -a", 1, true) ~= nil, "never activate Preview or a headless agent with the same bundle identifier")
+  assert_true(by_name["oracle.triforce.play.mesen"].click_script:find("Mesen2 OOS.app", 1, true) ~= nil, "Mesen2 OOS row opens the app")
   assert_true(by_name["oracle.triforce.meta.sep"] ~= nil, "metadata separator should exist")
-  assert_true(by_name["oracle.triforce.sep.apps"] ~= nil, "section separator should exist")
+  assert_true(by_name["oracle.triforce.sep.yaze"] ~= nil or by_name["oracle.triforce.sep.play"] ~= nil, "section separator should exist")
   assert_true(by_name["oracle.triforce.play.header"].background.drawing == true, "section headers should draw a line like the apple menu")
   assert_equal(by_name["oracle.triforce.play.header"].background.height, 1, "section header line should be a hairline")
-  local test = by_name["oracle.triforce.play.launch_test"]
-  assert_nil(by_name["oracle.triforce.play.launch_stable"], "stale stable launch row should be gone")
-  assert_true(test ~= nil, "dev launch row should exist")
+  -- Generic action-row checks; the Dev row they used was removed 2026-11-07.
+  local test = by_name["oracle.triforce.play.launch_main_test"] or by_name["oracle.triforce.yaze.open_project"]
+  assert_true(test ~= nil, "an action row should exist")
   assert_equal(test.background.height, 23, "action rows should use menu item height")
-  assert_true(test.label:find("^Dev ") ~= nil, "dev launch row should be marked Dev")
-  assert_true(test.click_script:find("./Scripts/Build/oos-triforce.sh launch test", 1, true) ~= nil, "dev row should launch the newest test build")
-  assert_true(test.click_script:find(">/tmp/oos-launch-test.log 2>&1 &", 1, true) ~= nil, "dev launch should run in the background with a log")
   assert_true(test.hover == true, "popup actions should opt into hover treatment")
   assert_true(test.click_script:find("popup%.drawing=off", 1, false) ~= nil, "popup actions should close the triforce popup after firing")
   assert_nil(by_name["oracle.triforce.play.continue"], "continue row should be gone")
   assert_nil(by_name["oracle.triforce.play.patch_continue"], "patch + launch row should be gone")
   assert_nil(by_name["oracle.triforce.play.verify"], "verify row should not be in the shallow popup")
   assert_nil(by_name["oracle.triforce.apps.oracle_hub"], "Oracle Hub launcher should be gone")
-  assert_true(by_name["oracle.triforce.apps.yaze"] ~= nil, "yaze row should exist in the apps section")
-  assert_equal(by_name["oracle.triforce.apps.yaze"].label, "Yaze", "yaze row should use the app label")
-  assert_equal(by_name["oracle.triforce.apps.yaze"].icon.color, "0xfff9e2af", "yaze row should keep the apple-menu icon color")
-  assert_true(by_name["oracle.triforce.apps.z3ed"] ~= nil, "z3ed row should exist in the apps section")
-  assert_equal(by_name["oracle.triforce.apps.z3ed"].label, "z3ed", "z3ed row should use the CLI label")
-  assert_equal(by_name["oracle.triforce.apps.z3ed"].icon.color, "0xff89dceb", "z3ed row should use the Ghostty/CLI accent color")
-  assert_true(by_name["oracle.triforce.apps.z3ed"].click_script:find("Ghostty%.app", 1, false) ~= nil, "z3ed row should launch via Ghostty")
-  assert_true(by_name["oracle.triforce.apps.z3ed"].click_script:find("z3ed", 1, true) ~= nil, "z3ed row should invoke z3ed")
-  assert_true(by_name["oracle.triforce.apps.z3ed"].click_script:find("mkdir", 1, true) ~= nil, "z3ed row should debounce Ghostty launch")
-  assert_true(by_name["oracle.triforce.apps.z3ed"].click_script:find("bash %-lc '", 1, false) ~= nil, "z3ed row should pass a literal bash payload")
-  assert_true(by_name["oracle.triforce.apps.z3ed"].click_script:find("%$lock_dir", 1, false) ~= nil, "z3ed row should preserve lock_dir for bash")
-  assert_true(by_name["oracle.triforce.apps.mesen_oos"] ~= nil, "mesen row should exist in the apps section")
-  assert_equal(by_name["oracle.triforce.apps.mesen_oos"].label, "Mesen2 OoS", "mesen row should use the app label")
-  assert_equal(by_name["oracle.triforce.apps.mesen_oos"].icon.color, "0xfff38ba8", "mesen row should keep the apple-menu icon color")
-  assert_true(by_name["oracle.triforce.apps.mesen_oos"].click_script:find("open \"" .. mesen_app .. "\"", 1, true) ~= nil, "mesen row should open the app bundle the launcher uses")
-  assert_true(by_name["oracle.triforce.apps.yaze"].hover == true, "launcher rows should use apple-style hover behavior")
-  local lyra = by_name["oracle.triforce.apps.lyra_project"]
-  assert_true(lyra ~= nil, "Edit Lyra Sea row should exist in the apps section")
-  assert_equal(lyra.label, "Edit Lyra Sea", "lyra row should use its label")
-  assert_true(lyra.click_script:find("open -n -a \"" .. yaze_app .. "\"", 1, true) ~= nil, "lyra row should open the resolved yaze app")
-  assert_true(lyra.click_script:find("--rom_file=\"" .. lyra_project .. "\"", 1, true) ~= nil, "lyra row should pass the working project")
-  assert_true(lyra.click_script:find("--editor=Overworld --map=160", 1, true) ~= nil, "lyra row should open the first Lyra Sea map")
-  assert_nil(by_name["oracle.triforce.tools"], "tools submenu should be gone")
+  -- Historical generic launchers must stay hidden.
+  for _, gone in ipairs({ "yaze", "z3ed", "mesen_oos", "lyra_project", "director_validate", "director_list" }) do
+    assert_nil(by_name["oracle.triforce.apps." .. gone], "old apps row " .. gone .. " should be gone")
+  end
+  assert_true(by_name["oracle.triforce.yaze.open_project"] ~= nil, "single yaze entry should exist")
+  assert_nil(by_name["oracle.triforce.tools"], "tools is a direct section, not a submenu")
   assert_nil(by_name["oracle.triforce.queue"], "queue submenu should be gone")
   assert_nil(by_name["oracle.triforce.sessions"], "sessions submenu should be gone")
 end)

@@ -32,13 +32,15 @@ profile.modes = {
 -- Custom paths
 profile.paths = {
   rom_doc = CODE_DIR .. "/docs/workflow/rom-hacking.org",
-  yaze = CODE_DIR .. "/yaze",
+  yaze = CODE_DIR .. "/hobby/yaze",
+  -- Installed qualified z3ed (symlink to ~/.yaze/qualified/<sha>/z3ed), not the
+  -- shared yaze checkout's dev build.
+  z3ed = (os.getenv("HOME") or "") .. "/.local/bin/z3ed",
   workflow_data = CONFIG_DIR .. "/data/workflow_shortcuts.json",
 }
 
 -- Custom menu sections (add to Apple menu)
 profile.menu_sections = {
-  { type = "submenu", name = "menu.rom.section", icon = "󰊕", label = "ROM Hacking", order = 50 },
   { type = "submenu", name = "menu.emacs.section", icon = "", label = "Emacs Workspace", order = 60 },
 }
 

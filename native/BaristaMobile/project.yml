@@ -1,0 +1,176 @@
+name: BaristaMobile
+packages:
+  BaristaCore:
+    path: ../BaristaCore
+options:
+  bundleIdPrefix: com.scawful
+  developmentTeam: SN8Z922TT6
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: SN8Z922TT6
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.10"
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  BaristaMobile:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources/Shared
+      - path: Sources/App
+      - path: Sources/Intents
+      - path: Resources
+    dependencies:
+      - package: BaristaCore
+      - target: BaristaMobileWidgets
+        embed: true
+      - target: BaristaMobileShare
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: BaristaMobile
+        PRODUCT_BUNDLE_IDENTIFIER: com.scawful.BaristaMobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: Config/BaristaMobile.entitlements
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: Barista
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: Barista uses the camera to scan pairing QR codes from your Mac.
+        NSPhotoLibraryUsageDescription: Barista lets you upload photos and screenshots to your Mac or attach them for agents.
+        NSLocalNetworkUsageDescription: Barista connects to your Mac over Tailscale or your local network.
+        NSBonjourServices:
+          - _barista._tcp
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - barista
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: YES
+          NSExceptionDomains:
+            ts.net:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: true
+            Oracle-M5.local:
+              NSExceptionAllowsInsecureHTTPLoads: true
+            oracle-m5:
+              NSExceptionAllowsInsecureHTTPLoads: true
+            localhost:
+              NSExceptionAllowsInsecureHTTPLoads: true
+            127.0.0.1:
+              NSExceptionAllowsInsecureHTTPLoads: true
+
+  BaristaMobileWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources/Shared
+      - path: Sources/Widgets
+    dependencies:
+      - package: BaristaCore
+    settings:
+      base:
+        PRODUCT_NAME: BaristaMobileWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.scawful.BaristaMobile.widgets
+        CODE_SIGN_ENTITLEMENTS: Config/BaristaMobileWidgets.entitlements
+    info:
+      path: Config/Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: Barista Widgets
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  BaristaMobileShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources/Shared
+      - path: Sources/ShareExtension
+    dependencies:
+      - package: BaristaCore
+    settings:
+      base:
+        PRODUCT_NAME: BaristaMobileShare
+        PRODUCT_BUNDLE_IDENTIFIER: com.scawful.BaristaMobile.share
+        CODE_SIGN_ENTITLEMENTS: Config/BaristaMobileShare.entitlements
+    info:
+      path: Config/Share-Info.plist
+      properties:
+        CFBundleDisplayName: Send to Barista
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 5
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 5
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: YES
+          NSExceptionDomains:
+            ts.net:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: true
+            Oracle-M5.local:
+              NSExceptionAllowsInsecureHTTPLoads: true
+            oracle-m5:
+              NSExceptionAllowsInsecureHTTPLoads: true
+            localhost:
+              NSExceptionAllowsInsecureHTTPLoads: true
+            127.0.0.1:
+              NSExceptionAllowsInsecureHTTPLoads: true
+
+  BaristaMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - package: BaristaCore
+      - target: BaristaMobile
+    settings:
+      base:
+        PRODUCT_NAME: BaristaMobileTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.scawful.BaristaMobileTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/BaristaMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BaristaMobile"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  BaristaMobile:
+    build:
+      targets:
+        BaristaMobile: all
+        BaristaMobileWidgets: all
+        BaristaMobileShare: all
+        BaristaMobileTests: [test]
+    run:
+      config: Debug
+    test:
+      targets:
+        - BaristaMobileTests

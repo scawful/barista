@@ -1,0 +1,838 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		19A068A1383994B2D5F3FBDA /* HubTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C62A54640C8D0DEFACC62D92 /* HubTabView.swift */; };
+		19DE9FB581B05C1DF6788FDF /* NativeFileViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 798120D3EAD804E828EC7CDA /* NativeFileViewer.swift */; };
+		2F84AC1CEAAF4A72CE35E3B9 /* BaristaMobileShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C4CF40F992306F2F55757ECB /* BaristaMobileShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		312B13C18EB2D4EFDD690923 /* BaristaMobileWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 73EFB9CD20CE75A3D1676C09 /* BaristaMobileWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		31D91265EAA0E8F79917E715 /* SettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C64F47E06D92984F545767C8 /* SettingsTabView.swift */; };
+		3227880BDCEC33CA3564094B /* BaristaConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85ED901965EE80E0FCD5B2C /* BaristaConfig.swift */; };
+		32EC341116B794AED331CE7C /* BaristaIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BA351099BDE1E39AF080F88 /* BaristaIntents.swift */; };
+		44A74CF5D3D5FCCD266B6338 /* BaristaAppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAEEED6227D26D18B5D0B89 /* BaristaAppState.swift */; };
+		47711149600FF9C1BE8EAE11 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3542D9DE2FA6087D907217 /* ShareViewController.swift */; };
+		4776EA61C654454C7DD2DD74 /* TokenomicsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A49C0AB757B5BDDA8BECADAE /* TokenomicsView.swift */; };
+		49FEF7279C1BCF4D08276A44 /* AgentsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D29D1EAB16F4268A8F1C3494 /* AgentsTabView.swift */; };
+		657722F4973828164D8971BF /* BaristaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 49615D8C8839EB96A0CA2BB2 /* BaristaCore */; };
+		68CFBCC7F88D54ECB71915E0 /* BaristaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0A48078895BC22DA4CC34D1F /* BaristaCore */; };
+		6B9122267A896D591CB2B74A /* BaristaConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85ED901965EE80E0FCD5B2C /* BaristaConfig.swift */; };
+		71BD05B357990A686A4869B8 /* FilesTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B87E8A15479F90721F71B5D /* FilesTabView.swift */; };
+		73D577E14A7A96393A7DBBF6 /* BaristaMobileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD72D765C1EEB9BB19022054 /* BaristaMobileTests.swift */; };
+		7DB24FB5D7F174C63B35AFA5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B4417B282FDCED4C73EDA2C1 /* Assets.xcassets */; };
+		7FD39E19CFDBE8EBA7C8BABA /* AgentVisuals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60A94C9E031BE208F1B6835F /* AgentVisuals.swift */; };
+		807C61A95860332D47573967 /* BaristaDesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB3D8184E6D3F514A787B4D5 /* BaristaDesignSystem.swift */; };
+		8D6DA89CF11BDC482E1C0711 /* AFSContextSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5EC91F545ADD111AFF088A /* AFSContextSheet.swift */; };
+		8E70704A72D048EC65DD0951 /* BaristaCore in Frameworks */ = {isa = PBXBuildFile; productRef = FD16A6A9EC2A57FEFF93A0E6 /* BaristaCore */; };
+		9F1102532A0969696DFB5EC8 /* BaristaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 993631CE527028C457332067 /* BaristaWidgets.swift */; };
+		AECCBD5C02EAF2A6CDA37178 /* BaristaCore in Frameworks */ = {isa = PBXBuildFile; productRef = FA0F604FF6187607732E65AF /* BaristaCore */; };
+		B40F808B7F8F43BD66ACD852 /* BaristaConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85ED901965EE80E0FCD5B2C /* BaristaConfig.swift */; };
+		BE6CF1915B9B4E925DAEF3FF /* ChatTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEDB6BC19B8E8A0FD1FDAE76 /* ChatTabView.swift */; };
+		BE9384607F5D16495F62C713 /* BaristaMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69C775E2357088A30B9DEE9D /* BaristaMobileApp.swift */; };
+		C74D01FF1F359A6F8D8B8BB4 /* InfraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8484DB6F1348B365AB69178B /* InfraView.swift */; };
+		D5A7DED6226BB8A97211A15F /* QuickLookPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32CF6585B03A8B65F2A938DD /* QuickLookPreview.swift */; };
+		E3B4FECE8D39F4BAD8BB7EA9 /* LocalModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909BB2EF9866A29DD0A8070D /* LocalModelsView.swift */; };
+		E874CBC30370301904E4D5EB /* DirectChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B3FC1C0FD0320EF5AD0738 /* DirectChatView.swift */; };
+		FC2A1EFACCB43E9BDD1693C8 /* BaristaConnectivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8261706ADA4B413C5057858 /* BaristaConnectivityMonitor.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1C35AF184187A13B9ADF1357 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C827A28FBAA3616DC8A47730 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CE0D9EB44400C5C4FB6819AD;
+			remoteInfo = BaristaMobileWidgets;
+		};
+		31695CFB216A2A0905293052 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C827A28FBAA3616DC8A47730 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EBD3B01247FE7B996772ED9B;
+			remoteInfo = BaristaMobile;
+		};
+		D0639921C5B0DAD611E23B56 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C827A28FBAA3616DC8A47730 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 509CF2A3B2C94A162D8E773D;
+			remoteInfo = BaristaMobileShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		6805B5A04EE6629DE0477669 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				312B13C18EB2D4EFDD690923 /* BaristaMobileWidgets.appex in Embed Foundation Extensions */,
+				2F84AC1CEAAF4A72CE35E3B9 /* BaristaMobileShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		01C3CD5DA5A4467B98C3E9BE /* BaristaCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BaristaCore; path = ../BaristaCore; sourceTree = SOURCE_ROOT; };
+		32CF6585B03A8B65F2A938DD /* QuickLookPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickLookPreview.swift; sourceTree = "<group>"; };
+		3B87E8A15479F90721F71B5D /* FilesTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesTabView.swift; sourceTree = "<group>"; };
+		3D5EC91F545ADD111AFF088A /* AFSContextSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFSContextSheet.swift; sourceTree = "<group>"; };
+		60A94C9E031BE208F1B6835F /* AgentVisuals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVisuals.swift; sourceTree = "<group>"; };
+		69C775E2357088A30B9DEE9D /* BaristaMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaMobileApp.swift; sourceTree = "<group>"; };
+		73EFB9CD20CE75A3D1676C09 /* BaristaMobileWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = BaristaMobileWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		798120D3EAD804E828EC7CDA /* NativeFileViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFileViewer.swift; sourceTree = "<group>"; };
+		7DA232A53385316063F60220 /* BaristaMobileTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BaristaMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		8484DB6F1348B365AB69178B /* InfraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InfraView.swift; sourceTree = "<group>"; };
+		8BA351099BDE1E39AF080F88 /* BaristaIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaIntents.swift; sourceTree = "<group>"; };
+		909BB2EF9866A29DD0A8070D /* LocalModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelsView.swift; sourceTree = "<group>"; };
+		993631CE527028C457332067 /* BaristaWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaWidgets.swift; sourceTree = "<group>"; };
+		A49C0AB757B5BDDA8BECADAE /* TokenomicsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenomicsView.swift; sourceTree = "<group>"; };
+		A85ED901965EE80E0FCD5B2C /* BaristaConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaConfig.swift; sourceTree = "<group>"; };
+		B4417B282FDCED4C73EDA2C1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C0B3FC1C0FD0320EF5AD0738 /* DirectChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatView.swift; sourceTree = "<group>"; };
+		C4CF40F992306F2F55757ECB /* BaristaMobileShare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = BaristaMobileShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C62A54640C8D0DEFACC62D92 /* HubTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubTabView.swift; sourceTree = "<group>"; };
+		C64F47E06D92984F545767C8 /* SettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTabView.swift; sourceTree = "<group>"; };
+		CEDB6BC19B8E8A0FD1FDAE76 /* ChatTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTabView.swift; sourceTree = "<group>"; };
+		D29D1EAB16F4268A8F1C3494 /* AgentsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsTabView.swift; sourceTree = "<group>"; };
+		DA3542D9DE2FA6087D907217 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		DB3D8184E6D3F514A787B4D5 /* BaristaDesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaDesignSystem.swift; sourceTree = "<group>"; };
+		DCAEEED6227D26D18B5D0B89 /* BaristaAppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaAppState.swift; sourceTree = "<group>"; };
+		ED37C876D47A11D281037400 /* BaristaMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BaristaMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F8261706ADA4B413C5057858 /* BaristaConnectivityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaConnectivityMonitor.swift; sourceTree = "<group>"; };
+		FD72D765C1EEB9BB19022054 /* BaristaMobileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaristaMobileTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		19C6B499054C1C59FB6C7A48 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				68CFBCC7F88D54ECB71915E0 /* BaristaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5E67AC1EC62E28CA8EADF45C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8E70704A72D048EC65DD0951 /* BaristaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAA95A8A1EC10CFFDC46E968 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AECCBD5C02EAF2A6CDA37178 /* BaristaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F85DF46C961800174D84A588 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				657722F4973828164D8971BF /* BaristaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		2AB3607561FECBE965C88243 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				DBA2D84D15B72CD3A9CB0D7C /* App */,
+				D8B85DD7F39AFB3CB144CA9B /* Intents */,
+				C7EE07D1795DD3B02C99DEFD /* Shared */,
+				511DCB26DE7F34198CC2A962 /* ShareExtension */,
+				5A5D92B5871A59879A428CC0 /* Widgets */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		511DCB26DE7F34198CC2A962 /* ShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				DA3542D9DE2FA6087D907217 /* ShareViewController.swift */,
+			);
+			path = ShareExtension;
+			sourceTree = "<group>";
+		};
+		54A9ADF7DB434868C2A6F55B = {
+			isa = PBXGroup;
+			children = (
+				BEE52B450F7D37D7F311B51D /* Packages */,
+				6CB67D29E579C7A680225E2D /* Resources */,
+				2AB3607561FECBE965C88243 /* Sources */,
+				CA7CB7283C618E03D5D1E680 /* Tests */,
+				6FE5965D19A92F906058B773 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5A5D92B5871A59879A428CC0 /* Widgets */ = {
+			isa = PBXGroup;
+			children = (
+				993631CE527028C457332067 /* BaristaWidgets.swift */,
+			);
+			path = Widgets;
+			sourceTree = "<group>";
+		};
+		6CB67D29E579C7A680225E2D /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B4417B282FDCED4C73EDA2C1 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		6FE5965D19A92F906058B773 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				ED37C876D47A11D281037400 /* BaristaMobile.app */,
+				C4CF40F992306F2F55757ECB /* BaristaMobileShare.appex */,
+				7DA232A53385316063F60220 /* BaristaMobileTests.xctest */,
+				73EFB9CD20CE75A3D1676C09 /* BaristaMobileWidgets.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		BEE52B450F7D37D7F311B51D /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				01C3CD5DA5A4467B98C3E9BE /* BaristaCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		C7EE07D1795DD3B02C99DEFD /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				A85ED901965EE80E0FCD5B2C /* BaristaConfig.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		CA7CB7283C618E03D5D1E680 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				FD72D765C1EEB9BB19022054 /* BaristaMobileTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		D8B85DD7F39AFB3CB144CA9B /* Intents */ = {
+			isa = PBXGroup;
+			children = (
+				8BA351099BDE1E39AF080F88 /* BaristaIntents.swift */,
+			);
+			path = Intents;
+			sourceTree = "<group>";
+		};
+		DBA2D84D15B72CD3A9CB0D7C /* App */ = {
+			isa = PBXGroup;
+			children = (
+				3D5EC91F545ADD111AFF088A /* AFSContextSheet.swift */,
+				D29D1EAB16F4268A8F1C3494 /* AgentsTabView.swift */,
+				60A94C9E031BE208F1B6835F /* AgentVisuals.swift */,
+				DCAEEED6227D26D18B5D0B89 /* BaristaAppState.swift */,
+				F8261706ADA4B413C5057858 /* BaristaConnectivityMonitor.swift */,
+				DB3D8184E6D3F514A787B4D5 /* BaristaDesignSystem.swift */,
+				69C775E2357088A30B9DEE9D /* BaristaMobileApp.swift */,
+				CEDB6BC19B8E8A0FD1FDAE76 /* ChatTabView.swift */,
+				C0B3FC1C0FD0320EF5AD0738 /* DirectChatView.swift */,
+				3B87E8A15479F90721F71B5D /* FilesTabView.swift */,
+				C62A54640C8D0DEFACC62D92 /* HubTabView.swift */,
+				8484DB6F1348B365AB69178B /* InfraView.swift */,
+				909BB2EF9866A29DD0A8070D /* LocalModelsView.swift */,
+				798120D3EAD804E828EC7CDA /* NativeFileViewer.swift */,
+				32CF6585B03A8B65F2A938DD /* QuickLookPreview.swift */,
+				C64F47E06D92984F545767C8 /* SettingsTabView.swift */,
+				A49C0AB757B5BDDA8BECADAE /* TokenomicsView.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		509CF2A3B2C94A162D8E773D /* BaristaMobileShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EFB08BF2801448F3DC025505 /* Build configuration list for PBXNativeTarget "BaristaMobileShare" */;
+			buildPhases = (
+				E9189C40AF154F024EC6CC99 /* Sources */,
+				5E67AC1EC62E28CA8EADF45C /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BaristaMobileShare;
+			packageProductDependencies = (
+				FD16A6A9EC2A57FEFF93A0E6 /* BaristaCore */,
+			);
+			productName = BaristaMobileShare;
+			productReference = C4CF40F992306F2F55757ECB /* BaristaMobileShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		CE0D9EB44400C5C4FB6819AD /* BaristaMobileWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C0031404E7566A9793047886 /* Build configuration list for PBXNativeTarget "BaristaMobileWidgets" */;
+			buildPhases = (
+				21F1F3DF0B1A181F9488CACA /* Sources */,
+				CAA95A8A1EC10CFFDC46E968 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BaristaMobileWidgets;
+			packageProductDependencies = (
+				FA0F604FF6187607732E65AF /* BaristaCore */,
+			);
+			productName = BaristaMobileWidgets;
+			productReference = 73EFB9CD20CE75A3D1676C09 /* BaristaMobileWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		EBD3B01247FE7B996772ED9B /* BaristaMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 39706F12D0A0A3326E4559EE /* Build configuration list for PBXNativeTarget "BaristaMobile" */;
+			buildPhases = (
+				44A38CA328A8373E26B83632 /* Sources */,
+				38F250084D679AE70F93F401 /* Resources */,
+				19C6B499054C1C59FB6C7A48 /* Frameworks */,
+				6805B5A04EE6629DE0477669 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				77961E19CDA55412A8C68683 /* PBXTargetDependency */,
+				C5BC350B5A9D9E10D1001BCF /* PBXTargetDependency */,
+			);
+			name = BaristaMobile;
+			packageProductDependencies = (
+				0A48078895BC22DA4CC34D1F /* BaristaCore */,
+			);
+			productName = BaristaMobile;
+			productReference = ED37C876D47A11D281037400 /* BaristaMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F5CE33F9B6505E78007D1435 /* BaristaMobileTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 734CF9FCF363632561D5E7D3 /* Build configuration list for PBXNativeTarget "BaristaMobileTests" */;
+			buildPhases = (
+				76640EE44EEE1861B35F7F73 /* Sources */,
+				F85DF46C961800174D84A588 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				701112FCE4FEC4C7EE03B638 /* PBXTargetDependency */,
+			);
+			name = BaristaMobileTests;
+			packageProductDependencies = (
+				49615D8C8839EB96A0CA2BB2 /* BaristaCore */,
+			);
+			productName = BaristaMobileTests;
+			productReference = 7DA232A53385316063F60220 /* BaristaMobileTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		C827A28FBAA3616DC8A47730 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					509CF2A3B2C94A162D8E773D = {
+						DevelopmentTeam = SN8Z922TT6;
+						ProvisioningStyle = Automatic;
+					};
+					CE0D9EB44400C5C4FB6819AD = {
+						DevelopmentTeam = SN8Z922TT6;
+						ProvisioningStyle = Automatic;
+					};
+					EBD3B01247FE7B996772ED9B = {
+						DevelopmentTeam = SN8Z922TT6;
+						ProvisioningStyle = Automatic;
+					};
+					F5CE33F9B6505E78007D1435 = {
+						DevelopmentTeam = SN8Z922TT6;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = EEF409DA8EAAA6419B30FA97 /* Build configuration list for PBXProject "BaristaMobile" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 54A9ADF7DB434868C2A6F55B;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				AF773F1643822D5B051D3C34 /* XCLocalSwiftPackageReference "../BaristaCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 6FE5965D19A92F906058B773 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EBD3B01247FE7B996772ED9B /* BaristaMobile */,
+				CE0D9EB44400C5C4FB6819AD /* BaristaMobileWidgets */,
+				509CF2A3B2C94A162D8E773D /* BaristaMobileShare */,
+				F5CE33F9B6505E78007D1435 /* BaristaMobileTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		38F250084D679AE70F93F401 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7DB24FB5D7F174C63B35AFA5 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		21F1F3DF0B1A181F9488CACA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B40F808B7F8F43BD66ACD852 /* BaristaConfig.swift in Sources */,
+				9F1102532A0969696DFB5EC8 /* BaristaWidgets.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		44A38CA328A8373E26B83632 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8D6DA89CF11BDC482E1C0711 /* AFSContextSheet.swift in Sources */,
+				7FD39E19CFDBE8EBA7C8BABA /* AgentVisuals.swift in Sources */,
+				49FEF7279C1BCF4D08276A44 /* AgentsTabView.swift in Sources */,
+				44A74CF5D3D5FCCD266B6338 /* BaristaAppState.swift in Sources */,
+				6B9122267A896D591CB2B74A /* BaristaConfig.swift in Sources */,
+				FC2A1EFACCB43E9BDD1693C8 /* BaristaConnectivityMonitor.swift in Sources */,
+				807C61A95860332D47573967 /* BaristaDesignSystem.swift in Sources */,
+				32EC341116B794AED331CE7C /* BaristaIntents.swift in Sources */,
+				BE9384607F5D16495F62C713 /* BaristaMobileApp.swift in Sources */,
+				BE6CF1915B9B4E925DAEF3FF /* ChatTabView.swift in Sources */,
+				E874CBC30370301904E4D5EB /* DirectChatView.swift in Sources */,
+				71BD05B357990A686A4869B8 /* FilesTabView.swift in Sources */,
+				19A068A1383994B2D5F3FBDA /* HubTabView.swift in Sources */,
+				C74D01FF1F359A6F8D8B8BB4 /* InfraView.swift in Sources */,
+				E3B4FECE8D39F4BAD8BB7EA9 /* LocalModelsView.swift in Sources */,
+				19DE9FB581B05C1DF6788FDF /* NativeFileViewer.swift in Sources */,
+				D5A7DED6226BB8A97211A15F /* QuickLookPreview.swift in Sources */,
+				31D91265EAA0E8F79917E715 /* SettingsTabView.swift in Sources */,
+				4776EA61C654454C7DD2DD74 /* TokenomicsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		76640EE44EEE1861B35F7F73 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				73D577E14A7A96393A7DBBF6 /* BaristaMobileTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E9189C40AF154F024EC6CC99 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3227880BDCEC33CA3564094B /* BaristaConfig.swift in Sources */,
+				47711149600FF9C1BE8EAE11 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		701112FCE4FEC4C7EE03B638 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EBD3B01247FE7B996772ED9B /* BaristaMobile */;
+			targetProxy = 31695CFB216A2A0905293052 /* PBXContainerItemProxy */;
+		};
+		77961E19CDA55412A8C68683 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CE0D9EB44400C5C4FB6819AD /* BaristaMobileWidgets */;
+			targetProxy = 1C35AF184187A13B9ADF1357 /* PBXContainerItemProxy */;
+		};
+		C5BC350B5A9D9E10D1001BCF /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 509CF2A3B2C94A162D8E773D /* BaristaMobileShare */;
+			targetProxy = D0639921C5B0DAD611E23B56 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		30E9A73DEFC19021C52430F3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = SN8Z922TT6;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		39FF70466CC62DD1A0301116 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = SN8Z922TT6;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		4756973B1305C09C25740B1C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/BaristaMobile.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Config/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobile;
+				PRODUCT_NAME = BaristaMobile;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		55EF85C492B5E99CA6235A14 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/BaristaMobileShare.entitlements;
+				INFOPLIST_FILE = "Config/Share-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobile.share;
+				PRODUCT_NAME = BaristaMobileShare;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		8C87C0414FED68481E1CF974 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/BaristaMobile.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Config/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobile;
+				PRODUCT_NAME = BaristaMobile;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A337ADFC094CF55CB14419B3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobileTests;
+				PRODUCT_NAME = BaristaMobileTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BaristaMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BaristaMobile";
+			};
+			name = Debug;
+		};
+		B45ECA4A0BC2C38A4356D969 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobileTests;
+				PRODUCT_NAME = BaristaMobileTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BaristaMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BaristaMobile";
+			};
+			name = Release;
+		};
+		C6429BCA079D2DBC23E48152 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/BaristaMobileShare.entitlements;
+				INFOPLIST_FILE = "Config/Share-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobile.share;
+				PRODUCT_NAME = BaristaMobileShare;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C668926A11881E7F25190CFC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/BaristaMobileWidgets.entitlements;
+				INFOPLIST_FILE = "Config/Widgets-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobile.widgets;
+				PRODUCT_NAME = BaristaMobileWidgets;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E0E3347F0CA1A7396F6E7E60 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/BaristaMobileWidgets.entitlements;
+				INFOPLIST_FILE = "Config/Widgets-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.scawful.BaristaMobile.widgets;
+				PRODUCT_NAME = BaristaMobileWidgets;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		39706F12D0A0A3326E4559EE /* Build configuration list for PBXNativeTarget "BaristaMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8C87C0414FED68481E1CF974 /* Debug */,
+				4756973B1305C09C25740B1C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		734CF9FCF363632561D5E7D3 /* Build configuration list for PBXNativeTarget "BaristaMobileTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A337ADFC094CF55CB14419B3 /* Debug */,
+				B45ECA4A0BC2C38A4356D969 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C0031404E7566A9793047886 /* Build configuration list for PBXNativeTarget "BaristaMobileWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E0E3347F0CA1A7396F6E7E60 /* Debug */,
+				C668926A11881E7F25190CFC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EEF409DA8EAAA6419B30FA97 /* Build configuration list for PBXProject "BaristaMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				30E9A73DEFC19021C52430F3 /* Debug */,
+				39FF70466CC62DD1A0301116 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EFB08BF2801448F3DC025505 /* Build configuration list for PBXNativeTarget "BaristaMobileShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C6429BCA079D2DBC23E48152 /* Debug */,
+				55EF85C492B5E99CA6235A14 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AF773F1643822D5B051D3C34 /* XCLocalSwiftPackageReference "../BaristaCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../BaristaCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		0A48078895BC22DA4CC34D1F /* BaristaCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BaristaCore;
+		};
+		49615D8C8839EB96A0CA2BB2 /* BaristaCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BaristaCore;
+		};
+		FA0F604FF6187607732E65AF /* BaristaCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BaristaCore;
+		};
+		FD16A6A9EC2A57FEFF93A0E6 /* BaristaCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BaristaCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = C827A28FBAA3616DC8A47730 /* Project object */;
+}

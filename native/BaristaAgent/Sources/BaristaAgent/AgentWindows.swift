@@ -6,13 +6,15 @@ import AppKit
 /// goes back to accessory and hands focus to the app you were in.
 enum AgentWindows {
   private static var previousApp: NSRunningApplication?
+  /// Running as Barista Files.app: always a regular app, with the bundle's icon.
+  static var standalone = false
 
   static func bringForward(_ window: NSWindow) {
     if !NSApp.isActive, let front = NSWorkspace.shared.frontmostApplication,
        front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
       previousApp = front
     }
-    if NSApp.activationPolicy() != .regular {
+    if !standalone, NSApp.activationPolicy() != .regular {
       NSApp.setActivationPolicy(.regular)
       // A bare executable has no icon of its own for the app switcher.
       NSApp.applicationIconImage = NSWorkspace.shared.icon(for: .folder)
@@ -31,7 +33,7 @@ enum AgentWindows {
     let others = NSApp.windows.contains {
       $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
     }
-    guard !others else { return }
+    guard !others, !standalone else { return }
     defer { previousApp = nil }
     let wasActive = NSApp.isActive
     NSApp.setActivationPolicy(.accessory)
@@ -94,6 +96,15 @@ enum AgentWindows {
     fileMenu.addItem(newTab)
     fileMenu.addItem(.separator())
     // ⌘W closes a browser tab (the last one closes the window), as in Finder.
+    let hub = NSMenuItem(title: "Agent Hub", action: #selector(MenuHandler.openHub), keyEquivalent: "j")
+    hub.keyEquivalentModifierMask = [.command, .shift]
+    hub.target = MenuHandler.shared
+    fileMenu.addItem(hub)
+    let chat = NSMenuItem(title: "Agent Chat", action: #selector(MenuHandler.openAgentChat), keyEquivalent: "j")
+    chat.keyEquivalentModifierMask = [.command, .option]
+    chat.target = MenuHandler.shared
+    fileMenu.addItem(chat)
+    fileMenu.addItem(.separator())
     let closeTab = NSMenuItem(title: "Close Tab", action: #selector(MenuHandler.closeTab), keyEquivalent: "w")
     closeTab.target = MenuHandler.shared
     fileMenu.addItem(closeTab)
@@ -146,6 +157,15 @@ enum AgentWindows {
     balance.target = MenuHandler.shared
     windowMenu.addItem(balance)
     windowMenu.addItem(.separator())
+    let tile = NSMenuItem(title: "Tile Windows in Columns", action: #selector(MenuHandler.tileColumns), keyEquivalent: "t")
+    tile.keyEquivalentModifierMask = [.control, .option, .command]
+    tile.target = MenuHandler.shared
+    windowMenu.addItem(tile)
+    let beside = NSMenuItem(title: "New Window Beside", action: #selector(MenuHandler.openBeside), keyEquivalent: "n")
+    beside.keyEquivalentModifierMask = [.control, .option, .command]
+    beside.target = MenuHandler.shared
+    windowMenu.addItem(beside)
+    windowMenu.addItem(.separator())
     windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
     let windowMenuItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
     windowMenuItem.submenu = windowMenu
@@ -192,7 +212,7 @@ final class MenuHandler: NSObject {
     let title = NSApp.keyWindow?.title ?? ""
     let isViewer = title.hasSuffix(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))
     let isBrowser = title.hasSuffix(BrowserController.titleSuffix.trimmingCharacters(in: .whitespaces))
-    let name = isViewer ? "Barista View" : (isBrowser ? "Barista Files" : "Barista")
+    let name = isViewer ? "Barista View" : (isBrowser || AgentWindows.standalone ? "Barista Files" : "Barista")
     appMenuItem.title = name
     appMenu.title = name
     if let about = appMenu.items.first { about.title = "About \(name)" }
@@ -208,6 +228,14 @@ final class MenuHandler: NSObject {
 
   @objc func newWindow() {
     BrowserController.shared.open(FileManager.default.homeDirectoryForCurrentUser, newWindow: true)
+  }
+
+  @objc func openHub() {
+    BrowserController.shared.showHub()
+  }
+
+  @MainActor @objc func openAgentChat() {
+    AgentChatController.shared.show()
   }
 
   @objc func newTab() {
@@ -237,6 +265,8 @@ final class MenuHandler: NSObject {
       if step == 0 { media.magnify(to: 1) } else { media.magnify(by: step) }
     } else if let state = BrowserController.shared.state(in: window) {
       if step == 0 { state.resetIconSize() } else { state.stepIconSize(step) }
+    } else if AgentChatController.owns(window) {
+      if step == 0 { SidebarPreferences.shared.resetUIScale() } else { SidebarPreferences.shared.stepUIScale(step) }
     } else {
       NSSound.beep()
     }
@@ -267,6 +297,23 @@ final class MenuHandler: NSObject {
   @objc func balanceWindows() {
     DispatchQueue.global(qos: .userInitiated).async {
       Yabai.run(["space", "--balance"])
+    }
+  }
+
+  @objc func tileColumns() { BrowserController.shared.tileColumns() }
+
+  @objc func openBeside() { BrowserController.shared.openBeside() }
+}
+
+extension MenuHandler: NSMenuItemValidation {
+  /// The tiling items act on Barista Files' windows; the dock agent has none
+  /// while Barista Files.app is installed.
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    switch menuItem.action {
+    case #selector(tileColumns)?, #selector(openBeside)?:
+      return BrowserController.shared.browserWindows.contains { $0.isVisible }
+    default:
+      return true
     }
   }
 

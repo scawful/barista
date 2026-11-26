@@ -15,30 +15,41 @@ The dock has its own theme (`DockTheme.swift`) and isn't covered here.
 3. Spacing grows with what it holds, between a floor and a ceiling
    (`IconLayout`), instead of one fixed value that is too tight at one end
    and too loose at the other.
-4. Everything explains itself: a `.help` tooltip that names the shortcut, a
-   caption line for state, and a context menu for the rest.
-5. A choice the user makes is kept (`UserDefaults`, `@AppStorage`, or the
+4. Everything explains itself without extra text on screen: a `.help`
+   tooltip that says what it does and names the shortcut, and a context
+   menu for the rest. No caption line explains a row, control, or setting.
+   A second line is only for state someone must act on: an error, a volume
+   that doesn't respond, what an agent is waiting for.
+5. A pill, badge, or chip sizes to its text (`.fixedSize()`, padding from
+   the zoom scale) and is never clipped to fit; options that don't fit go
+   in a menu.
+6. A choice the user makes is kept (`UserDefaults`, `@AppStorage`, or the
    collections file) and read back leniently: an unknown or missing value
    falls back to the default instead of failing.
 
-## Window chrome
+## Window chrome & theme
 
 | Part | Value | Where |
 | --- | --- | --- |
 | Title bar | 40 pt: an empty `NSToolbar` with `.unifiedCompact` | `BrowserController` (`window.toolbarStyle`) |
-| Toolbar insets | 82 pt leading (clear of the window buttons), 10 pt trailing | `toolbar` in `FileBrowser.swift` |
-| Toolbar spacing | 10 pt between groups, 2 pt inside a group | `toolbar` |
-| Picker and search field | `.controlSize(.large)`; search 180 pt wide, 110 pt compact | `toolbar` |
-| Compact width | under 820 pt, buttons that have their own key hide | `toolbar` (`compact`) |
-| Status bar, scope bar | 26 pt; `.caption` and `.callout` | `statusBar`, `scopeBar` |
+| Toolbar insets | 80 pt leading (clear of the window buttons), 10 pt trailing | `toolbar` in `FileBrowser.swift` |
+| Toolbar spacing | 8 pt scaled between groups, 2–4 pt inside a group | `toolbar` |
+| Picker and search field | scaled `ControlSize`; search 176 pt wide, 118 pt compact | `toolbar` |
+| Compact width | under 860 pt (`compact`) / 720 pt (`tight`) folds right controls | `toolbar` |
+| Tab strip | auto-shown when > 1 tab or `BaristaFilesAlwaysShowTabBar` (`⌥⌘T`); pinned tabs 42–86 pt left, regular tabs flex 108–230 pt | `tabStrip` (`FileBrowser.swift`) |
+| Filter & Actions bar | hidden by default (`BaristaFilesShowFilterBar`, `⇧⌘V`); customizable sections (`viewBarShow*` in `SidebarPreferences`) | `viewBar` (`FileBrowser.swift`) |
+| Status bar, scope bar | 26 pt scaled; `PathBar` with segment context menus; `110% ↺` UI zoom pill shown only when `uiScale != 1.0` | `statusBar`, `scopeBar` |
+| App theme | `BaristaThemePreset`, `BaristaAccentChoice`, `BaristaAppearanceMode` resolved via `SidebarPreferences.shared.resolvedTheme` | `AppTheme.swift`, `SettingsView.swift` |
+
+Tabs support virtual destinations (`TabDestination`: `.folder`, `.hub`, `.infra`, `.afs`, `.smart`), pinning, custom titles, middle-click close, double-click empty strip for new tab, trailing tab switcher + recently closed (`⇧⌘T` Reopen Closed Tab), and destination-preserving tear-out (`TabTearOut` in `TabDrag.swift`). Open and pinned tabs persist to SQLite (`FileMetadataStore.shared` in `FileMetadataDB.swift`).
 
 `ChromeButtonStyle` (bottom of `FileBrowser.swift`) draws every toolbar and
 status bar button:
 
 | Style | Frame | Symbol | Use |
 | --- | --- | --- | --- |
-| `ChromeButtonStyle()` | 30 × 28 pt | 15 pt regular | Toolbar buttons. Apply once to the toolbar `HStack`. |
-| `ChromeButtonStyle.small` | 22 × 22 pt | 10 pt bold | Status bar steps, such as the icon size − and +. |
+| `ChromeButtonStyle()` | 28 × 28 pt (scaled) | 14 pt regular | Toolbar buttons. Apply once to the toolbar `HStack`. |
+| `ChromeButtonStyle.small` | 22 × 22 pt (scaled) | 10 pt bold | Filter bar & status bar steps, such as the icon size − and +. |
 
 Both fill a 6 pt rounded rectangle with `Color.primary` at 0.08 while the
 pointer is over an enabled button and 0.16 while it's pressed. Symbols are
@@ -52,23 +63,29 @@ that also drags the window (`WindowDragArea`).
 
 ## Sidebar
 
+Top rows above collapsible sections in `sidebar` (`FileBrowser.swift`):
+
+- `hubRow`: **Agent Hub** (`⇧⌘J`, count badge for items needing attention).
+- `agentChatRow`: **Agent Chat** (`⌥⌘J`).
+- `InfraSidebarRowHost`: **Infra & Trainings** (`⇧⌘I`, active green pulse dot & count when runs are running in `InfraModel.shared`; renders `InfraDesktopView`).
+- `AFSSidebarRowHost`: **AFS Explorer** (`⇧⌘E`, `barista-files://afs`, unacked count badge when `AFSExplorerModel.shared` is loaded; renders `AFSExplorerView` for Hivemind, Knowledge, Memory, Scratchpad, Tasks & Proposals, and Sessions).
+
 Sections, top to bottom, in `sidebar` (`FileBrowser.swift`):
 
 | Section | Rows | Shows when |
 | --- | --- | --- |
-| Favorites | `placeRow` | always |
+| Smart | `smartRow` (`Starred`, `Recent`, `Notes`) | always (backed by `FileMetadataStore.shared`) |
+| Favorites | `placeRow` (`⌘`-click opens in new tab) | always |
+| iCloud | `placeRow` | iCloud Drive / synced folders present |
 | Locations | `volumeRow`, then `remoteRow` | a volume is mounted or a known remote is offline |
-| Collections | `collectionRow` | always (Favorites is listed before it's made) |
+| Media Groups | `collectionRow` (key `"Collections"`) | always (Favorites is listed before it's made) |
+| Tags | `tagRow` | always |
 | Repository | `repoRow`, worktree rows | the shown folder is in a git repo |
 
 Repository is last on purpose: entering or leaving a repo never moves the
 rows above it.
 
-Each section header is `sectionHeader(_:symbol:divided:)`: a `Divider` and a
-`Label`. Pass `divided: false` only for the first section. Each section is
-`Section(isExpanded: expanded("Name"))`; `expanded` keeps the closed ones in
-`@AppStorage("BaristaFilesCollapsedSections")`, one name per line, so a
-section's name is also its key. Renaming a section reopens it once.
+Each section header is `SidebarSectionHeader`: a generous full-width collapsible row (`28 pt` scaled height, hover pill, animated chevron, collapsed count badge). Each section uses `Section(isExpanded: expanded("Name"))`; `expanded` keeps the closed ones in `@AppStorage("BaristaFilesCollapsedSections")`, one name per line, so a section's name is also its key. The sidebar context menu provides **Collapse All Sections** and **Expand All Sections**.
 
 ### Row anatomy
 
@@ -101,19 +118,28 @@ Row types today:
 | `collectionRow` | none (a count on the trailing edge) | none | opens the collection's gallery; takes dropped pictures and movies |
 | `repoRow` | none | branch · changes · ↑ahead ↓behind | opens the repo root |
 
-### Sidebar preferences
+### Sidebar & per-element preferences
 
 `SidebarPreferences.shared` (`SidebarPreferences.swift`) holds:
 
-- `fontSize`: 9 to 24 pt, 12 by default, saved as
-  `BaristaFilesSidebarFontSize`. Below 12 the rows are `.small`, above 14
-  `.large` (`sidebarRowSize`).
-- `customIcons`: SF Symbol names keyed by full path, `~` path, or folder
-  name, saved as `BaristaFilesSidebarCustomIcons`. `symbol(for:)` checks
-  them before Finder's default.
+- `uiScale`: whole-UI zoom (`⌘+`, `⌘-`, `⌘0`), `[0.85, 0.92, 1.0, 1.1, 1.2, 1.35, 1.5]`.
+- `fontSize`: sidebar text 9 to 22 pt, 12 by default (`BaristaFilesSidebarFontSize`).
+- `listFontSize`: file list text 10 to 20 pt, 13 by default (`BaristaFilesListFontSize`).
+- `markdownFontSize`: Markdown viewer text 10 to 28 pt, 14 by default (`BaristaFilesMarkdownFontSize`).
+- `codeFontSize` / `codeWrapLines`: code preview text 9 to 26 pt, 12 by default (`BaristaFilesCodeFontSize`, `BaristaFilesCodeWrapLines`).
+- `customIcons`: SF Symbol names keyed by full path, `~` path, or folder name (`BaristaFilesSidebarCustomIcons`).
+- `viewBarShowKindFilters`, `viewBarShowGitActions`, `viewBarShowQuickToggles`, `viewBarShowIconSizing`: customizable Filter Bar sections.
+- `themePreset`, `accentChoice`, `customAccentHex`, `appearanceMode`: theme settings applied to `BrowserView`, `BrowserWindow`, `AgentChatView`, and `SettingsView`.
 
-`fontSizeMenu` and `iconCustomizationMenu(for:current:)` are the menus
-that change them.
+`fontSizeMenu` and `iconCustomizationMenu(for:current:)` are the menus that change sidebar fonts and icons; **Barista Settings → Files / Viewer** exposes theme presets, accent swatches/hex, and per-element text sliders.
+
+### Key Shortcuts (Barista Files)
+
+- `⌘K` / `⇧⌘G`: Unified Folder Jumper & Command Palette (`>` for commands, SQLite frecency + `~/src/training/runs/*` + open tabs)
+- `⌘B`: Star / Unstar selected items or current folder (`FileMetadataStore.shared`)
+- `⇧⌘T`: Reopen Closed Tab · `⌥⌘T`: Always Show Tab Bar · `⇧⌘V`: Show / Hide Filter Bar
+- `⇧⌘I`: Open / Toggle Infra & Trainings · `⇧⌘E`: Open / Toggle AFS Explorer · `⇧⌘J`: Open / Toggle Agent Hub · `⌥⌘J`: Open Agent Chat
+- `⌃⌘I`: iCloud Drive · `⌘+` / `⌘-` / `⌘0`: UI Zoom · `⌥⌘+` / `⌥⌘-` / `⌥⌘0`: Icon Size / Board toggle
 
 ## Icon grid
 
@@ -206,6 +232,35 @@ tool's config.
   remote is offline when no mounted volume has its folder, so after a
   connect the volume reload alone moves it from `remoteRow` to `volumeRow`.
 
+## Agent Chat
+
+Agent Chat (`AgentChat.swift`, `AgentChatView.swift`) is a Barista Files
+window for every agent session. It uses the same chrome so the two feel like
+one app:
+
+| Part | Value | Where |
+| --- | --- | --- |
+| Window | empty `NSToolbar`, `.unifiedCompact`, transparent title bar, `controlBackgroundColor` | `AgentChatController.makeWindow` |
+| Toolbar row | `BrowserView.toolbarHeight(uiScale:)`, 80 pt leading inset, `ChromeButtonStyle.toolbar`; drags the window | `AgentChatToolbar` |
+| Views | Chat, Board, Review, Fleet as `ViewBarPillButton`s; ⌘1 to ⌘4 | `AgentChatMode` |
+| Panes | sidebar and inspector beside `PaneHandle`s; widths in `BaristaAgentChat*Width` | `AgentChatView` |
+| Status bar | 26 pt scaled: hub connection, the session folder (opens in Barista Files), counts or the last action, the zoom pill | `AgentChatStatusBar` |
+| Sizes | every font, avatar, and padding from `ChatMetrics`, built from `uiScale` and the sidebar text size | `ChatMetrics` |
+
+UI zoom (⌘+, ⌘-, ⌘0) and the sidebar text size are `SidebarPreferences`,
+shared with Barista Files: zooming either window zooms both. The View menu's
+zoom items reach Agent Chat through `AgentChatController.owns(_:)`.
+
+Sidebar rows follow the row anatomy above: one line (avatar, title, time,
+a green dot while working), a second line only for what the session needs,
+`ChatRowMark` behind the shown row, and a context menu (`ChatSessionMenu`)
+that ends with the zoom and text size menus. Section headers are
+`ChatSectionHeader`; closed sections are kept in
+`BaristaAgentChatToggledSections` (Idle starts closed).
+
+Its settings are the Agents tab of Barista Settings (`AgentChatKeys`): idle
+cutoff, shown providers, direct agy messages, system notes.
+
 ## Extending
 
 Each recipe names the files to change and the tests that cover them. Run
@@ -233,7 +288,7 @@ agent.
 
 1. Add a `Section(isExpanded: expanded("Name"))` in `sidebar`, at the place
    it belongs in the order. Keep Repository last.
-2. Use `sectionHeader("Name", symbol: "...")` as its header.
+2. Use `SidebarSectionHeader(title:symbol:count:isExpanded:uiScale:accent:)` as its header and add `"Name"` to `BrowserSidebarSections.allKeys`.
 3. Hide the section when it would be empty, unless an empty state is useful
    (Collections shows Favorites before it's made).
 4. Put the rows' data in a small pure type, as `CollectionPlace` is, and test

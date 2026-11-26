@@ -12,6 +12,7 @@ struct DockTile: Identifiable, Equatable {
   let url: URL?
   let section: Section
   let pid: pid_t?
+  var pids: [pid_t] = []
   let isActive: Bool
   let isHidden: Bool
   /// A group's members; empty for every other kind.
@@ -128,6 +129,7 @@ final class DockStore: ObservableObject {
   private var observers: [NSObjectProtocol] = []
   /// Observations don't retain what they watch, so each keeps its app alive.
   private var policyWatches: [pid_t: (app: NSRunningApplication, watch: NSKeyValueObservation)] = [:]
+  private let passive: Bool
   private var cancellables: Set<AnyCancellable> = []
   private var agentTimer: Timer?
   /// Callers waiting on the feed rewrite under way; nil when none runs.
@@ -137,7 +139,12 @@ final class DockStore: ObservableObject {
   private var windowsToken: Int32 = 0
   private static let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
 
-  init() {
+  init(passive: Bool = false) {
+    self.passive = passive
+    if passive {
+      loadConfig()
+      return
+    }
     let center = NSWorkspace.shared.notificationCenter
     let names: [Notification.Name] = [
       NSWorkspace.didLaunchApplicationNotification,
@@ -397,26 +404,38 @@ final class DockStore: ObservableObject {
     let apps = NSWorkspace.shared.runningApplications
     watchPolicies(of: apps)
     var unclaimed: [String: NSRunningApplication] = [:]
+    var pidsByKey: [String: [pid_t]] = [:]
     var keysByPath: [String: String] = [:]
     var launchOrder: [String] = []
     let me = ProcessInfo.processInfo.processIdentifier
     // The agent itself turns regular while a Files or viewer window is open.
     for app in apps where app.activationPolicy == .regular && !app.isTerminated && app.processIdentifier != me {
-      guard let key = app.bundleIdentifier ?? app.bundleURL?.path, unclaimed[key] == nil else { continue }
+      guard let key = app.bundleIdentifier ?? app.bundleURL?.path else { continue }
+      pidsByKey[key, default: []].append(app.processIdentifier)
+      if let existing = unclaimed[key] {
+        if app.isActive && !existing.isActive { unclaimed[key] = app }
+        continue
+      }
       unclaimed[key] = app
       if let path = app.bundleURL?.path { keysByPath[path] = key }
       launchOrder.append(key)
     }
-    func claim(_ item: DockItem) -> NSRunningApplication? {
-      guard item.kind == .app else { return nil }
-      if let id = item.bundleID, let app = unclaimed.removeValue(forKey: id) { return app }
-      guard let path = item.expandedPath, let key = keysByPath[path] else { return nil }
-      return unclaimed.removeValue(forKey: key)
+    func claim(_ item: DockItem) -> (app: NSRunningApplication?, pids: [pid_t]) {
+      guard item.kind == .app else { return (nil, []) }
+      if let id = item.bundleID, let app = unclaimed.removeValue(forKey: id) {
+        return (app, pidsByKey[id] ?? [app.processIdentifier])
+      }
+      if let path = item.expandedPath, let key = keysByPath[path],
+         let app = unclaimed.removeValue(forKey: key) {
+        return (app, pidsByKey[key] ?? [app.processIdentifier])
+      }
+      return (nil, [])
     }
 
     func tiles(_ items: [DockItem], section: DockTile.Section, in parent: DockTile? = nil) -> [DockTile] {
       items.map { item in
-        var tile = self.tile(for: item, section: section, app: claim(item))
+        let claimed = claim(item)
+        var tile = self.tile(for: item, section: section, app: claimed.app, pids: claimed.pids)
         if item.kind == .group {
           if let parent { tile.shortName = DockTile.shortTitle(tile.name, under: parent.name) }
           let children = tiles(item.items ?? [], section: section, in: tile)
@@ -434,7 +453,7 @@ final class DockStore: ObservableObject {
     let running = !settings.showRunning ? [] : launchOrder.compactMap { key -> DockTile? in
       guard let app = unclaimed[key], let url = app.bundleURL else { return nil }
       let item = DockItem(kind: .app, path: DockConfigFile.tilde(url.path), bundleID: app.bundleIdentifier)
-      return tile(for: item, section: .running, app: app)
+      return tile(for: item, section: .running, app: app, pids: pidsByKey[key] ?? [app.processIdentifier])
     }
     let trash = !settings.showTrash ? nil : DockTile(
       id: "trash", item: DockItem(kind: .folder, path: "~/.Trash", title: "Trash"),
@@ -599,12 +618,8 @@ final class DockStore: ObservableObject {
     }
     switch tile.item.kind {
     case .app:
+      // Finder's tile is Finder's; Barista Files has a tile and an app of its own.
       guard let url = tile.url else { return }
-      if tile.item.bundleID == "com.apple.finder", settings.filesBrowser == "barista",
-         !NSEvent.modifierFlags.contains(.option) {
-        BrowserController.shared.show()
-        return
-      }
       if let id = tile.item.bundleID { attention.clear(app: id) }
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = true
@@ -665,8 +680,8 @@ final class DockStore: ObservableObject {
     case .action:
       actions.run(tile, arguments: urls.map(\.path))
     case .group:
-      let apps = urls.filter { $0.pathExtension == "app" }.map(DockItem.init(droppedURL:))
-      edit { config in apps.forEach { config.add($0, toGroup: tile.id) } }
+      let items = urls.map(DockItem.init(droppedURL:))
+      edit { config in items.forEach { config.add($0, toGroup: tile.id) } }
     case .shelf:
       shelf.add(urls)
     case .file, .url, .controls:
@@ -766,12 +781,10 @@ final class DockStore: ObservableObject {
     newWindow(app)
   }
 
-  /// Opens a window the way the app's own New Window item does. Finder, while
-  /// Barista browses folders, and Barista itself open a Barista Files window
-  /// at Home.
+  /// Opens a window the way the app's own New Window item does; the agent
+  /// itself opens a Barista Files window at Home.
   func newWindow(_ app: NSRunningApplication) {
-    let finder = app.bundleIdentifier == "com.apple.finder" && settings.filesBrowser == "barista"
-    if finder || app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+    if app.processIdentifier == ProcessInfo.processInfo.processIdentifier || app.bundleIdentifier == FilesApp.bundleID {
       return BrowserController.shared.open(FileManager.default.homeDirectoryForCurrentUser, newWindow: true)
     }
     NewWindow.open(app)
@@ -808,7 +821,8 @@ final class DockStore: ObservableObject {
   // MARK: Windows
 
   func windows(of tile: DockTile) -> [YabaiWindow] {
-    tile.pid.flatMap { windowsByPID[$0] } ?? []
+    let ids = tile.pids.isEmpty ? (tile.pid.map { [$0] } ?? []) : tile.pids
+    return ids.flatMap { windowsByPID[$0] ?? [] }
   }
 
   /// The window that single-window actions apply to: the focused one, else
@@ -993,6 +1007,10 @@ final class DockStore: ObservableObject {
     return "\(tile.id)|\(tile.item.icon ?? "")|\(tile.url?.path ?? "")|\(iconPixels)"
   }
 
+  func reloadConfigOnly() {
+    loadConfig()
+  }
+
   func updateSettings(_ change: (inout DockSettings) -> Void) {
     edit { config in
       change(&config.settings)
@@ -1010,7 +1028,7 @@ final class DockStore: ObservableObject {
     }
     change(&config)
     persist()
-    refresh()
+    if !passive { refresh() }
   }
 
   private func persist() {
@@ -1043,10 +1061,13 @@ final class DockStore: ObservableObject {
     if full != trashFull { trashFull = full }
   }
 
-  private func tile(for item: DockItem, section: DockTile.Section, app: NSRunningApplication?) -> DockTile {
+  private func tile(for item: DockItem, section: DockTile.Section, app: NSRunningApplication?,
+                    pids: [pid_t] = []) -> DockTile {
     let url = resolvedURL(for: item)
+    let resolvedPIDs = !pids.isEmpty ? pids : (app.map { [$0.processIdentifier] } ?? [])
     var tile = DockTile(id: item.key, item: item, url: url, section: section,
-                        pid: app?.processIdentifier, isActive: app?.isActive ?? false, isHidden: app?.isHidden ?? false)
+                        pid: app?.processIdentifier, pids: resolvedPIDs,
+                        isActive: app?.isActive ?? false, isHidden: app?.isHidden ?? false)
     if (item.title ?? "").isEmpty, let url, url.isFileURL {
       tile.fileName = fileNames[url.path] ?? {
         let name = FileManager.default.displayName(atPath: url.path)
@@ -1139,6 +1160,18 @@ final class DockStore: ObservableObject {
       return
     }
     agentWaiters = [done]
+    let envScript = ProcessInfo.processInfo.environment["BARISTA_AGENT_SESSIONS_SCRIPT"]
+    if envScript == nil || envScript!.isEmpty {
+      DispatchQueue.global(qos: .utility).async { [weak self] in
+        do {
+          try BaristaSessions().writeBadges()
+        } catch {
+          Self.log("native agent sessions failed: \(error)")
+        }
+        DispatchQueue.main.async { self?.agentsRefreshed() }
+      }
+      return
+    }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: AgentFeed.script)
     process.arguments = ["badges"]

@@ -1,4 +1,6 @@
 import AppKit
+import BaristaCore
+import Charts
 import SwiftUI
 
 /// What the browser's preview pane shows for a file.
@@ -12,6 +14,8 @@ enum PreviewContent: Equatable {
   /// Read here, off the main thread; drawing it in the view would read the
   /// file again on every update.
   case image(NSImage)
+  /// Training run summary parsed from a `metrics.jsonl` or `*_done.txt` file's folder.
+  case trainingRun(TrainingRunEntry)
   case details
 }
 
@@ -35,6 +39,11 @@ enum Preview {
     if ["sfc", "smc"].contains(ext), size <= romLimit,
        let data = try? Data(contentsOf: url), let header = SNESHeader.parse(data) {
       return .rom(header)
+    }
+    let fileName = url.lastPathComponent.lowercased()
+    if fileName == "metrics.jsonl" || fileName.hasSuffix("_done.txt"),
+       let run = BaristaInfraService.parseTrainingRun(at: url.deletingLastPathComponent()) {
+      return .trainingRun(run)
     }
     guard let head = head(url, limit: textLimit), let text = decodeText(head), !text.isEmpty else { return .details }
     let syntax = Syntax.of(url)
@@ -60,6 +69,15 @@ enum Preview {
     let cut = size > head.count
       ? "Showing the first \(byteCount(head.count)) of \(byteCount(size))" : nil
     return code(text, note: cut)
+  }
+
+  static func loadRawText(_ url: URL) -> (text: String, note: String?, spans: [SyntaxSpan])? {
+    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+    guard let head = head(url, limit: textLimit), let text = decodeText(head), !text.isEmpty else { return nil }
+    let spans = Syntax.of(url)?.spans(text) ?? []
+    let cut = size > head.count
+      ? "Showing the first \(byteCount(head.count)) of \(byteCount(size))" : nil
+    return (text, cut, spans)
   }
 
   /// Text, or nil for binary: a NUL early on, or bytes that aren't UTF-8.
@@ -274,21 +292,33 @@ struct SNESHeader: Equatable {
 struct BrowserPreview: View {
   let entry: FileEntry?
   @ObservedObject var state: BrowserState
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+  @ObservedObject private var metadata = FileMetadataStore.shared
   @State private var content: PreviewContent?
   @State private var loadedFor: FileEntry?
 
   var body: some View {
+    let theme = sidebarPrefs.resolvedTheme
     PaneWidth {
       if let entry {
-        if entry.isFolder {
-          // A new identity per folder, so one folder's items never show
-          // under the next folder's name while it loads, or when it can't.
-          FolderPreviewView(entry: entry, state: state)
-            .id(entry.url)
-        } else if loadedFor == entry, let content {
-          view(for: content, entry: entry)
-        } else {
-          ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+          PreviewInspectorHeader(
+            entry: entry,
+            content: loadedFor == entry ? content : nil,
+            sidebarPrefs: sidebarPrefs,
+            metadata: metadata
+          )
+          Divider()
+          if entry.isFolder {
+            // A new identity per folder, so one folder's items never show
+            // under the next folder's name while it loads, or when it can't.
+            FolderPreviewView(entry: entry, state: state)
+              .id(entry.url)
+          } else if loadedFor == entry, let content {
+            view(for: content, entry: entry)
+          } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
         }
       } else if let context = state.contextRoot {
         ContextPanel(root: context, state: state)
@@ -297,6 +327,7 @@ struct BrowserPreview: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
+    .tint(theme.accent)
     // Keyed by the whole entry, so a save (new modified date) reloads it.
     .task(id: entry) {
       guard let entry, !entry.isFolder else { return }
@@ -312,7 +343,12 @@ struct BrowserPreview: View {
   private func view(for content: PreviewContent, entry: FileEntry) -> some View {
     switch content {
     case .document(let blocks):
-      MarkdownDocumentView(blocks: blocks, base: entry.url.deletingLastPathComponent(), open: { $0.perform() })
+      MarkdownDocumentView(
+        blocks: blocks,
+        base: entry.url.deletingLastPathComponent(),
+        open: { $0.perform() },
+        fontSize: CGFloat(sidebarPrefs.markdownFontSize)
+      )
     case .text(let text, let note, let spans):
       VStack(spacing: 0) {
         if let note {
@@ -320,13 +356,27 @@ struct BrowserPreview: View {
             .padding(.horizontal, 10).padding(.vertical, 4)
           Divider()
         }
-        PlainTextView(text: text, spans: spans, line: entry.line)
+        PlainTextView(
+          text: text,
+          spans: spans,
+          line: entry.line,
+          fontSize: CGFloat(sidebarPrefs.codeFontSize),
+          wrapLines: sidebarPrefs.codeWrapLines,
+          preferredScheme: sidebarPrefs.resolvedTheme.colorScheme
+        )
       }
     case .rom(let header):
       ROMDetails(header: header, url: entry.url)
     case .image(let image):
       Image(nsImage: image).resizable().scaledToFit().padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    case .trainingRun(let run):
+      TrainingRunPreviewView(
+        run: run,
+        fileURL: entry.url,
+        codeFontSize: CGFloat(sidebarPrefs.codeFontSize),
+        wrapLines: sidebarPrefs.codeWrapLines
+      )
     case .details:
       details(entry)
     }
@@ -348,11 +398,249 @@ struct BrowserPreview: View {
   }
 }
 
+private struct PreviewInspectorHeader: View {
+  let entry: FileEntry
+  let content: PreviewContent?
+  @ObservedObject var sidebarPrefs: SidebarPreferences
+  @ObservedObject var metadata: FileMetadataStore
+
+  @State private var editingNote = false
+  @State private var noteDraft = ""
+
+  private var isStarred: Bool { metadata.isStarred(entry.url) }
+  private var savedNote: String { metadata.note(for: entry.url) }
+  private var hasNote: Bool { !savedNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  private var theme: ResolvedAppTheme { sidebarPrefs.resolvedTheme }
+
+  private var preferredEditorURL: URL? {
+    guard let cursor = PopoverController.editors.first(where: { $0.name == "Cursor" })?.app else {
+      return nil
+    }
+    if entry.isFolder { return cursor }
+    switch content {
+    case .document?, .text?, .trainingRun?:
+      return cursor
+    case .rom?, .image?, .details?, nil:
+      return nil
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 6) {
+        Button {
+          metadata.toggleStar(entry.url)
+        } label: {
+          Image(systemName: isStarred ? "star.fill" : "star")
+            .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help("Star Item (⌘B)")
+
+        Button {
+          noteDraft = savedNote
+          editingNote = true
+        } label: {
+          Image(systemName: hasNote ? "note.text" : "note.text.badge.plus")
+            .foregroundStyle(hasNote ? theme.accent : Color.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help(hasNote ? "Edit Note" : "Add Note")
+        .popover(isPresented: $editingNote, arrowEdge: .bottom) {
+          noteEditorPopover
+        }
+
+        Spacer(minLength: 4)
+
+        if case .document? = content {
+          textSizeStepper(
+            label: "\(Int(sidebarPrefs.markdownFontSize))pt",
+            canDecrease: sidebarPrefs.markdownFontSize > SidebarPreferences.markdownFontSizeRange.lowerBound,
+            canIncrease: sidebarPrefs.markdownFontSize < SidebarPreferences.markdownFontSizeRange.upperBound,
+            onDecrease: { sidebarPrefs.stepMarkdownFontSize(-1) },
+            onReset: { sidebarPrefs.resetMarkdownFontSize() },
+            onIncrease: { sidebarPrefs.stepMarkdownFontSize(1) },
+            resetHelp: "Reset Markdown Text Size to 14pt"
+          )
+        } else if case .text? = content {
+          Button {
+            sidebarPrefs.codeWrapLines.toggle()
+          } label: {
+            Image(systemName: "arrow.turn.down.left")
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(sidebarPrefs.codeWrapLines ? theme.accent : Color.secondary)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 3)
+              .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                  .fill(sidebarPrefs.codeWrapLines ? theme.accent.opacity(0.16) : Color.primary.opacity(0.06))
+              )
+          }
+          .buttonStyle(.plain)
+          .help(sidebarPrefs.codeWrapLines ? "Disable Word Wrap" : "Wrap Long Lines")
+
+          textSizeStepper(
+            label: "\(Int(sidebarPrefs.codeFontSize))pt",
+            canDecrease: sidebarPrefs.codeFontSize > SidebarPreferences.codeFontSizeRange.lowerBound,
+            canIncrease: sidebarPrefs.codeFontSize < SidebarPreferences.codeFontSizeRange.upperBound,
+            onDecrease: { sidebarPrefs.stepCodeFontSize(-1) },
+            onReset: { sidebarPrefs.resetCodeFontSize() },
+            onIncrease: { sidebarPrefs.stepCodeFontSize(1) },
+            resetHelp: "Reset Code Text Size to 12pt"
+          )
+        }
+
+        Button {
+          if let editor = preferredEditorURL {
+            NSWorkspace.shared.open([entry.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+          } else {
+            NSWorkspace.shared.open(entry.url)
+          }
+        } label: {
+          Image(systemName: preferredEditorURL != nil ? "square.and.pencil" : "arrow.up.forward.app")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help(preferredEditorURL != nil ? "Open in Cursor" : "Open in Default App")
+
+        Button {
+          copyText(entry.url.path)
+        } label: {
+          Image(systemName: "doc.on.doc")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help("Copy Path")
+      }
+      .font(.system(size: 12))
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+
+      if hasNote {
+        Divider().opacity(0.5)
+        Button {
+          noteDraft = savedNote
+          editingNote = true
+        } label: {
+          HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "note.text")
+              .font(.system(size: 10.5))
+              .foregroundStyle(theme.accent)
+              .padding(.top, 1)
+            Text(savedNote)
+              .font(.caption)
+              .foregroundStyle(.primary)
+              .lineLimit(3)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(theme.accent.opacity(0.09))
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Click to edit note")
+      }
+    }
+    .background(Color.primary.opacity(0.025))
+    .onChange(of: entry.url) { _, _ in
+      editingNote = false
+    }
+  }
+
+  private func textSizeStepper(
+    label: String,
+    canDecrease: Bool,
+    canIncrease: Bool,
+    onDecrease: @escaping () -> Void,
+    onReset: @escaping () -> Void,
+    onIncrease: @escaping () -> Void,
+    resetHelp: String
+  ) -> some View {
+    HStack(spacing: 3) {
+      Button(action: onDecrease) {
+        Text("A-").font(.system(size: 10.5, weight: .medium))
+          .padding(.horizontal, 2)
+          .contentShape(Rectangle())
+      }
+      .disabled(!canDecrease)
+      .help("Decrease Text Size")
+
+      Button(action: onReset) {
+        Text(label)
+          .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+          .padding(.horizontal, 2)
+          .contentShape(Rectangle())
+      }
+      .help(resetHelp)
+
+      Button(action: onIncrease) {
+        Text("A+").font(.system(size: 10.5, weight: .medium))
+          .padding(.horizontal, 2)
+          .contentShape(Rectangle())
+      }
+      .disabled(!canIncrease)
+      .help("Increase Text Size")
+    }
+    .buttonStyle(.borderless)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(Capsule().fill(Color.primary.opacity(0.06)))
+    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+  }
+
+  private var noteEditorPopover: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Label("Note for \(entry.name)", systemImage: "note.text")
+          .font(.headline)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Spacer()
+      }
+
+      TextEditor(text: $noteDraft)
+        .font(.callout)
+        .frame(width: 280, height: 110)
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
+
+      HStack {
+        if hasNote {
+          Button("Clear", role: .destructive) {
+            metadata.setNote("", for: entry.url)
+            noteDraft = ""
+            editingNote = false
+          }
+          .buttonStyle(.bordered)
+        }
+        Spacer()
+        Button("Cancel") {
+          editingNote = false
+        }
+        .buttonStyle(.bordered)
+        Button("Save") {
+          metadata.setNote(noteDraft, for: entry.url)
+          editingNote = false
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.return, modifiers: .command)
+      }
+      .controlSize(.small)
+    }
+    .padding(12)
+  }
+}
+
 private struct FolderPreviewView: View {
   let entry: FileEntry
   @ObservedObject var state: BrowserState
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
   @State private var items: [FileEntry] = []
   @State private var itemCount: Int?
+  @State private var trainingRun: TrainingRunEntry?
 
   var body: some View {
     ScrollView {
@@ -395,8 +683,7 @@ private struct FolderPreviewView: View {
           .controlSize(.small)
           .help("Open in Terminal")
           Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(entry.url.path, forType: .string)
+            copyText(entry.url.path)
           } label: {
             Image(systemName: "doc.on.doc")
           }
@@ -405,6 +692,15 @@ private struct FolderPreviewView: View {
           .help("Copy Path")
         }
         .padding(.vertical, 4)
+
+        if let trainingRun {
+          Divider()
+          TrainingRunSummaryCard(
+            run: trainingRun,
+            accent: sidebarPrefs.resolvedTheme.accent
+          )
+          .padding(.horizontal, 12)
+        }
 
         Divider()
 
@@ -467,13 +763,225 @@ private struct FolderPreviewView: View {
     }
     .task(id: entry.url) {
       let url = entry.url
-      let loaded = await Task.detached(priority: .userInitiated) { () -> [FileEntry]? in
-        FileListing.load(url, hidden: false)
+      let result = await Task.detached(priority: .userInitiated) { () -> ([FileEntry]?, TrainingRunEntry?) in
+        let listed = FileListing.load(url, hidden: false)
+        let run = BaristaInfraService.parseTrainingRun(at: url)
+        return (listed, run)
       }.value
       guard !Task.isCancelled else { return }
-      if let loaded {
+      if let loaded = result.0 {
         items = loaded
         itemCount = loaded.count
+      }
+      trainingRun = result.1
+    }
+  }
+}
+
+private struct TrainingRunPreviewView: View {
+  let run: TrainingRunEntry
+  let fileURL: URL
+  let codeFontSize: CGFloat
+  let wrapLines: Bool
+
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+  @State private var showRaw = false
+  @State private var rawContent: (text: String, note: String?, spans: [SyntaxSpan])?
+  @State private var loadingRaw = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Label(fileURL.lastPathComponent, systemImage: "waveform.path.ecg")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Spacer()
+        Picker("Mode", selection: $showRaw) {
+          Text("Summary").tag(false)
+          Text("Raw").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 132)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+      Divider()
+
+      if showRaw {
+        if let rawContent {
+          VStack(spacing: 0) {
+            if let note = rawContent.note {
+              Text(note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+              Divider()
+            }
+            PlainTextView(
+              text: rawContent.text,
+              spans: rawContent.spans,
+              line: nil,
+              fontSize: codeFontSize,
+              wrapLines: wrapLines,
+              preferredScheme: sidebarPrefs.resolvedTheme.colorScheme
+            )
+          }
+        } else {
+          ProgressView().controlSize(.small)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task(id: fileURL) {
+              guard !loadingRaw else { return }
+              loadingRaw = true
+              let url = fileURL
+              let loaded = await Task.detached(priority: .userInitiated) { Preview.loadRawText(url) }.value
+              loadingRaw = false
+              rawContent = loaded ?? ("Unable to read file as UTF-8 text.", nil, [])
+            }
+        }
+      } else {
+        ScrollView {
+          TrainingRunSummaryCard(
+            run: run,
+            accent: sidebarPrefs.resolvedTheme.accent
+          )
+          .padding(12)
+        }
+      }
+    }
+  }
+}
+
+private struct TrainingRunSummaryCard: View {
+  let run: TrainingRunEntry
+  let accent: Color
+
+  @State private var logSheet: TrainingLogResponse?
+  @State private var loadingLog = false
+
+  private var isRunning: Bool { run.status.lowercased() == "running" }
+  private var hasLogFile: Bool {
+    run.logPath.map { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) } ?? false
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Label("Training Run", systemImage: "waveform.path.ecg")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+          .textCase(.uppercase)
+        Spacer()
+        TrainingStatusBadge(status: run.status, fontSize: 10.5)
+      }
+
+      HStack(spacing: 6) {
+        InfraTagPill(text: run.host, symbol: "desktopcomputer", fontSize: 10)
+        if let elapsed = InfraFormatters.duration(run.elapsedSec) {
+          InfraTagPill(text: elapsed, symbol: "clock", fontSize: 10)
+        }
+        if let updated = InfraFormatters.relativeDate(run.updatedAt) {
+          Spacer()
+          Text(updated)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+        }
+      }
+
+      TrainingRunMetricsStrip(run: run, fontScale: 0.94, compact: true)
+
+      if !run.lossHistory.isEmpty {
+        TrainingLossChartView(
+          points: run.lossHistory,
+          accent: isRunning ? .green : accent,
+          height: 120,
+          compact: true
+        )
+      }
+
+      if let evalSummary = run.evalSummary, !evalSummary.isEmpty {
+        Text(evalSummary)
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 5)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.10)))
+          .textSelection(.enabled)
+      }
+
+      HStack(spacing: 8) {
+        Button {
+          loadLog()
+        } label: {
+          if loadingLog {
+            ProgressView().controlSize(.mini)
+          } else {
+            Label("Open Log", systemImage: "doc.text.magnifyingglass")
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(!hasLogFile || loadingLog)
+
+        Button {
+          BrowserController.shared.showInfra()
+          InfraModel.shared.refresh(force: false)
+        } label: {
+          Label("Open in Infra", systemImage: "server.rack")
+        }
+        .buttonStyle(.borderedProminent)
+      }
+      .controlSize(.small)
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.035)))
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .strokeBorder(isRunning ? Color.green.opacity(0.4) : Color.primary.opacity(0.08))
+    )
+    .sheet(
+      isPresented: Binding(
+        get: { logSheet != nil },
+        set: { if !$0 { logSheet = nil } }
+      )
+    ) {
+      if let logSheet {
+        TrainingLogSheetView(
+          title: run.name,
+          log: logSheet,
+          loading: loadingLog,
+          onRefresh: { loadLog() },
+          onClose: { self.logSheet = nil }
+        )
+      }
+    }
+  }
+
+  private func loadLog() {
+    loadingLog = true
+    let runID = run.id
+    let logPath = run.logPath
+    DispatchQueue.global(qos: .userInitiated).async {
+      let response: TrainingLogResponse
+      if let tailed = try? BaristaInfraService.shared.tailLog(runID: runID, lines: 200) {
+        response = tailed
+      } else if let logPath, let raw = try? String(contentsOfFile: logPath, encoding: .utf8) {
+        let lines = raw
+          .replacingOccurrences(of: "\r\n", with: "\n")
+          .components(separatedBy: "\n")
+        let trimmed = lines.last == "" ? Array(lines.dropLast()) : lines
+        response = TrainingLogResponse(ok: true, runID: runID, logPath: logPath, lines: Array(trimmed.suffix(200)))
+      } else {
+        response = TrainingLogResponse(ok: false, runID: runID, logPath: logPath ?? "", lines: [])
+      }
+      Task { @MainActor in
+        loadingLog = false
+        logSheet = response
       }
     }
   }
@@ -542,20 +1050,26 @@ private struct PaneWidth: Layout {
 }
 
 /// Selectable monospaced text; AppKit's text view stays fast on a few
-/// hundred kilobytes where a SwiftUI `Text` would not. Lines don't wrap, so
-/// code keeps its columns and scrolls sideways.
+/// hundred kilobytes where a SwiftUI `Text` would not. Supports live
+/// font-size changes, line wrapping, and dark/light theme adaptation.
 private struct PlainTextView: NSViewRepresentable {
   let text: String
   let spans: [SyntaxSpan]
   /// A contents search's match, 1-based: scrolled to and selected.
   var line: Int?
+  var fontSize: CGFloat = 12
+  var wrapLines: Bool = false
+  var preferredScheme: ColorScheme? = nil
 
-  /// What the view shows, so an update redraws only when it changes; a
-  /// rename can change the coloring and leave the text alone.
+  /// What the view shows, so an update redraws only what changed; a font-size
+  /// or wrap toggle updates in place without re-reading or losing selection.
   final class Shown {
     var text = ""
     var spans: [SyntaxSpan] = []
     var line: Int?
+    var fontSize: CGFloat = 12
+    var wrapLines = false
+    var isDark = false
   }
 
   func makeCoordinator() -> Shown { Shown() }
@@ -563,59 +1077,124 @@ private struct PlainTextView: NSViewRepresentable {
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSTextView.scrollableTextView()
     scroll.drawsBackground = false
-    scroll.hasHorizontalScroller = true
+    let isDark = (preferredScheme ?? context.environment.colorScheme) == .dark
+    scroll.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
     if let view = scroll.documentView as? NSTextView {
       view.isEditable = false
       view.isSelectable = true
       view.drawsBackground = false
-      view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
       view.textContainerInset = NSSize(width: 8, height: 8)
-      view.isHorizontallyResizable = true
-      view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-      view.textContainer?.widthTracksTextView = false
-      view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                                 height: .greatestFiniteMagnitude)
-      show(in: view, context.coordinator)
+      show(in: view, scroll: scroll, isDark: isDark, context.coordinator)
     }
     return scroll
   }
 
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     let shown = context.coordinator
+    let isDark = (preferredScheme ?? context.environment.colorScheme) == .dark
     guard let view = scroll.documentView as? NSTextView,
-          shown.text != text || shown.spans != spans || shown.line != line else { return }
-    show(in: view, shown)
+          shown.text != text || shown.spans != spans || shown.line != line
+            || shown.fontSize != fontSize || shown.wrapLines != wrapLines || shown.isDark != isDark
+    else { return }
+    show(in: view, scroll: scroll, isDark: isDark, shown)
   }
 
-  private func show(in view: NSTextView, _ shown: Shown) {
-    (shown.text, shown.spans, shown.line) = (text, spans, line)
-    view.string = text
-    if let storage = view.textStorage, !spans.isEmpty {
-      storage.beginEditing()
-      for span in spans where NSMaxRange(span.range) <= storage.length {
-        storage.addAttribute(.foregroundColor, value: Self.color(span.token), range: span.range)
+  private func show(in view: NSTextView, scroll: NSScrollView, isDark: Bool, _ shown: Shown) {
+    let textChanged = shown.text != text
+    let lineChanged = shown.line != line
+    let wrapChanged = shown.wrapLines != wrapLines || textChanged
+    let styleChanged = textChanged || shown.spans != spans || shown.fontSize != fontSize || shown.isDark != isDark
+
+    (shown.text, shown.spans, shown.line, shown.fontSize, shown.wrapLines, shown.isDark) =
+      (text, spans, line, fontSize, wrapLines, isDark)
+
+    let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+    scroll.appearance = appearance
+    view.appearance = appearance
+
+    if wrapChanged {
+      applyWrapping(to: view, in: scroll)
+    }
+
+    if textChanged {
+      view.string = text
+    }
+
+    if styleChanged {
+      applyStyling(to: view, isDark: isDark)
+    }
+
+    if textChanged || lineChanged {
+      guard let line, let range = Preview.range(ofLine: line, in: text) else {
+        if textChanged { view.scrollToBeginningOfDocument(nil) }
+        return
       }
-      storage.endEditing()
-    }
-    guard let line, let range = Preview.range(ofLine: line, in: text) else {
-      view.scrollToBeginningOfDocument(nil)
-      return
-    }
-    view.setSelectedRange(range)
-    // The view has no window or layout yet when it was just made.
-    DispatchQueue.main.async {
-      view.scrollRangeToVisible(range)
-      view.showFindIndicator(for: range)
+      view.setSelectedRange(range)
+      // The view has no window or layout yet when it was just made.
+      DispatchQueue.main.async {
+        view.scrollRangeToVisible(range)
+        view.showFindIndicator(for: range)
+      }
     }
   }
 
-  private static func color(_ token: SyntaxToken) -> NSColor {
-    switch token {
-    case .comment: return .secondaryLabelColor
-    case .string: return .systemGreen
-    case .number: return .systemOrange
-    case .keyword: return .systemPink
-    case .label: return .systemTeal
+  private func applyWrapping(to view: NSTextView, in scroll: NSScrollView) {
+    view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+    if wrapLines {
+      scroll.hasHorizontalScroller = false
+      view.isHorizontallyResizable = false
+      view.autoresizingMask = [.width]
+      let targetWidth = scroll.contentSize.width > 0 ? scroll.contentSize.width : 320
+      view.frame.size.width = targetWidth
+      view.textContainer?.widthTracksTextView = true
+      view.textContainer?.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+    } else {
+      scroll.hasHorizontalScroller = true
+      view.isHorizontallyResizable = true
+      view.autoresizingMask = []
+      view.textContainer?.widthTracksTextView = false
+      view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                                 height: .greatestFiniteMagnitude)
+    }
+    if let container = view.textContainer {
+      view.layoutManager?.ensureLayout(for: container)
+    }
+  }
+
+  private func applyStyling(to view: NSTextView, isDark: Bool) {
+    let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+    let baseColor = Self.baseColor(dark: isDark)
+    view.font = font
+    view.textColor = baseColor
+    guard let storage = view.textStorage, storage.length > 0 else { return }
+    let fullRange = NSRange(location: 0, length: storage.length)
+    storage.beginEditing()
+    storage.addAttribute(.font, value: font, range: fullRange)
+    storage.addAttribute(.foregroundColor, value: baseColor, range: fullRange)
+    for span in spans where NSMaxRange(span.range) <= storage.length {
+      storage.addAttribute(.foregroundColor, value: Self.color(span.token, dark: isDark), range: span.range)
+    }
+    storage.endEditing()
+  }
+
+  private static func baseColor(dark: Bool) -> NSColor {
+    dark
+      ? NSColor(srgbRed: 0.90, green: 0.92, blue: 0.96, alpha: 1.0)
+      : NSColor(srgbRed: 0.13, green: 0.15, blue: 0.19, alpha: 1.0)
+  }
+
+  private static func color(_ token: SyntaxToken, dark: Bool) -> NSColor {
+    switch (token, dark) {
+    case (.comment, true): return NSColor(srgbRed: 0.56, green: 0.60, blue: 0.68, alpha: 1.0)
+    case (.comment, false): return NSColor(srgbRed: 0.42, green: 0.46, blue: 0.53, alpha: 1.0)
+    case (.string, true): return NSColor(srgbRed: 0.62, green: 0.84, blue: 0.56, alpha: 1.0)
+    case (.string, false): return NSColor(srgbRed: 0.13, green: 0.52, blue: 0.24, alpha: 1.0)
+    case (.number, true): return NSColor(srgbRed: 0.96, green: 0.71, blue: 0.45, alpha: 1.0)
+    case (.number, false): return NSColor(srgbRed: 0.76, green: 0.36, blue: 0.06, alpha: 1.0)
+    case (.keyword, true): return NSColor(srgbRed: 0.94, green: 0.55, blue: 0.72, alpha: 1.0)
+    case (.keyword, false): return NSColor(srgbRed: 0.69, green: 0.14, blue: 0.45, alpha: 1.0)
+    case (.label, true): return NSColor(srgbRed: 0.52, green: 0.82, blue: 0.86, alpha: 1.0)
+    case (.label, false): return NSColor(srgbRed: 0.08, green: 0.46, blue: 0.56, alpha: 1.0)
     }
   }
 }

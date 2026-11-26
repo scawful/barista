@@ -45,7 +45,8 @@ struct FolderView: Codable, Equatable {
     init(records: [String: DSStore.Value]) {
       if case .type(let style) = records["vstl"] {
         switch style {
-        case "icnv", "Flwv", "glyv": layout = .icons
+        case "icnv", "Flwv": layout = .icons
+        case "glyv": layout = .gallery
         case "Nlsv": layout = .list
         case "clmv": layout = .columns
         default: break
@@ -106,7 +107,7 @@ struct FolderView: Codable, Equatable {
 /// Barista's own view choices, by folder, in its defaults. Finder's
 /// `.DS_Store` is read, never written. Main thread only.
 final class FolderViews {
-  static let shared = FolderViews(.standard)
+  static let shared = FolderViews(BaristaDefaults.shared)
   private static let savedKey = "BaristaFilesFolderViews"
   private static let defaultsKey = "BaristaFilesDefaultView"
 
@@ -121,7 +122,7 @@ final class FolderViews {
   /// Least recently changed first.
   private var order: [String] = []
 
-  init(_ store: UserDefaults, limit: Int = 2000) {
+  init(_ store: UserDefaults = BaristaDefaults.shared, limit: Int = 2000) {
     self.store = store
     self.limit = limit
     let saved = store.data(forKey: Self.savedKey).flatMap { try? JSONDecoder().decode([Saved].self, from: $0) } ?? []

@@ -27,8 +27,8 @@ final class FileIcons: @unchecked Sendable {
 
   /// A thumbnail shows the file's contents, so its modification date is part
   /// of the key; a type icon does not change when the file does.
-  private static func key(_ url: URL, _ points: CGFloat, _ modified: Date?) -> NSString {
-    "\(Int(points))|\(Int(modified?.timeIntervalSince1970 ?? 0))|\(url.path)" as NSString
+  private static func key(_ url: URL, _ points: CGFloat, _ modified: Date?) -> String {
+    "\(Int(points))|\(Int(modified?.timeIntervalSince1970 ?? 0))|\(url.path)"
   }
 
   static func hasThumbnail(_ url: URL) -> Bool {
@@ -37,17 +37,17 @@ final class FileIcons: @unchecked Sendable {
   }
 
   func cached(_ url: URL, points: CGFloat, modified: Date? = nil) -> NSImage? {
-    cache.object(forKey: Self.key(url, points, modified))
+    cache.object(forKey: Self.key(url, points, modified) as NSString)
   }
 
   /// The icon for `url` at `points`. Rows scrolled past before their turn
   /// are skipped, so a long folder draws only what was on screen.
   func icon(for url: URL, points: CGFloat, modified: Date? = nil) async -> NSImage? {
     let key = Self.key(url, points, modified)
-    if let image = cache.object(forKey: key) { return image }
+    if let image = cache.object(forKey: key as NSString) { return image }
     let cost = Int(points * points) * 16
     if Self.hasThumbnail(url), let image = await thumbnail(url, points: points) {
-      cache.setObject(image, forKey: key, cost: cost)
+      cache.setObject(image, forKey: key as NSString, cost: cost)
       return image
     }
     guard !Task.isCancelled else { return nil }
@@ -57,7 +57,7 @@ final class FileIcons: @unchecked Sendable {
         queue.addOperation { [self] in
           guard !run.cancelled else { return continuation.resume(returning: nil) }
           let image = Self.draw(NSWorkspace.shared.icon(forFile: url.path), points: points)
-          if let image { self.cache.setObject(image, forKey: key, cost: cost) }
+          if let image { self.cache.setObject(image, forKey: key as NSString, cost: cost) }
           continuation.resume(returning: image)
         }
       }
@@ -89,27 +89,37 @@ struct FileIcon: View {
   let url: URL
   let points: CGFloat
   let modified: Date?
+  /// Fills the square instead of fitting in it, for thumbnails cropped to a
+  /// shape; drawn at twice the size so the crop stays sharp.
+  let fill: Bool
   @State private var image: NSImage?
 
-  init(url: URL, points: CGFloat, modified: Date? = nil) {
+  init(url: URL, points: CGFloat, modified: Date? = nil, fill: Bool = false) {
     self.url = url
     self.points = points
     self.modified = modified
-    _image = State(initialValue: FileIcons.shared.cached(url, points: points, modified: modified))
+    self.fill = fill
+    _image = State(initialValue: FileIcons.shared.cached(url, points: fill ? points * 2 : points, modified: modified))
   }
 
   var body: some View {
+    let drawn = fill ? points * 2 : points
     Group {
       if let image {
-        Image(nsImage: image).resizable().scaledToFit()
+        if fill {
+          Image(nsImage: image).resizable().scaledToFill()
+        } else {
+          Image(nsImage: image).resizable().scaledToFit()
+        }
       } else {
         Color.clear
       }
     }
     .frame(width: points, height: points)
+    .clipped()
     // The icon at the old size stays, scaled, until the new one is drawn.
-    .task(id: "\(Int(points))|\(modified?.timeIntervalSince1970 ?? 0)|\(url.path)") {
-      if let loaded = await FileIcons.shared.icon(for: url, points: points, modified: modified) { image = loaded }
+    .task(id: "\(Int(drawn))|\(modified?.timeIntervalSince1970 ?? 0)|\(url.path)") {
+      if let loaded = await FileIcons.shared.icon(for: url, points: drawn, modified: modified) { image = loaded }
     }
   }
 }

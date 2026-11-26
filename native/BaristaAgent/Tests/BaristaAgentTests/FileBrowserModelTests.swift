@@ -260,4 +260,293 @@ final class FileBrowserModelTests: XCTestCase {
     state.commitRename(folder.appendingPathComponent("Assets"), to: "")
     XCTAssertNotNil(state.problem, "an empty name is refused, not applied")
   }
+
+  func testEnhancedTabOperationsReorderDuplicateAndClose() {
+    var tabs = BrowserTabs(URL(fileURLWithPath: "/a"))
+    let id1 = tabs.selectedID
+    let id2 = tabs.open(URL(fileURLWithPath: "/b"))
+    let id3 = tabs.open(URL(fileURLWithPath: "/c"))
+    XCTAssertEqual(tabs.tabs.count, 3)
+
+    tabs.move(id3, before: id1)
+    XCTAssertEqual(tabs.tabs.map(\.location.path), ["/c", "/a", "/b"])
+
+    let dupID = tabs.duplicate(id2)
+    XCTAssertEqual(tabs.tabs.count, 4)
+    XCTAssertEqual(tabs.selectedID, dupID)
+
+    XCTAssertTrue(tabs.closeRight(of: id1))
+    XCTAssertEqual(tabs.tabs.map(\.location.path), ["/c", "/a"])
+
+    XCTAssertTrue(tabs.closeOthers(keeping: id3))
+    XCTAssertEqual(tabs.tabs.map(\.location.path), ["/c"])
+    XCTAssertFalse(tabs.closeOthers(keeping: id3), "single remaining tab cannot close others")
+  }
+
+  func testICloudPlaceholderParsingAndFileDeduplicator() async throws {
+    XCTAssertEqual(ICloudSupport.evictedName(for: ".Report.pdf.icloud"), "Report.pdf")
+    XCTAssertNil(ICloudSupport.evictedName(for: ".DS_Store"))
+    XCTAssertNil(ICloudSupport.evictedName(for: "normal.txt"))
+
+    let fakeHome = FileManager.default.temporaryDirectory.appendingPathComponent("barista-icloud-\(UUID().uuidString)")
+    let docs = fakeHome.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+    let realDesktop = fakeHome.appendingPathComponent("Desktop")
+    let cloudDownloads = docs.appendingPathComponent("Downloads")
+    let ignoredAppContainer = fakeHome.appendingPathComponent("Library/Mobile Documents/com~apple~Preview/Documents")
+    try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: realDesktop, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: cloudDownloads, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: ignoredAppContainer, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: docs.appendingPathComponent("Desktop"), withDestinationURL: realDesktop)
+    defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+    let iCloudPlaces = ICloudSupport.places(home: fakeHome)
+    XCTAssertEqual(iCloudPlaces.map(\.name), ["iCloud Drive", "Desktop", "Downloads"])
+    XCTAssertEqual(iCloudPlaces[1].url.path, realDesktop.resolvingSymlinksInPath().standardizedFileURL.path,
+                   "symlinks resolve to real native filesystem paths")
+    XCTAssertFalse(iCloudPlaces.contains { $0.name.contains("Preview") }, "third-party app containers are skipped")
+
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("barista-dedupe-\(UUID().uuidString)")
+    let sub = folder.appendingPathComponent("Nested")
+    try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let a1 = folder.appendingPathComponent("photo.bin")
+    let a2 = sub.appendingPathComponent("photo_copy.bin")
+    let uniqueSameSize = folder.appendingPathComponent("other.bin")
+    let ignoredDir = folder.appendingPathComponent("node_modules")
+    try FileManager.default.createDirectory(at: ignoredDir, withIntermediateDirectories: true)
+    try Data("identical-payload-123456".utf8).write(to: a1)
+    try Data("identical-payload-123456".utf8).write(to: a2)
+    try Data("identical-payload-123456".utf8).write(to: ignoredDir.appendingPathComponent("ignored.bin"))
+    try FileManager.default.linkItem(at: a1, to: sub.appendingPathComponent("photo_hardlink.bin"))
+    try Data("different-payload-123456".utf8).write(to: uniqueSameSize)
+
+    var groups = await FileDeduplicator.scan(folder: folder, recursive: true, includeHidden: false)
+    XCTAssertEqual(groups.count, 1)
+    XCTAssertEqual(groups[0].items.count, 2, "hardlinks and node_modules are skipped")
+    XCTAssertEqual(groups[0].keptCount, 1, "at least one copy is always preserved")
+
+    FileDeduplicator.applyKeepRule(.shallowest, to: &groups)
+    let kept = groups[0].items.first { !$0.markedForTrash }
+    XCTAssertEqual(kept?.url.lastPathComponent, "photo.bin")
+  }
+
+  func testMultiSelectionDragTransferAndOptionCopyDrop() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("barista-multidrag-\(UUID().uuidString)")
+    let dest = root.appendingPathComponent("Dest")
+    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let a = root.appendingPathComponent("a.txt")
+    let b = root.appendingPathComponent("b.txt")
+    let c = root.appendingPathComponent("c.txt")
+    for url in [a, b, c] { try Data("hi".utf8).write(to: url) }
+    let entries = [a, b, c].map { FileListing.entry($0) }
+
+    let batch = DragTransfer.begin(for: a, selection: [a.standardizedFileURL, b.standardizedFileURL], in: entries)
+    XCTAssertEqual(batch.count, 2)
+    XCTAssertEqual(DragTransfer.resolve(loaded: [a.standardizedFileURL]).count, 2)
+
+    let single = DragTransfer.begin(for: c, selection: [a.standardizedFileURL, b.standardizedFileURL], in: entries)
+    XCTAssertEqual(single, [c])
+
+    let state = BrowserState(location: root)
+    state.receive([a, b], into: root, copy: true)
+    let deadline = Date().addingTimeInterval(3)
+    while (!FileManager.default.fileExists(atPath: root.appendingPathComponent("a copy.txt").path)
+           || !FileManager.default.fileExists(atPath: root.appendingPathComponent("b copy.txt").path))
+            && Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("a copy.txt").path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("b copy.txt").path))
+
+    state.receive([a, b], into: dest, copy: true)
+    let deadline2 = Date().addingTimeInterval(3)
+    while (!FileManager.default.fileExists(atPath: dest.appendingPathComponent("a.txt").path)
+           || !FileManager.default.fileExists(atPath: dest.appendingPathComponent("b.txt").path))
+            && Date() < deadline2 {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: dest.appendingPathComponent("a.txt").path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: dest.appendingPathComponent("b.txt").path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: a.path), "copy mode leaves originals intact")
+  }
+
+  func testBrowserKindFilterMatchesAllCategoriesAndCombinesWithQuery() {
+    let entries = [
+      FileEntry(url: root.appendingPathComponent("Sources"), name: "Sources", isFolder: true, modified: .distantPast, kind: "Folder"),
+      FileEntry(url: root.appendingPathComponent("hero.png"), name: "hero.png", isFolder: false, modified: .distantPast, kind: "PNG image"),
+      FileEntry(url: root.appendingPathComponent("diagram.svg"), name: "diagram.svg", isFolder: false, modified: .distantPast, kind: "SVG"),
+      FileEntry(url: root.appendingPathComponent(".snap.jpg.icloud"), name: "snap.jpg", isFolder: false, modified: .distantPast, kind: "JPEG image", isEvictedICloud: true),
+      FileEntry(url: root.appendingPathComponent("demo.mp4"), name: "demo.mp4", isFolder: false, modified: .distantPast, kind: "MPEG-4 movie"),
+      FileEntry(url: root.appendingPathComponent("capture.mkv"), name: "capture.mkv", isFolder: false, modified: .distantPast, kind: "Matroska Video"),
+      FileEntry(url: root.appendingPathComponent("Browser.swift"), name: "Browser.swift", isFolder: false, modified: .distantPast, kind: "Swift source"),
+      FileEntry(url: root.appendingPathComponent("sram.asm"), name: "sram.asm", isFolder: false, modified: .distantPast, kind: "Assembly"),
+      FileEntry(url: root.appendingPathComponent("Makefile"), name: "Makefile", isFolder: false, modified: .distantPast, kind: "Document"),
+      FileEntry(url: root.appendingPathComponent("notes.md"), name: "notes.md", isFolder: false, modified: .distantPast, kind: "Markdown"),
+      FileEntry(url: root.appendingPathComponent("spec.pdf"), name: "spec.pdf", isFolder: false, modified: .distantPast, kind: "PDF Document"),
+      FileEntry(url: root.appendingPathComponent("README"), name: "README", isFolder: false, modified: .distantPast, kind: "Document"),
+      FileEntry(url: root.appendingPathComponent("data.bin"), name: "data.bin", isFolder: false, modified: .distantPast, kind: "Binary"),
+    ]
+
+    XCTAssertEqual(FileListing.filtered(entries, query: "", kind: .all).count, entries.count)
+    XCTAssertEqual(FileListing.filtered(entries, query: "", kind: .folders).map(\.name), ["Sources"])
+    XCTAssertEqual(FileListing.filtered(entries, query: "", kind: .images).map(\.name),
+                   ["hero.png", "diagram.svg", "snap.jpg"])
+    XCTAssertEqual(FileListing.filtered(entries, query: "", kind: .video).map(\.name),
+                   ["demo.mp4", "capture.mkv"])
+    XCTAssertEqual(FileListing.filtered(entries, query: "", kind: .code).map(\.name),
+                   ["Browser.swift", "sram.asm", "Makefile"])
+    XCTAssertEqual(FileListing.filtered(entries, query: "", kind: .docs).map(\.name),
+                   ["notes.md", "spec.pdf", "README"])
+    XCTAssertEqual(FileListing.filtered(entries, query: "sram", kind: .code).map(\.name), ["sram.asm"])
+    XCTAssertEqual(FileListing.filtered(entries, query: "sram", kind: .docs), [])
+  }
+
+  func testBrowserStateKindFilterFiltersInMemoryAlongsideQuery() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("barista-kind-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for name in ["shot.png", "clip.mov", "main.swift", "guide.md"] {
+      try Data("x".utf8).write(to: folder.appendingPathComponent(name))
+    }
+
+    let state = BrowserState(location: folder)
+    state.reload()
+    let deadline = Date().addingTimeInterval(5)
+    while state.shown.count < 5 && Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    XCTAssertEqual(state.shown.count, 5)
+
+    state.kindFilter = .images
+    XCTAssertEqual(state.shown.map(\.name), ["shot.png"])
+    state.kindFilter = .video
+    XCTAssertEqual(state.shown.map(\.name), ["clip.mov"])
+    state.kindFilter = .code
+    XCTAssertEqual(state.shown.map(\.name), ["main.swift"])
+    state.kindFilter = .docs
+    XCTAssertEqual(state.shown.map(\.name), ["guide.md"])
+    state.kindFilter = .folders
+    XCTAssertEqual(state.shown.map(\.name), ["Assets"])
+
+    state.kindFilter = .all
+    state.query = "g"
+    XCTAssertEqual(Set(state.shown.map(\.name)), ["shot.png", "guide.md"])
+    state.kindFilter = .docs
+    XCTAssertEqual(state.shown.map(\.name), ["guide.md"])
+  }
+
+  func testPinnedTabsReopenAndDisambiguatedTitles() {
+    let srcA = URL(fileURLWithPath: "/tmp/alpha/Src")
+    let srcB = URL(fileURLWithPath: "/tmp/beta/src")
+    let docs = URL(fileURLWithPath: "/tmp/gamma/Docs")
+    let extra = URL(fileURLWithPath: "/tmp/delta/Build")
+
+    var tabs = BrowserTabs(srcA)
+    let idA = tabs.selectedID
+    let idB = tabs.open(srcB)
+    let idDocs = tabs.open(docs)
+
+    XCTAssertEqual(tabs.displayTitle(for: tabs.tabs[0]), "Src — alpha")
+    XCTAssertEqual(tabs.displayTitle(for: tabs.tabs[1]), "src — beta")
+    XCTAssertEqual(tabs.displayTitle(for: tabs.tabs[2]), "Docs")
+
+    tabs.togglePin(idDocs)
+    XCTAssertEqual(tabs.tabs.map(\.id), [idDocs, idA, idB], "pinned tab moves to front")
+    XCTAssertTrue(tabs.tabs[0].isPinned)
+
+    XCTAssertFalse(tabs.close(idDocs), "pinned tab refuses close unless forced")
+    XCTAssertTrue(tabs.recentlyClosed.isEmpty)
+
+    tabs.select(idDocs)
+    let idExtra = tabs.open(extra)
+    XCTAssertEqual(tabs.tabs.map(\.id), [idDocs, idExtra, idA, idB], "unpinned folder tab inserts after pinned tabs")
+
+    tabs.rename(idB, title: "  Beta Source  ")
+    XCTAssertEqual(tabs.displayTitle(for: tabs.tabs.first { $0.id == idB }!), "Beta Source")
+    XCTAssertEqual(tabs.displayTitle(for: tabs.tabs.first { $0.id == idA }!), "Src",
+                   "custom title resolves collision for the remaining unnamed folder")
+
+    tabs.rename(idB, title: "   ")
+    XCTAssertEqual(tabs.displayTitle(for: tabs.tabs.first { $0.id == idA }!), "Src — alpha")
+
+    XCTAssertTrue(tabs.closeRight(of: idExtra))
+    XCTAssertEqual(tabs.tabs.map(\.id), [idDocs, idExtra])
+    XCTAssertEqual(tabs.recentlyClosed.count, 2)
+    XCTAssertFalse(tabs.closeRight(of: idExtra), "nothing left to close to the right")
+
+    let reopened = tabs.reopenClosedTab()
+    XCTAssertNotNil(reopened)
+    XCTAssertEqual(tabs.selectedID, reopened)
+    XCTAssertEqual(tabs.recentlyClosed.count, 1)
+
+    let reopenedOlder = tabs.reopenClosedTab(at: 0)
+    XCTAssertNotNil(reopenedOlder)
+    XCTAssertTrue(tabs.recentlyClosed.isEmpty)
+    XCTAssertNil(tabs.reopenClosedTab())
+
+    XCTAssertTrue(tabs.closeOthers(keeping: idExtra))
+    XCTAssertEqual(Set(tabs.tabs.map(\.id)), [idDocs, idExtra], "closeOthers preserves pinned tabs")
+    XCTAssertFalse(tabs.closeOthers(keeping: idExtra), "returns false when only pinned + kept remain")
+
+    XCTAssertTrue(tabs.close(idDocs, force: true), "forced close removes pinned tab")
+    XCTAssertEqual(tabs.tabs.map(\.id), [idExtra])
+  }
+
+  func testVirtualTabNavigationHistory() {
+    var tab = BrowserTab(root)
+    XCTAssertEqual(tab.destination, .folder(root))
+    XCTAssertFalse(tab.destination.isVirtual)
+    XCTAssertFalse(tab.canNavigateBack)
+
+    tab.navigate(to: .hub)
+    XCTAssertEqual(tab.destination, .hub)
+    XCTAssertTrue(tab.destination.isVirtual)
+    XCTAssertNil(tab.parent)
+    XCTAssertTrue(tab.canNavigateBack)
+    XCTAssertTrue(tab.canGoBack)
+
+    tab.navigate(to: .smart(.starred))
+    XCTAssertEqual(tab.destination, .smart(.starred))
+    XCTAssertEqual(tab.destination.defaultTitle, "Starred")
+
+    let sub = root.appendingPathComponent("sub")
+    tab.navigate(to: .folder(sub))
+    XCTAssertEqual(tab.destination, .folder(sub))
+    XCTAssertEqual(tab.location.path, sub.standardizedFileURL.path)
+    XCTAssertEqual(tab.parent?.path, root.standardizedFileURL.path)
+
+    tab.navigateBack()
+    XCTAssertEqual(tab.destination, .smart(.starred))
+    XCTAssertTrue(tab.canNavigateForward)
+
+    tab.navigateBack()
+    XCTAssertEqual(tab.destination, .hub)
+
+    tab.navigateBack()
+    XCTAssertEqual(tab.destination, .folder(root))
+    XCTAssertEqual(tab.location, root)
+    XCTAssertFalse(tab.canNavigateBack)
+
+    tab.navigateForward()
+    XCTAssertEqual(tab.destination, .hub)
+
+    tab.navigate(to: .infra)
+    XCTAssertEqual(tab.destination, .infra)
+    XCTAssertEqual(tab.destination.defaultTitle, "Infra & Trainings")
+    XCTAssertFalse(tab.canNavigateForward, "navigating to a new destination drops forward history")
+
+    var tabs = BrowserTabs(root)
+    let rootID = tabs.selectedID
+    tabs.togglePin(rootID)
+    let hubID = tabs.open(.hub)
+    XCTAssertEqual(tabs.tabs.map(\.id), [rootID, hubID])
+    XCTAssertEqual(tabs.displayTitle(for: tabs.selected), "Agent Hub")
+
+    let dupHubID = tabs.duplicate(hubID)
+    XCTAssertEqual(tabs.tabs.first { $0.id == dupHubID }?.destination, .hub)
+  }
 }

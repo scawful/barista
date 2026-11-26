@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import barista_agent
 
@@ -149,5 +150,95 @@ final class FileViewsTests: XCTestCase {
     state.up()
     while state.selection.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     XCTAssertEqual(state.selectedURLs.map(\.lastPathComponent), ["Core"], "← selects the folder you left")
+  }
+
+  func testUIScaleStepsClampsAndPersists() {
+    let suiteName = "barista-uiscale-\(UUID().uuidString)"
+    let suite = UserDefaults(suiteName: suiteName)!
+    defer { suite.removePersistentDomain(forName: suiteName) }
+
+    let prefs = SidebarPreferences(store: suite)
+    XCTAssertEqual(prefs.uiScale, 1.0)
+    XCTAssertEqual(prefs.uiScalePercent, 100)
+    XCTAssertTrue(prefs.canZoomInUI)
+    XCTAssertTrue(prefs.canZoomOutUI)
+    XCTAssertEqual(SidebarPreferences.uiScales, [0.85, 0.92, 1.0, 1.1, 1.2, 1.35, 1.5])
+
+    prefs.stepUIScale(1)
+    XCTAssertEqual(prefs.uiScale, 1.1, accuracy: 0.0001)
+    XCTAssertEqual(prefs.scaled(20), 22, accuracy: 0.01)
+
+    prefs.stepUIScale(10)
+    XCTAssertEqual(prefs.uiScale, 1.5, accuracy: 0.0001)
+    XCTAssertFalse(prefs.canZoomInUI)
+    XCTAssertEqual(prefs.uiScalePercent, 150)
+
+    let reloaded = SidebarPreferences(store: suite)
+    XCTAssertEqual(reloaded.uiScale, 1.5, accuracy: 0.0001)
+
+    reloaded.stepUIScale(-10)
+    XCTAssertEqual(reloaded.uiScale, 0.85, accuracy: 0.0001)
+    XCTAssertFalse(reloaded.canZoomOutUI)
+
+    reloaded.resetUIScale()
+    XCTAssertEqual(reloaded.uiScale, 1.0, accuracy: 0.0001)
+
+    // Out-of-range stored values fall back cleanly to 1.0 on load.
+    suite.set(5.0, forKey: SidebarPreferences.uiScaleKey)
+    XCTAssertEqual(SidebarPreferences(store: suite).uiScale, 1.0, accuracy: 0.0001)
+    suite.set(0.1, forKey: SidebarPreferences.uiScaleKey)
+    XCTAssertEqual(SidebarPreferences(store: suite).uiScale, 1.0, accuracy: 0.0001)
+  }
+
+  func testShowViewBarPersistence() {
+    let key = "BaristaFilesShowFilterBar"
+    let hadPrevious = BaristaDefaults.shared.object(forKey: key)
+    defer {
+      if let hadPrevious {
+        BaristaDefaults.shared.set(hadPrevious, forKey: key)
+      } else {
+        BaristaDefaults.shared.removeObject(forKey: key)
+      }
+    }
+
+    BaristaDefaults.shared.removeObject(forKey: key)
+    let state = BrowserState(location: folder)
+    XCTAssertFalse(state.showViewBar, "Filter Bar defaults to false for uncluttered top chrome")
+
+    state.showViewBar = true
+    XCTAssertEqual(BaristaDefaults.shared.object(forKey: key) as? Bool, true)
+
+    let restored = BrowserState(location: folder)
+    XCTAssertTrue(restored.showViewBar)
+  }
+
+  func testBrowserViewHostsWithViewBarAndScaledProportions() {
+    let prefs = SidebarPreferences.shared
+    let originalScale = prefs.uiScale
+    defer { prefs.uiScale = originalScale }
+
+    let state = loaded()
+    state.layout = .icons
+    state.showViewBar = true
+
+    for scale in [0.85, 1.0, 1.5] {
+      prefs.uiScale = scale
+      let view = BrowserView(state: state)
+      let host = NSHostingView(rootView: view)
+      host.frame = NSRect(x: 0, y: 0, width: 920, height: 600)
+      host.layoutSubtreeIfNeeded()
+      XCTAssertGreaterThanOrEqual(BrowserView.toolbarHeight(uiScale: scale), 44)
+      XCTAssertEqual(BrowserView.viewBarHeight(uiScale: scale), (32 * CGFloat(scale)).rounded())
+    }
+
+    state.hubShown = true
+    state.iconSize = 64
+    state.stepIconSize(1)
+    XCTAssertEqual(state.iconSize, 64, "icon size shortcuts do not mutate while Agent Hub is shown")
+    state.hubShown = false
+
+    state.layout = .list
+    state.stepIconSize(1)
+    XCTAssertEqual(state.iconSize, 64, "icon size shortcuts apply only in icon layout")
   }
 }

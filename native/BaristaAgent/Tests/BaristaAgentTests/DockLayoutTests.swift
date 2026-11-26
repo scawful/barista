@@ -52,4 +52,16 @@ final class DockLayoutTests: XCTestCase {
     XCTAssertLessThan(narrow.icon, 44)
     XCTAssertLessThanOrEqual(narrow.frames(baseX: nil).bar.width + DockLayout.margin * 2, 300)
   }
+
+  func testNarrowMaxWidthClampsMagnificationSoExpandedBarFits() {
+    let slots = DockLayout.slots(for: [["a", "b", "c", "d", "e", "f"]])
+    let restWidth = DockLayout(slots: slots, icon: 44, magnification: 1, spacing: 4).frames(baseX: nil).bar.width
+    let tightMaxWidth = restWidth + DockLayout.margin * 2 + 12
+    let layout = DockLayout(slots: slots, icon: 44, magnification: 2.0, spacing: 4, maxWidth: tightMaxWidth)
+    XCTAssertLessThan(layout.magnification, 2.0)
+    XCTAssertLessThanOrEqual(layout.canvas.width, tightMaxWidth)
+    for x in stride(from: CGFloat(0), through: layout.canvas.width, by: 5) {
+      XCTAssertLessThanOrEqual(layout.frames(baseX: x).bar.width + DockLayout.margin * 2, tightMaxWidth + 1)
+    }
+  }
 }

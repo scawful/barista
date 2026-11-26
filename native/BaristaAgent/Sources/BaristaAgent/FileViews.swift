@@ -15,8 +15,10 @@ struct IconLayout: Equatable {
   let inset: CGFloat
   /// Between the icon and its name.
   let gap: CGFloat
-  /// Finder's 10 points for small icons, a point or three more for large ones.
+  /// Finder's 10 points for small icons, a point or three more for large ones,
+  /// scaled by the whole-app `uiScale`.
   let fontSize: CGFloat
+  let uiScale: CGFloat
   let cell: CGSize
   let columns: Int
   /// The block's left edge.
@@ -25,15 +27,18 @@ struct IconLayout: Equatable {
   /// Room for two lines of name under the icon, and no narrower than a
   /// short name needs at the smallest size; what's left of the width
   /// widens the cells rather than the margins.
-  init(width: CGFloat, iconSize: Double) {
+  init(width: CGFloat, iconSize: Double, uiScale: CGFloat = 1.0) {
+    let scale = max(0.5, uiScale)
+    self.uiScale = scale
     let icon = CGFloat(iconSize)
     self.icon = icon
     spacing = min(16, max(4, (icon * 0.06).rounded()))
     inset = min(12, max(3, (icon * 0.05).rounded()))
     gap = min(8, max(2, (icon * 0.03).rounded()))
-    fontSize = icon < 80 ? 10 : icon < 160 ? 11 : icon < 320 ? 12 : 13
+    let baseFont: CGFloat = icon < 80 ? 10 : icon < 160 ? 11 : icon < 320 ? 12 : 13
+    fontSize = baseFont * scale
     let line = (fontSize * 1.25).rounded(.up)
-    let least = max(72, icon + 2 * inset + 8)
+    let least = max((72 * scale).rounded(), icon + 2 * inset + 8)
     let columns = max(1, Int((width - 2 * Self.margin + spacing) / (least + spacing)))
     let share = ((width - 2 * Self.margin - CGFloat(columns - 1) * spacing) / CGFloat(columns)).rounded(.down)
     cell = CGSize(width: max(least, share), height: icon + 2 * inset + gap + 2 * line + 2)
@@ -43,19 +48,49 @@ struct IconLayout: Equatable {
 
   var blockWidth: CGFloat { CGFloat(columns) * cell.width + CGFloat(columns - 1) * spacing }
 
+  /// The icon's highlight box, centered at the top of its cell.
+  var iconBox: CGFloat { icon + 2 * inset }
+
+  /// The width at which `iconsFollowWidth` shows icons at the size picked.
+  static let referenceWidth: CGFloat = 900
+
+  /// The icon size for a window `width` wide when icons follow the width.
+  static func size(following base: Double, width: CGFloat) -> Double {
+    min(256, max(32, (base * Double(width / referenceWidth)).rounded()))
+  }
+
+  /// Where a cell answers the pointer, in the cell's own top-left
+  /// coordinates: the icon's box and its name, so the rest of the cell is
+  /// empty space where a marquee can start, as in Finder.
+  func hitRects(name: String) -> [CGRect] {
+    let iconRect = CGRect(x: (cell.width - iconBox) / 2, y: 0, width: iconBox, height: iconBox)
+    let font = NSFont.systemFont(ofSize: fontSize)
+    let line = (fontSize * 1.25).rounded(.up)
+    let room = cell.width - 8
+    let natural = (name as NSString).size(withAttributes: [.font: font]).width + 8
+    let width = min(room, natural)
+    let lines: CGFloat = natural > room ? 2 : 1
+    let nameRect = CGRect(x: (cell.width - width) / 2, y: iconBox + gap, width: width, height: lines * line + 2)
+    return [iconRect.insetBy(dx: -2, dy: -2), nameRect.insetBy(dx: -2, dy: -2)]
+  }
+
   func frame(at index: Int) -> CGRect {
     CGRect(x: left + CGFloat(index % columns) * (cell.width + spacing),
            y: Self.margin + CGFloat(index / columns) * (cell.height + spacing),
            width: cell.width, height: cell.height)
   }
 
-  /// The icons a dragged rectangle touches, of `count`.
+  /// The icons a dragged rectangle touches, of `count`: their icon boxes,
+  /// down through their names, not the empty sides of their cells.
   func indices(in rect: CGRect, count: Int) -> [Int] {
     let stride = cell.height + spacing
     let first = max(0, Int((rect.minY - Self.margin) / stride))
     let last = min((count - 1) / columns, Int((rect.maxY - Self.margin) / stride))
     guard count > 0, first <= last else { return [] }
-    return (first * columns..<min(count, (last + 1) * columns)).filter { frame(at: $0).intersects(rect) }
+    let side = (cell.width - iconBox) / 2
+    return (first * columns..<min(count, (last + 1) * columns)).filter {
+      frame(at: $0).insetBy(dx: side, dy: 0).intersects(rect)
+    }
   }
 
   /// The next row out of sight above or below the visible `top..<top+height`,
@@ -93,6 +128,7 @@ private struct ScrollTopKey: PreferenceKey {
 /// and a rectangle dragged across empty space to select.
 struct IconGrid: View {
   @ObservedObject var state: BrowserState
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
   @State private var pinchStart: Double?
   @State private var marquee: CGRect?
   /// What stays selected under a drag: the selection before it, with ⇧ or ⌘.
@@ -100,10 +136,13 @@ struct IconGrid: View {
   @State private var track = MarqueeTrack()
   /// Scrolls a row at a time while a marquee is held past the top or bottom.
   @State private var autoscroll: Timer?
+  @State private var dropTargeted = false
 
   var body: some View {
     GeometryReader { geometry in
-      let layout = IconLayout(width: geometry.size.width, iconSize: state.iconSize)
+      let size = state.iconsFollowWidth ? IconLayout.size(following: state.iconSize, width: geometry.size.width)
+        : state.iconSize
+      let layout = IconLayout(width: geometry.size.width, iconSize: size, uiScale: CGFloat(sidebarPrefs.uiScale))
       let columns = layout.columns
       ScrollViewReader { proxy in
         ScrollView {
@@ -140,7 +179,9 @@ struct IconGrid: View {
         }
         .coordinateSpace(name: Self.space)
         .onPreferenceChange(ScrollTopKey.self) { [track] top in track.top = top }
-        .onDrop(of: [.fileURL], isTargeted: nil, perform: state.drop)
+        // Anywhere that isn't a folder: files land in the folder shown.
+        .onDrop(of: DropContent.types, isTargeted: $dropTargeted) { providers in state.drop(providers) }
+        .overlay { if dropTargeted && state.acceptsDrops { DropHighlight() } }
         .simultaneousGesture(pinch)
         .onChange(of: state.scrollTarget) { scroll(proxy) }
         .onAppear {
@@ -225,32 +266,52 @@ private struct IconCell: View {
   @ObservedObject var state: BrowserState
   let entry: FileEntry
   let layout: IconLayout
+  @State private var dropTargeted = false
 
   var body: some View {
     let selected = state.selection.contains(entry.url)
+    let hits = layout.hitRects(name: entry.name)
     VStack(spacing: layout.gap) {
-      FileIcon(url: entry.url, points: layout.icon, modified: entry.modified)
+      ShapedIcon(entry: entry, points: layout.icon, shape: state.iconShape)
+        .opacity(entry.isEvictedICloud ? 0.72 : 1)
+        .overlay(alignment: .topTrailing) {
+          if entry.isEvictedICloud {
+            Image(systemName: "icloud.and.arrow.down")
+              .font(.system(size: (10 * layout.uiScale).rounded(), weight: .semibold))
+              .foregroundStyle(.white)
+              .padding((3 * layout.uiScale).rounded())
+              .background(Color.accentColor.opacity(0.9), in: Circle())
+              .help("In iCloud — Open or click Download to fetch locally")
+          }
+        }
         .overlay(alignment: .bottomTrailing) {
           if let mark = state.git?.mark(for: entry.url, isFolder: entry.isFolder) {
             Text(mark.letter)
-              .font(.caption2.monospaced().weight(.bold))
+              .font(.system(size: (10 * layout.uiScale).rounded(), weight: .bold, design: .monospaced))
               .foregroundStyle(mark.color)
-              .padding(.horizontal, 3)
+              .padding(.horizontal, (3 * layout.uiScale).rounded())
               .background(.background, in: RoundedRectangle(cornerRadius: 3))
               .help(mark.help)
           }
         }
         // Finder's highlight: around the icon, with the name's own below.
         .padding(layout.inset)
-        .background(selected ? Color.primary.opacity(0.1) : Color.clear,
+        .background(dropTargeted ? Color.accentColor.opacity(0.24)
+                    : (selected ? Color.primary.opacity(0.1) : Color.clear),
                     in: RoundedRectangle(cornerRadius: layout.inset + 3))
+        .overlay {
+          if dropTargeted {
+            RoundedRectangle(cornerRadius: layout.inset + 3)
+              .strokeBorder(Color.accentColor, lineWidth: 1.5)
+          }
+        }
       let font = Font.system(size: layout.fontSize)
       if state.isRenaming(entry.url) {
         RenameField(state: state, entry: entry).multilineTextAlignment(.center).font(font)
       } else {
         // Finder's dots sit before the name's first line.
         HStack(alignment: .firstTextBaseline, spacing: 2) {
-          TagDots(tags: entry.tags)
+          TagDots(tags: entry.tags, size: (8 * layout.uiScale).rounded())
           Text(entry.name)
             .font(font).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center)
             .padding(.horizontal, 4).padding(.vertical, 1)
@@ -260,18 +321,174 @@ private struct IconCell: View {
       }
     }
     .frame(width: layout.cell.width, height: layout.cell.height, alignment: .top)
-    .contentShape(Rectangle())
-    .help(entry.match.map { match in entry.line.map { "\(entry.name), line \($0): \(match)" } ?? match } ?? entry.name)
-    // Simultaneous, so a single click selects at once instead of waiting
-    // to see whether a second click follows.
-    .onTapGesture(count: 2) {
-      state.selection = [entry.url]
-      state.openSelection()
+    // Only the icon and its name answer; the rest of the cell is empty space
+    // where a marquee starts and a right-click gets the folder's menu.
+    .contentShape(HitRegion(rects: hits))
+    .overlay {
+      if !state.isRenaming(entry.url) {
+        MultiFileDragSurface(
+          entry: entry,
+          isSelected: selected,
+          hitRects: hits,
+          dragURLs: { DragTransfer.begin(for: entry.url, selection: state.selection, in: state.shown) },
+          onClick: { modifiers in state.click(entry.url, modifiers: modifiers) },
+          onDoubleClick: {
+            state.selection = [entry.url]
+            state.openSelection()
+          }
+        )
+      }
     }
-    .simultaneousGesture(TapGesture().onEnded { state.click(entry.url, modifiers: NSEvent.modifierFlags) })
-    .onDrag { NSItemProvider(object: entry.url as NSURL) }
+    .help(entry.match.map { match in entry.line.map { "\(entry.name), line \($0): \(match)" } ?? match } ?? entry.name)
+    .modifier(FolderDrop(entry: entry, state: state, targeted: $dropTargeted))
     // A right-click on an unselected icon acts on that icon alone, as in Finder.
     .contextMenu { EntryMenu(state: state, urls: selected ? state.selection : [entry.url]) }
+  }
+}
+
+/// Bridges native AppKit multi-file dragging (`beginDraggingSession`) onto
+/// SwiftUI icon cells so dragging one item from a marquee or ⌘/⇧ selection
+/// transfers or ⌥-copies every selected file together.
+enum DragTransfer {
+  private static var activeBatch: [URL] = []
+  private static var timestamp: TimeInterval = 0
+
+  @discardableResult
+  static func begin(for primary: URL, selection: Set<URL>, in entries: [FileEntry]) -> [URL] {
+    let urls = selection.contains(primary)
+      ? entries.filter { selection.contains($0.url) }.map(\.url)
+      : [primary]
+    activeBatch = urls
+    timestamp = Date.timeIntervalSinceReferenceDate
+    return urls
+  }
+
+  static func resolve(loaded: [URL]) -> [URL] {
+    guard Date.timeIntervalSinceReferenceDate - timestamp < 30, !activeBatch.isEmpty else {
+      return loaded
+    }
+    if loaded.count <= 1, let first = loaded.first,
+       activeBatch.contains(where: { $0.standardizedFileURL.path == first.standardizedFileURL.path }) {
+      let resolved = activeBatch
+      activeBatch = []
+      return resolved
+    }
+    if loaded.count > 1 { activeBatch = [] }
+    return loaded
+  }
+}
+
+/// Rectangles, as a shape: where a cell answers clicks and drops.
+private struct HitRegion: Shape {
+  let rects: [CGRect]
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    for hit in rects { path.addRoundedRect(in: hit, cornerSize: CGSize(width: 4, height: 4)) }
+    return path
+  }
+}
+
+private struct MultiFileDragSurface: NSViewRepresentable {
+  let entry: FileEntry
+  let isSelected: Bool
+  /// Where it takes the mouse, in its own top-left coordinates.
+  let hitRects: [CGRect]
+  let dragURLs: () -> [URL]
+  let onClick: (NSEvent.ModifierFlags) -> Void
+  let onDoubleClick: () -> Void
+
+  func makeNSView(context: Context) -> DragNSView {
+    let view = DragNSView()
+    view.update(self)
+    return view
+  }
+
+  func updateNSView(_ view: DragNSView, context: Context) {
+    view.update(self)
+  }
+
+  final class DragNSView: NSView, NSDraggingSource {
+    private var parent: MultiFileDragSurface?
+    private var downEvent: NSEvent?
+    private var wasSelectedAtDown = false
+    private var startedDrag = false
+
+    func update(_ parent: MultiFileDragSurface) {
+      self.parent = parent
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      if let event = NSApp.currentEvent,
+         event.type == .rightMouseDown || event.type == .otherMouseDown || event.modifierFlags.contains(.control) {
+        return nil
+      }
+      // Past the icon and its name, the click belongs to the grid behind.
+      let local = convert(point, from: superview)
+      guard parent?.hitRects.contains(where: { $0.contains(local) }) ?? true else { return nil }
+      return super.hitTest(point)
+    }
+
+    func draggingSession(_ session: NSDraggingSession,
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+      [.copy, .move, .generic]
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+      super.rightMouseDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+      downEvent = event
+      startedDrag = false
+      guard let parent else { return }
+      wasSelectedAtDown = parent.isSelected
+      let mods = event.modifierFlags
+      if mods.contains(.shift) || mods.contains(.command) || !wasSelectedAtDown {
+        parent.onClick(mods)
+      }
+      if event.clickCount == 2 && mods.intersection([.shift, .command]).isEmpty {
+        parent.onDoubleClick()
+      }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+      guard !startedDrag, let start = downEvent, let parent else { return }
+      let distance = hypot(event.locationInWindow.x - start.locationInWindow.x,
+                           event.locationInWindow.y - start.locationInWindow.y)
+      guard distance >= 5 else { return }
+      startedDrag = true
+      let urls = parent.dragURLs()
+      guard !urls.isEmpty else { return }
+      let local = convert(start.locationInWindow, from: nil)
+      let items: [NSDraggingItem] = urls.enumerated().map { index, url in
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.size = NSSize(width: 44, height: 44)
+        let shift = CGFloat(min(index, 4)) * 4
+        let frame = NSRect(x: local.x - 22 + shift, y: local.y - 22 - shift, width: 44, height: 44)
+        item.setDraggingFrame(frame, contents: icon)
+        return item
+      }
+      let session = beginDraggingSession(with: items, event: start, source: self)
+      session.draggingFormation = .pile
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      defer {
+        downEvent = nil
+        startedDrag = false
+      }
+      guard !startedDrag, let parent else { return }
+      let mods = event.modifierFlags
+      if wasSelectedAtDown && mods.intersection([.shift, .command]).isEmpty && event.clickCount == 1 {
+        parent.onClick(mods)
+      }
+    }
   }
 }
 
@@ -281,26 +498,29 @@ private struct IconCell: View {
 /// column to its right. Clicking in any of those makes it the live one.
 struct ColumnBrowser: View {
   @ObservedObject var state: BrowserState
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
   static let width: CGFloat = 220
 
   var body: some View {
     let ancestors = BrowserLayout.columnFolders(for: state.location,
                                                 home: FileManager.default.homeDirectoryForCurrentUser)
     let preview = state.selectedFolder
+    let uiScale = CGFloat(sidebarPrefs.uiScale)
+    let columnWidth = sidebarPrefs.scaled(Self.width).rounded()
     ScrollViewReader { proxy in
       ScrollView(.horizontal) {
         HStack(spacing: 0) {
           ForEach(Array(ancestors.enumerated()), id: \.element) { index, folder in
             let chosen = index + 1 < ancestors.count ? ancestors[index + 1] : state.location
-            FolderColumn(state: state, folder: folder, chosen: chosen) { entry in
+            FolderColumn(state: state, folder: folder, chosen: chosen, width: columnWidth, uiScale: uiScale) { entry in
               if entry.isFolder { state.go(to: entry.url) } else { state.go(to: folder, selecting: entry.url) }
             }
             Divider()
           }
-          LiveColumn(state: state).frame(width: Self.width).id("live")
+          LiveColumn(state: state, uiScale: uiScale).frame(width: columnWidth).id("live")
           if let preview {
             Divider()
-            FolderColumn(state: state, folder: preview, chosen: nil) { entry in
+            FolderColumn(state: state, folder: preview, chosen: nil, width: columnWidth, uiScale: uiScale) { entry in
               state.go(to: preview, selecting: entry.url)
             }
             .id("preview")
@@ -324,6 +544,7 @@ struct ColumnBrowser: View {
 /// ⇧-clicks, and double-click are the table's.
 private struct LiveColumn: View {
   @ObservedObject var state: BrowserState
+  let uiScale: CGFloat
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -331,12 +552,19 @@ private struct LiveColumn: View {
       List(selection: $state.selection) {
         ForEach(state.shown) { entry in
           ColumnRow(entry: entry, mark: state.git?.mark(for: entry.url, isFolder: entry.isFolder),
+                    uiScale: uiScale,
                     rename: state.isRenaming(entry.url) ? RenameField(state: state, entry: entry) : nil)
           .tag(entry.url)
-          .itemProvider { NSItemProvider(object: entry.url as NSURL) }
+          .itemProvider {
+            let batch = DragTransfer.begin(for: entry.url, selection: state.selection, in: state.shown)
+            return NSItemProvider(object: (batch.first ?? entry.url) as NSURL)
+          }
+          .modifier(FolderDrop(entry: entry, state: state, targeted: .constant(false)))
         }
       }
       .listStyle(.plain)
+      .font(.system(size: 13 * uiScale))
+      .environment(\.defaultMinListRowHeight, (22 * uiScale).rounded())
       .focused($focused)
       .contextMenu(forSelectionType: URL.self) { urls in
         EntryMenu(state: state, urls: urls)
@@ -344,7 +572,7 @@ private struct LiveColumn: View {
         state.selection = urls
         state.openSelection()
       }
-      .onDrop(of: [.fileURL], isTargeted: nil, perform: state.drop)
+      .onDrop(of: DropContent.types, isTargeted: nil) { providers in state.drop(providers) }
       .onAppear { focused = true }
       .onChange(of: state.focusList) { focused = true }
       // A click in a side column moves the live column; the keys follow it.
@@ -363,6 +591,8 @@ private struct FolderColumn: View {
   @ObservedObject var state: BrowserState
   let folder: URL
   let chosen: URL?
+  let width: CGFloat
+  let uiScale: CGFloat
   let pick: (FileEntry) -> Void
   @State private var entries: [FileEntry]?
 
@@ -370,7 +600,7 @@ private struct FolderColumn: View {
     ScrollViewReader { proxy in
       List {
         ForEach(entries ?? []) { entry in
-          ColumnRow(entry: entry, mark: state.git?.mark(for: entry.url, isFolder: entry.isFolder))
+          ColumnRow(entry: entry, mark: state.git?.mark(for: entry.url, isFolder: entry.isFolder), uiScale: uiScale)
             .listRowBackground(entry.url.path == chosen?.path
                                ? RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.12)) : nil)
             .contentShape(Rectangle())
@@ -379,8 +609,12 @@ private struct FolderColumn: View {
         }
       }
       .listStyle(.plain)
+      .font(.system(size: 13 * uiScale))
+      .environment(\.defaultMinListRowHeight, (22 * uiScale).rounded())
       .overlay {
-        if entries?.isEmpty == true { Text("Empty").foregroundStyle(.tertiary) }
+        if entries?.isEmpty == true {
+          Text("Empty").font(.system(size: 13 * uiScale)).foregroundStyle(.tertiary)
+        }
       }
       .task(id: "\(folder.path)\0\(state.hidden)\0\(state.sortKey)\0\(state.ascending)") {
         let (folder, hidden) = (folder, state.hidden)
@@ -393,7 +627,7 @@ private struct FolderColumn: View {
         if let chosen { DispatchQueue.main.async { proxy.scrollTo(chosen.path, anchor: .center) } }
       }
     }
-    .frame(width: ColumnBrowser.width)
+    .frame(width: width)
   }
 }
 
@@ -401,22 +635,39 @@ private struct FolderColumn: View {
 private struct ColumnRow: View {
   let entry: FileEntry
   let mark: GitMark?
+  var uiScale: CGFloat = 1.0
   var rename: RenameField?
 
   var body: some View {
-    HStack(spacing: 6) {
-      FileIcon(url: entry.url, points: 16, modified: entry.modified)
+    HStack(spacing: (6 * uiScale).rounded()) {
+      FileIcon(url: entry.url, points: (16 * uiScale).rounded(), modified: entry.modified)
       if let rename {
-        rename
+        rename.font(.system(size: 13 * uiScale))
       } else {
-        Text(entry.name).lineLimit(1).truncationMode(.middle)
-        TagDots(tags: entry.tags)
+        Text(entry.name)
+          .font(.system(size: 13 * uiScale))
+          .lineLimit(1)
+          .truncationMode(.middle)
+        TagDots(tags: entry.tags, size: (8 * uiScale).rounded())
       }
       Spacer(minLength: 4)
       if let mark {
-        Text(mark.letter).font(.caption.monospaced().weight(.bold)).foregroundStyle(mark.color).help(mark.help)
+        Text(mark.letter)
+          .font(.system(size: 11 * uiScale, weight: .bold, design: .monospaced))
+          .foregroundStyle(mark.color)
+          .help(mark.help)
       }
-      if entry.isFolder { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary) }
+      if entry.isEvictedICloud {
+        Image(systemName: "icloud.and.arrow.down")
+          .font(.system(size: 10 * uiScale))
+          .foregroundStyle(.secondary)
+          .help("In iCloud — Not Downloaded")
+      }
+      if entry.isFolder {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10 * uiScale))
+          .foregroundStyle(.tertiary)
+      }
     }
   }
 }

@@ -56,17 +56,21 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     viewerSettings = store.$settings.sink { ViewerPreferences.shared.apply($0) }
     WindowMenu.sizes = { [weak self] in self?.store.settings.windowSizes ?? [:] }
     WindowMenu.setSize = { [weak self] app, size in self?.store.setWindowSize(app: app, size: size) }
-    ViewerPreferences.shared.persist = { [weak self] zoom, loops in
-      self?.store.updateSettings { settings in
-        settings.viewerScrollZoom = zoom.rawValue
-        settings.viewerLoopsMovies = loops
-      }
+    ViewerPreferences.shared.persist = { [weak self] preferences in
+      self?.store.updateSettings { preferences.write(to: &$0) }
     }
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in self?.dock.hide() }
     NotificationCenter.default.addObserver(forName: .browserAddToShelf, object: nil, queue: .main) { [weak self] note in
       if let urls = note.object as? [URL] { self?.store.shelf.add(urls) }
+    }
+    // Add to Shelf from Barista Files.app.
+    DistributedNotificationCenter.default().addObserver(forName: shelfRequest, object: nil, queue: .main) { [weak self] note in
+      guard let object = note.object as? String else { return }
+      let urls = object.split(separator: "\n").map(String.init).filter { $0.hasPrefix("/") }
+        .map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+      if !urls.isEmpty { self?.store.shelf.add(urls) }
     }
     for request in OpenRequest.allCases {
       DistributedNotificationCenter.default().addObserver(forName: request.notification, object: nil,
@@ -145,7 +149,47 @@ func post(_ name: Notification.Name, _ object: String) {
                                                                deliverImmediately: true)
 }
 
+/// `barista-agent show PATH [--note TEXT] [--from NAME]`: opens PATH in
+/// Barista Files for the user with a note, and lists it in the hub's Shown
+/// to You. Agents call it (or `open 'barista-files://show?path=…'`) to put
+/// something in front of the user.
+func showRequest(_ arguments: [String]) -> URL? {
+  var path: String?
+  var note: String?
+  var from: String?
+  var rest = arguments[...]
+  while let word = rest.popFirst() {
+    switch word {
+    case "--note": note = rest.popFirst()
+    case "--from": from = rest.popFirst()
+    default: if path == nil { path = word } else { return nil }
+    }
+  }
+  guard let path else { return nil }
+  let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+  let absolute = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, relativeTo: here).standardizedFileURL.path
+  return FilesApp.request("show", [("path", absolute), ("note", note), ("from", from)])
+}
+
+/// Opens a Barista Files request with LaunchServices, which starts the app if needed.
+func openFilesRequest(_ url: URL) {
+  guard FilesApp.installedURL != nil else {
+    FileHandle.standardError.write(Data("Barista Files.app is not installed; run: barista_agent.sh build\n".utf8))
+    exit(1)
+  }
+  NSWorkspace.shared.open(url)
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
+if FilesApp.isStandalone {
+  // Barista Files.app: LaunchServices hands it folders and URLs, never words.
+  OverlayScrollers.install()
+  let app = NSApplication.shared
+  let delegate = FilesAppDelegate()
+  app.delegate = delegate
+  app.setActivationPolicy(.regular)
+  app.run()
+}
 switch arguments.first {
 case nil, "run":
   OverlayScrollers.install()
@@ -170,8 +214,37 @@ case "new-window" where arguments.count == 2:
   post(newWindowRequest, arguments[1])
 case "menus" where arguments.count == 1:
   post(menusRequest, "")
+case "show" where showRequest(Array(arguments.dropFirst())) != nil:
+  openFilesRequest(showRequest(Array(arguments.dropFirst()))!)
+case "hub" where arguments.count == 1:
+  openFilesRequest(FilesApp.request("hub"))
+case "chat" where arguments.count == 1:
+  openFilesRequest(FilesApp.request("agents"))
+case "chat" where arguments.count == 2 && arguments[1] == "--here":
+  // Agent Chat in this process, without Barista Files.app (also for checking a build).
+  let app = NSApplication.shared
+  app.setActivationPolicy(.regular)
+  AgentWindows.installMainMenu()
+  DispatchQueue.main.async {
+    MainActor.assumeIsolated {
+      AgentChatController.inProcess = true
+      AgentChatController.shared.show()
+    }
+  }
+  app.run()
+case "serve":
+  exit(BaristaCLI.serve(Array(arguments.dropFirst())))
+case "hub-json":
+  exit(BaristaCLI.hubJSON(Array(arguments.dropFirst())))
+case "sessions":
+  exit(BaristaCLI.sessions(Array(arguments.dropFirst())))
+case "dispatch":
+  exit(BaristaCLI.dispatch(Array(arguments.dropFirst())))
 default:
-  FileHandle.standardError.write(Data(("usage: barista-agent [run] | {view|browse|open|gallery} PATH | view PATH... "
-    + "| group TITLE | collection NAME | new-window APP | menus\n").utf8))
+  FileHandle.standardError.write(Data(("usage: barista-agent [run] | serve [--port N] [--local-only] [--print-url] [--pair-uri] "
+    + "| hub-json [--no-cache] [--limit N] | sessions {apply|json|badges|focus TARGET} "
+    + "| dispatch {providers|projects|runs|dispatch|tail|reply|stop|handoff|approve|reject} "
+    + "| {view|browse|open|gallery} PATH | view PATH... "
+    + "| show PATH [--note TEXT] [--from NAME] | hub | chat [--here] | group TITLE | collection NAME | new-window APP | menus\n").utf8))
   exit(2)
 }

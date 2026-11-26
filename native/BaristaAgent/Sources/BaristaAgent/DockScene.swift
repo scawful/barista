@@ -246,8 +246,9 @@ final class DockScene: ObservableObject {
     next.translation = CGSize(width: mouse.x - start.x, height: start.y - mouse.y)
     next.removing = next.translation.height < -input.icon * 1.1
     let center = next.origin.midX + next.translation.width
+    let allowsGrouping = scope != .list(.system)
     // A group's middle takes the tile in; its edges still reorder around it.
-    next.into = next.removing ? nil : input.groups.first { group in
+    next.into = (!allowsGrouping || next.removing) ? nil : input.groups.first { group in
       guard group != id, let rest = restFrames[group] else { return false }
       return abs(rest.midX - center) < rest.width * 0.3
     }

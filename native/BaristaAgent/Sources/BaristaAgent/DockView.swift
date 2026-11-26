@@ -130,9 +130,9 @@ private struct DockTileView: View, Equatable {
           }
         })) { providers in
         DockView.loadURLs(providers) { urls in
-          let files = urls.filter(\.isFileURL)
-          if !files.isEmpty {
-            store.drop(files, on: tile)
+          let dropped = tile.item.kind == .group ? urls : urls.filter(\.isFileURL)
+          if !dropped.isEmpty {
+            store.drop(dropped, on: tile)
           } else if tile.item.kind == .shelf {
             Self.loadText(providers) { store.drop(text: $0, on: tile) }
           }
@@ -143,10 +143,14 @@ private struct DockTileView: View, Equatable {
       .help(tile.name)
   }
 
-  /// The shelf also takes text, such as a selection dragged from a browser.
+  /// The shelf also takes text (such as a browser selection); groups take files and links.
   private static func dropTypes(for tile: DockTile) -> [UTType] {
     guard tile.acceptsDrops else { return [] }
-    return tile.item.kind == .shelf ? [.fileURL, .utf8PlainText] : [.fileURL]
+    switch tile.item.kind {
+    case .shelf: return [.fileURL, .utf8PlainText]
+    case .group: return [.fileURL, .url]
+    default: return [.fileURL]
+    }
   }
 
   private static func loadText(_ providers: [NSItemProvider], completion: @escaping (String) -> Void) {
@@ -270,7 +274,8 @@ private struct DockMenu: View {
   @ViewBuilder private var dockItems: some View {
     if !store.has(.shelf) { Button("Add Shelf to Dock") { store.addToSystem(.shelf) } }
     if !store.has(.controls) { Button("Add Controls to Dock") { store.addToSystem(.controls) } }
-    Button("Dock Settings…") { store.editConfig() }
+    Button("Dock Settings…") { SettingsWindowController.shared.show(tab: .dock) }
+    Button("Edit dock.json…") { store.editConfig() }
     Button("Use macOS Dock", action: actions.useNativeDock)
   }
 

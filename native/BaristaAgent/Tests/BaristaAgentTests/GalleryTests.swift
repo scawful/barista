@@ -328,4 +328,28 @@ final class GalleryTests: XCTestCase {
     CGImageDestinationAddImage(destination, image, nil)
     XCTAssertTrue(CGImageDestinationFinalize(destination))
   }
+
+  func testMosaicPatternAndFreeBoardPlacementsPersistOnCollection() throws {
+    let frames = GalleryGrid.frames(aspects: [1.5, 1.0, 0.8, 1.33, 1.77, 1.2], width: 800,
+                                    layout: .mosaic, target: 200).frames
+    XCTAssertEqual(frames.count, 6)
+    XCTAssertGreaterThan(frames[0].width, frames[1].width, "mosaic pairs a wider hero cell with stacked neighbors")
+
+    let pics = ["one.png", "two.png", "three.png"].map { folder.appendingPathComponent($0) }
+    for url in pics { try picture(at: url) }
+
+    let store = CollectionStore(url: folder.appendingPathComponent("collections.json"))
+    store.create("Favs", urls: pics)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: "GalleryFreeBoard-\(UUID().uuidString)"))
+    let model = GalleryModel(collection: "Favs", store: store, defaults: defaults)
+    model.remember(.free)
+    model.moveBoardItem(pics[0], to: CGPoint(x: 120, y: 240), width: 320)
+    model.bringBoardItemToFront(pics[0])
+
+    let reopened = GalleryModel(collection: "Favs", store: store, defaults: defaults)
+    XCTAssertEqual(reopened.mode, .free)
+    XCTAssertEqual(reopened.placements[pics[0].standardizedFileURL]?.x ?? -1, 120, accuracy: 0.1)
+    XCTAssertEqual(reopened.placements[pics[0].standardizedFileURL]?.y ?? -1, 240, accuracy: 0.1)
+    XCTAssertEqual(reopened.placements[pics[0].standardizedFileURL]?.width ?? -1, 320, accuracy: 0.1)
+  }
 }

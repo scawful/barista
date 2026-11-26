@@ -34,11 +34,12 @@ struct DockLayout {
 
   let slots: [Slot]
   let icon: CGFloat
-  let magnification: CGFloat
+  private(set) var magnification: CGFloat
   let spacing: CGFloat
   private(set) var canvas: CGSize = .zero
 
-  /// Shrinks icons when the base bar would be wider than `maxWidth`.
+  /// Shrinks icons when the base bar would be wider than `maxWidth`, and
+  /// scales magnification down when the magnified bar would still overflow.
   init(slots: [Slot], icon: CGFloat, magnification: CGFloat, spacing: CGFloat,
        maxWidth: CGFloat = .greatestFiniteMagnitude) {
     self.slots = slots
@@ -54,13 +55,28 @@ struct DockLayout {
 
     let key = WidestKey(dividers: slots.map { if case .divider = $0 { return true } else { return false } },
                         icon: self.icon, magnification: self.magnification, spacing: spacing)
-    let widest: CGFloat
+    var widest: CGFloat
     if let cached = Self.widestCache[key] {
       widest = cached
     } else {
       widest = widestBar()
       if Self.widestCache.count > 32 { Self.widestCache.removeAll() }
       Self.widestCache[key] = widest
+    }
+    if self.magnification > 1, widest + Self.margin * 2 > maxWidth {
+      var lo: CGFloat = 1
+      var hi = self.magnification
+      for _ in 0..<10 {
+        let mid = (lo + hi) / 2
+        self.magnification = mid
+        if widestBar() + Self.margin * 2 <= maxWidth {
+          lo = mid
+        } else {
+          hi = mid
+        }
+      }
+      self.magnification = lo
+      widest = widestBar()
     }
     canvas = CGSize(width: (widest + Self.margin * 2).rounded(.up),
                     height: (Self.margin + headroom + barHeight + Self.edgeGap).rounded(.up))

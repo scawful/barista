@@ -1,6 +1,7 @@
 import AppKit
 import QuickLookThumbnailing
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct StackEntry: Identifiable {
   let url: URL
@@ -8,13 +9,41 @@ struct StackEntry: Identifiable {
   let icon: NSImage
   /// A folder you can open inside the callout; packages such as apps are not.
   let isFolder: Bool
+  var size: Int64?
+  var modified = Date.distantPast
+  var isEvictedICloud = false
   var id: URL { url }
 }
 
-/// How the open folder is listed. Moving to another folder keeps `hidden`
-/// and starts the rest over.
+enum StackSort: String, CaseIterable, Identifiable {
+  case name, modified, added, size
+
+  var id: Self { self }
+
+  var title: String {
+    switch self {
+    case .name: return "Name"
+    case .modified: return "Modified"
+    case .added: return "Added"
+    case .size: return "Size"
+    }
+  }
+
+  init(_ sort: DockItem.Sort) {
+    switch sort {
+    case .name: self = .name
+    case .modified: self = .modified
+    case .added: self = .added
+    }
+  }
+}
+
+/// How the open folder is listed. Moving to another folder keeps `hidden`,
+/// `compactList`, and `sort`, starting paging and filter over.
 struct FolderBrowsing {
   var hidden = false
+  var compactList = BaristaDefaults.shared.bool(forKey: "BaristaDockBrowserCompactList")
+  var sort: StackSort = .name
   var limit = StackContents.limit
   var query = ""
 }
@@ -30,30 +59,75 @@ enum StackContents {
   /// Cells shown at first, and how many more each Show More adds.
   static let limit = 60
 
-  /// The whole folder. `added` and `modified` put the newest first, like the
-  /// native Dock's Downloads stack; `name` lists folders first. Returns nil
-  /// when the folder cannot be read (for example, privacy access was denied).
+  /// The whole folder. `added`, `modified`, and `size` rank newest/largest first;
+  /// `name` lists folders first. Surfaces evicted `.icloud` files in iCloud folders.
   static func load(_ folder: URL, sort: DockItem.Sort,
                    hidden: Bool = false) -> [(url: URL, name: String, isFolder: Bool)]? {
+    loadDetailed(folder, sort: StackSort(sort), hidden: hidden)?.map { ($0.url, $0.name, $0.isFolder) }
+  }
+
+  static func loadDetailed(_ folder: URL, sort: StackSort,
+                           hidden: Bool = false) -> [StackEntry]? {
+    let iCloud = ICloudSupport.isUbiquitous(folder)
     let keys: Set<URLResourceKey> = [.addedToDirectoryDateKey, .contentModificationDateKey, .localizedNameKey,
-                                     .isDirectoryKey, .isPackageKey]
-    guard let urls = try? FileManager.default.contentsOfDirectory(
-      at: folder, includingPropertiesForKeys: Array(keys), options: hidden ? [] : [.skipsHiddenFiles])
+                                     .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey,
+                                     .ubiquitousItemDownloadingStatusKey]
+    let opts: FileManager.DirectoryEnumerationOptions = (hidden || iCloud) ? [] : [.skipsHiddenFiles]
+    guard var urls = try? FileManager.default.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: Array(keys), options: opts)
     else { return nil }
-    let entries = urls.map { url -> (url: URL, name: String, isFolder: Bool, date: Date) in
-      let values = try? url.resourceValues(forKeys: keys)
-      let date = sort == .modified
-        ? values?.contentModificationDate
-        : values?.addedToDirectoryDate ?? values?.contentModificationDate
-      return (url, values?.localizedName ?? url.lastPathComponent,
-              values?.isDirectory == true && values?.isPackage != true, date ?? .distantPast)
-    }
-    let sorted = sort == .name
-      ? entries.sorted {
-        $0.isFolder != $1.isFolder ? $0.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    if !hidden && iCloud {
+      urls = urls.filter { url in
+        let name = url.lastPathComponent
+        return !name.hasPrefix(".") || ICloudSupport.evictedName(for: name) != nil
       }
-      : entries.sorted { $0.date > $1.date }
-    return sorted.map { ($0.url, $0.name, $0.isFolder) }
+    }
+    let entries = urls.map { url -> (entry: StackEntry, added: Date) in
+      let evicted = ICloudSupport.evictedName(for: url.lastPathComponent)
+      let values = try? url.resourceValues(forKeys: keys)
+      var isFolder = evicted == nil && values?.isDirectory == true && values?.isPackage != true
+      if !isFolder && evicted == nil && values?.isSymbolicLink == true {
+        let resolved = url.resolvingSymlinksInPath()
+        let rv = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        isFolder = rv?.isDirectory == true && rv?.isPackage != true
+      }
+      let name = evicted ?? values?.localizedName ?? url.lastPathComponent
+      let added = values?.addedToDirectoryDate ?? values?.contentModificationDate ?? .distantPast
+      let modified = values?.contentModificationDate ?? .distantPast
+      let size = isFolder ? nil : values?.fileSize.map(Int64.init)
+      let notDownloaded = evicted != nil || values?.ubiquitousItemDownloadingStatus == .notDownloaded
+      let icon: NSImage
+      if let evicted {
+        let ext = (evicted as NSString).pathExtension
+        let type = UTType(filenameExtension: ext) ?? .data
+        icon = NSWorkspace.shared.icon(for: type)
+      } else {
+        icon = NSWorkspace.shared.icon(forFile: url.path)
+      }
+      let item = StackEntry(url: url, name: name, icon: icon,
+                            isFolder: isFolder, size: size, modified: modified, isEvictedICloud: notDownloaded)
+      return (item, added)
+    }
+    let sorted: [(entry: StackEntry, added: Date)]
+    switch sort {
+    case .name:
+      sorted = entries.sorted {
+        $0.entry.isFolder != $1.entry.isFolder
+          ? $0.entry.isFolder
+          : $0.entry.name.localizedStandardCompare($1.entry.name) == .orderedAscending
+      }
+    case .modified:
+      sorted = entries.sorted { $0.entry.modified > $1.entry.modified }
+    case .added:
+      sorted = entries.sorted { $0.added > $1.added }
+    case .size:
+      sorted = entries.sorted {
+        ($0.entry.size ?? -1) != ($1.entry.size ?? -1)
+          ? ($0.entry.size ?? -1) > ($1.entry.size ?? -1)
+          : $0.entry.name.localizedStandardCompare($1.entry.name) == .orderedAscending
+      }
+    }
+    return sorted.map(\.entry)
   }
 
   static func thumbnail(for url: URL) async -> NSImage? {
@@ -99,6 +173,7 @@ extension EnvironmentValues {
 final class PopoverController {
   static let shadowRoom: CGFloat = 30
 
+  private(set) var isModalOpen = false
   private var panel = makeOverlayPanel(levelOffset: 1, typing: true)
   /// The open folder's browsing options; a new folder starts over.
   private var browsing = FolderBrowsing()
@@ -118,13 +193,26 @@ final class PopoverController {
   /// shrink the callout out from under a still pointer; that is not leaving.
   private(set) var pointerAtPresent: NSPoint?
 
+  @discardableResult
+  private func withModal<T>(_ work: () -> T) -> T {
+    isModalOpen = true
+    let previous = NSWorkspace.shared.frontmostApplication
+    NSApp.activate(ignoringOtherApps: true)
+    defer {
+      isModalOpen = false
+      if previous != NSRunningApplication.current { previous?.activate() }
+    }
+    return work()
+  }
+
   func openFolder(_ root: URL, title: String, icon: TileImage? = nil, sort: DockItem.Sort, store: DockStore,
                   anchor: NSPoint, on screen: NSScreen, onClose: @escaping () -> Void) {
     close()
     self.onClose = onClose
     placement = (anchor, screen)
-    browsing = FolderBrowsing()
-    showFolder([root], rootTitle: title, rootIcon: icon, sort: sort, store: store, animated: true)
+    browsing = FolderBrowsing(sort: StackSort(sort))
+    PlacesMonitor.shared.refresh()
+    showFolder([root], rootTitle: title, rootIcon: icon, store: store, animated: true)
   }
 
   func openShelf(store: DockStore, anchor: NSPoint, on screen: NSScreen, onClose: @escaping () -> Void) {
@@ -192,14 +280,20 @@ final class PopoverController {
                        return
                      }
                      if tile.item.kind == .folder, let url = tile.url {
-                       self?.browsing = FolderBrowsing()
+                       self?.browsing = FolderBrowsing(sort: StackSort(tile.item.sort ?? .name))
+                       PlacesMonitor.shared.refresh()
                        self?.showFolder([url], rootTitle: tile.name, rootIcon: store.image(for: tile),
-                                        sort: tile.item.sort ?? .name, store: store,
-                                        animated: false, up: { self?.showGroup(trail, store: store, animated: false) })
+                                        store: store, animated: false,
+                                        up: { self?.showGroup(trail, store: store, animated: false) })
                        return
                      }
+                     let stateBefore = store.actions.states[tile.id]
+                     let wasFailed: Bool
+                     if case .failed? = stateBefore { wasFailed = true } else { wasFailed = false }
                      store.open(tile)
-                     self?.close()
+                     if tile.item.kind != .action || tile.item.terminal == true || wasFailed {
+                       self?.close()
+                     }
                    },
                    onSession: { session in
                      store.focus(session)
@@ -232,10 +326,10 @@ final class PopoverController {
 
   // MARK: Folders and the shelf
 
-  /// `path` runs from the dock's folder to the one shown; opening a
-  /// subfolder pushes onto it and the back button pops it. `up`, for a
-  /// folder opened from a group, is where the back button goes from the root.
-  private func showFolder(_ path: [URL], rootTitle: String, rootIcon: TileImage? = nil, sort: DockItem.Sort,
+  /// `path` runs from the current root to the folder shown; the user can switch
+  /// roots to Favorites, iCloud Drive, or any chosen folder inside the compact
+  /// dock browser, or jump straight into full Barista Files.
+  private func showFolder(_ path: [URL], rootTitle: String, rootIcon: TileImage? = nil,
                           store: DockStore, animated: Bool,
                           up: (() -> Void)? = nil) {
     guard let folder = path.last else { return }
@@ -243,22 +337,27 @@ final class PopoverController {
     let token = generation
     let options = browsing
     DispatchQueue.global(qos: .userInitiated).async {
-      let listing = StackContents.load(folder, sort: sort, hidden: options.hidden)
+      let entries = StackContents.loadDetailed(folder, sort: options.sort, hidden: options.hidden)
       DispatchQueue.main.async { [weak self] in
         guard let self, self.generation == token else { return }
-        let entries = listing?.map {
-          StackEntry(url: $0.url, name: $0.name, icon: NSWorkspace.shared.icon(forFile: $0.url.path),
-                     isFolder: $0.isFolder)
-        }
         let refresh = { [weak self] in
-          self?.showFolder(path, rootTitle: rootTitle, rootIcon: rootIcon, sort: sort, store: store, animated: false,
-                           up: up)
+          self?.showFolder(path, rootTitle: rootTitle, rootIcon: rootIcon, store: store, animated: false, up: up)
         }
         let show = { [weak self] (next: [URL]) in
           guard let self else { return }
-          self.browsing = FolderBrowsing(hidden: self.browsing.hidden)
-          self.showFolder(next, rootTitle: rootTitle, rootIcon: rootIcon, sort: sort, store: store, animated: false,
-                          up: up)
+          self.browsing = FolderBrowsing(hidden: self.browsing.hidden,
+                                         compactList: self.browsing.compactList,
+                                         sort: self.browsing.sort)
+          self.showFolder(next, rootTitle: rootTitle, rootIcon: rootIcon, store: store, animated: false, up: up)
+        }
+        let switchRoot = { [weak self] (nextRoot: URL, nextName: String) in
+          guard let self else { return }
+          self.browsing = FolderBrowsing(hidden: self.browsing.hidden,
+                                         compactList: self.browsing.compactList,
+                                         sort: self.browsing.sort)
+          self.showFolder([nextRoot], rootTitle: nextName,
+                          rootIcon: .image(NSWorkspace.shared.icon(forFile: nextRoot.path)),
+                          store: store, animated: false, up: up)
         }
         let names = [rootTitle] + path.dropFirst().map { FileManager.default.displayName(atPath: $0.path) }
         let crumbs = path.indices.dropLast().map { index in
@@ -266,13 +365,57 @@ final class PopoverController {
         }
         let count = entries?.count ?? 0
         let summary = count == 0 ? "Empty"
-          : "\(count) item\(count == 1 ? "" : "s")" + (path.count == 1 && sort != .name ? " · newest first" : "")
+          : "\(count) item\(count == 1 ? "" : "s")" + (options.sort != .name ? " · by \(options.sort.title.lowercased())" : "")
+        let hasMedia = entries?.contains { !$0.isFolder && ViewerKind.of($0.url)?.isMedia == true } ?? false
         let browse = StackPopover.Browse(
           options: options,
+          hasMedia: hasMedia,
           toggleHidden: { [weak self] in
             self?.browsing.hidden.toggle()
             self?.browsing.limit = StackContents.limit
             refresh()
+          },
+          toggleCompactList: { [weak self] in
+            guard let self else { return }
+            self.browsing.compactList.toggle()
+            BaristaDefaults.shared.set(self.browsing.compactList, forKey: "BaristaDockBrowserCompactList")
+            refresh()
+          },
+          setSort: { [weak self] sort in
+            self?.browsing.sort = sort
+            refresh()
+          },
+          newFolder: { [weak self] in
+            guard let self,
+                  let name = self.withModal({ CollectionPrompt.name("New Folder", value: "untitled folder") })
+            else { return }
+            do {
+              _ = try FileOperations.makeFolder(in: folder, named: name)
+            } catch {
+              NSSound.beep()
+            }
+            refresh()
+          },
+          openGallery: { [weak self] in
+            ViewerController.shared.openGallery(folder)
+            self?.close()
+          },
+          choosePlace: { url, name in
+            switchRoot(url, name)
+          },
+          chooseCustomFolder: { [weak self] in
+            guard let self else { return }
+            let picked = self.withModal { () -> URL? in
+              let panel = NSOpenPanel()
+              panel.canChooseDirectories = true
+              panel.canChooseFiles = false
+              panel.allowsMultipleSelection = false
+              panel.directoryURL = folder
+              return panel.runModal() == .OK ? panel.url : nil
+            }
+            if let picked {
+              switchRoot(picked, DisplayNames.name(of: picked))
+            }
           },
           showMore: { [weak self] in
             self?.browsing.limit += StackContents.limit
@@ -289,14 +432,21 @@ final class PopoverController {
             emptyText: "Nothing here yet.",
             theme: store.theme, arrowX: arrowX,
             onBack: path.count > 1 ? { show(Array(path.dropLast())) } : up,
-            pill: ("Open in Finder", "arrow.up.forward.app", {
-              NSWorkspace.shared.open(folder)
+            pill: ("Files", "macwindow.on.rectangle", {
+              if NSEvent.modifierFlags.contains(.option) {
+                NSWorkspace.shared.open(folder)
+              } else {
+                BrowserController.shared.open(folder)
+              }
               self?.close()
             }),
             headerActions: self?.folderActions(folder, root: path[0]) ?? [],
             browse: browse,
             onOpen: { entry in
-              if entry.isFolder {
+              if entry.isEvictedICloud {
+                try? FileOperations.downloadICloud([entry.url])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { refresh() }
+              } else if entry.isFolder {
                 show(path + [entry.url])
               } else {
                 Self.open(entry.url)
@@ -359,9 +509,14 @@ final class PopoverController {
                            reload: @escaping () -> Void) -> [CellAction] {
     let url = entry.url
     var actions = [
-      CellAction(title: "Open") { [weak self] in
-        Self.open(url)
-        self?.close()
+      CellAction(title: entry.isEvictedICloud ? "Download from iCloud" : "Open") { [weak self] in
+        if entry.isEvictedICloud {
+          try? FileOperations.downloadICloud([url])
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { reload() }
+        } else {
+          Self.open(url)
+          self?.close()
+        }
       },
       CellAction(title: "Quick Look") { Self.quickLook(url) },
     ]
@@ -377,6 +532,32 @@ final class PopoverController {
     })
     actions += toolActions(url, directory: entry.isFolder ? url : url.deletingLastPathComponent())
     actions += [
+      CellAction(title: "Rename…") { [weak self] in
+        guard let self,
+              let next = self.withModal({ CollectionPrompt.name("Rename", value: url.lastPathComponent) }),
+              next != url.lastPathComponent,
+              !next.contains("/")
+        else { return }
+        let dest = url.deletingLastPathComponent().appendingPathComponent(next)
+        if FileManager.default.fileExists(atPath: dest.path) {
+          NSSound.beep()
+          return
+        }
+        do {
+          try FileManager.default.moveItem(at: url, to: dest)
+        } catch {
+          NSSound.beep()
+        }
+        reload()
+      },
+      CellAction(title: "Duplicate") {
+        do {
+          _ = try FileOperations.duplicate(url)
+        } catch {
+          NSSound.beep()
+        }
+        reload()
+      },
       CellAction(title: "Show in Finder") { [weak self] in
         NSWorkspace.shared.activateFileViewerSelecting([url])
         self?.close()
@@ -657,6 +838,7 @@ struct CalloutTitle<Icon: View>: View {
 /// True while the popover pointer is over this view. A mouse move redraws
 /// only the views it enters or leaves.
 struct PointerHover<Content: View>: View {
+  var expand = true
   @Environment(\.popoverPointer) private var pointer
   @ViewBuilder let content: (Bool) -> Content
   @State private var hovered = false
@@ -664,7 +846,7 @@ struct PointerHover<Content: View>: View {
 
   var body: some View {
     content(hovered)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .frame(maxWidth: expand ? .infinity : nil, maxHeight: expand ? .infinity : nil, alignment: .topLeading)
       .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
         frame = rect
         update(pointer.location)
@@ -771,7 +953,7 @@ struct PillButton: View {
   let action: () -> Void
 
   var body: some View {
-    PointerHover { hovered in
+    PointerHover(expand: false) { hovered in
       Label(title, systemImage: systemImage)
         .font(.system(size: 11, weight: .medium))
         .padding(.horizontal, 10)
@@ -781,7 +963,7 @@ struct PillButton: View {
         .fixedSize()
         .animation(.easeOut(duration: 0.12), value: hovered)
     }
-    .frame(width: 128, height: 24)
+    .fixedSize()
     .contentShape(Capsule())
     .onTapGesture(perform: action)
   }
@@ -808,12 +990,20 @@ private struct BackButton: View {
 
 // MARK: Folders and the shelf
 
-/// A grid of files: a folder stack you can browse into, or the shelf.
+/// A grid or compact list of files: a folder stack you can browse across any
+/// location or Favorites, or the shelf.
 struct StackPopover: View {
-  /// A folder's filter, hidden-file toggle, and paging; the shelf has none.
+  /// A folder's filter, layout, sort, hidden-file toggle, and folder switcher.
   struct Browse {
     let options: FolderBrowsing
+    let hasMedia: Bool
     let toggleHidden: () -> Void
+    let toggleCompactList: () -> Void
+    let setSort: (StackSort) -> Void
+    let newFolder: () -> Void
+    let openGallery: () -> Void
+    let choosePlace: (URL, String) -> Void
+    let chooseCustomFolder: () -> Void
     let showMore: () -> Void
     let setQuery: (String) -> Void
   }
@@ -834,14 +1024,18 @@ struct StackPopover: View {
   let onOpen: (StackEntry) -> Void
   let actions: (StackEntry) -> [CellAction]
 
+  @ObservedObject private var places = PlacesMonitor.shared
   @State private var query = ""
   @State private var started = false
 
   var body: some View {
     Callout(theme: theme, arrowX: arrowX) {
-      HStack(alignment: .center, spacing: 12) {
+      HStack(alignment: .center, spacing: 10) {
         if let onBack { BackButton(theme: theme, action: onBack) }
         CalloutTitle(title: title, subtitle: subtitle, crumbs: crumbs) { TileIcon(image: icon, theme: theme) }
+        if let browse {
+          placesSwitcher(browse)
+        }
         Spacer(minLength: 0)
         if let pill { PillButton(title: pill.title, systemImage: pill.systemImage, theme: theme, action: pill.action) }
       }
@@ -853,24 +1047,91 @@ struct StackPopover: View {
       if let browse, let entries {
         let matches = query.isEmpty ? entries : entries.filter { $0.name.localizedCaseInsensitiveContains(query) }
         let shown = Array(matches.prefix(browse.options.limit))
+        let gridWidth = CellGrid<EmptyView>.width(count: min(max(entries.count, 3), 5), maxColumns: 5)
+        let compactWidth = max(gridWidth, 380)
+        let panelWidth = browse.options.compactList ? compactWidth : gridWidth
         VStack(alignment: .leading, spacing: 10) {
-          HStack(spacing: 8) {
+          HStack(spacing: 6) {
             FilterField(initial: browse.options.query,
                         onChange: { query = $0 },
                         onSubmit: { if let first = shown.first { onOpen(first) } })
-            Toggle("Hidden", isOn: Binding(get: { browse.options.hidden }, set: { _ in browse.toggleHidden() }))
-              .toggleStyle(.checkbox)
-              .font(.system(size: 11))
-          }
-          // Sized for the unfiltered folder, so typing never resizes the callout.
-          CellGrid(count: max(1, min(entries.count, browse.options.limit)), maxColumns: 5, maxRows: 3) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
-              FolderCell(index: index, entry: entry, theme: theme, onOpen: onOpen, actions: actions(entry))
+            Menu {
+              ForEach(StackSort.allCases) { sort in
+                Button {
+                  browse.setSort(sort)
+                } label: {
+                  if browse.options.sort == sort {
+                    Label(sort.title, systemImage: "checkmark")
+                  } else {
+                    Text(sort.title)
+                  }
+                }
+              }
+            } label: {
+              Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 11))
             }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Sort by \(browse.options.sort.title)")
+
+            Button(action: browse.toggleCompactList) {
+              Image(systemName: browse.options.compactList ? "square.grid.2x2" : "list.bullet")
+                .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help(browse.options.compactList ? "Grid View" : "Compact List View")
+
+            Button(action: browse.newFolder) {
+              Image(systemName: "folder.badge.plus")
+                .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help("New Folder")
+
+            if browse.hasMedia {
+              Button(action: browse.openGallery) {
+                Image(systemName: "photo.stack")
+                  .font(.system(size: 12))
+              }
+              .buttonStyle(.borderless)
+              .help("Open Folder Media in Gallery")
+            }
+
+            Button(action: browse.toggleHidden) {
+              Image(systemName: browse.options.hidden ? "eye" : "eye.slash")
+                .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+            .help(browse.options.hidden ? "Hide Hidden Files" : "Show Hidden Files")
           }
-          .overlay {
-            if shown.isEmpty {
-              Text(entries.isEmpty ? emptyText : "No matches").font(.system(size: 12)).opacity(0.7)
+          if browse.options.compactList {
+            let listHeight = entries.isEmpty || shown.isEmpty ? CGFloat(120) : min(CGFloat(shown.count) * 28, 360)
+            ScrollView(.vertical) {
+              LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(shown) { entry in
+                  CompactFolderRow(entry: entry, theme: theme, width: panelWidth,
+                                   onOpen: onOpen, actions: actions(entry))
+                }
+              }
+            }
+            .frame(width: panelWidth, height: listHeight)
+            .overlay {
+              if shown.isEmpty {
+                Text(entries.isEmpty ? emptyText : "No matches").font(.system(size: 12)).opacity(0.7)
+              }
+            }
+          } else {
+            // Sized for the unfiltered folder, so typing never resizes the callout.
+            CellGrid(count: max(1, min(entries.count, browse.options.limit)), maxColumns: 5, maxRows: 3) {
+              ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
+                FolderCell(index: index, entry: entry, theme: theme, onOpen: onOpen, actions: actions(entry))
+              }
+            }
+            .overlay {
+              if shown.isEmpty {
+                Text(entries.isEmpty ? emptyText : "No matches").font(.system(size: 12)).opacity(0.7)
+              }
             }
           }
           if matches.count > shown.count {
@@ -880,7 +1141,7 @@ struct StackPopover: View {
               .font(.system(size: 11))
           }
         }
-        .frame(width: CellGrid<EmptyView>.width(count: min(max(entries.count, 3), 5), maxColumns: 5))
+        .frame(width: panelWidth)
         .onAppear {
           guard !started else { return }
           started = true
@@ -901,6 +1162,87 @@ struct StackPopover: View {
           .frame(width: 280, alignment: .leading)
           .fixedSize(horizontal: false, vertical: true)
       }
+    }
+  }
+
+  private func placesSwitcher(_ browse: Browse) -> some View {
+    Menu {
+      Section("Places") {
+        ForEach(places.favorites, id: \.url) { place in
+          Button { browse.choosePlace(place.url, place.name) } label: {
+            Label(place.name, systemImage: place.symbol)
+          }
+        }
+      }
+      if !places.iCloudPlaces.isEmpty {
+        Section("iCloud") {
+          ForEach(places.iCloudPlaces, id: \.url) { place in
+            Button { browse.choosePlace(place.url, place.name) } label: {
+              Label(place.name, systemImage: place.symbol)
+            }
+          }
+        }
+      }
+      Divider()
+      Button("Choose Folder…", action: browse.chooseCustomFolder)
+    } label: {
+      Image(systemName: "chevron.down.circle.fill")
+        .font(.system(size: 14))
+        .foregroundStyle(theme.accent.opacity(0.9))
+    }
+    .menuStyle(.borderlessButton)
+    .fixedSize()
+    .help("Switch Folder (Favorites, iCloud, or Custom Folder…)")
+  }
+}
+
+private struct CompactFolderRow: View {
+  let entry: StackEntry
+  let theme: DockTheme
+  let width: CGFloat
+  let onOpen: (StackEntry) -> Void
+  let actions: [CellAction]
+
+  var body: some View {
+    PointerHover { hovered in
+      HStack(spacing: 8) {
+        Image(nsImage: entry.icon)
+          .resizable()
+          .interpolation(.high)
+          .frame(width: 18, height: 18)
+          .opacity(entry.isEvictedICloud ? 0.65 : 1)
+        Text(entry.name)
+          .font(.system(size: 12, weight: entry.isFolder ? .medium : .regular))
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Spacer(minLength: 8)
+        if entry.isEvictedICloud {
+          Image(systemName: "icloud.and.arrow.down")
+            .font(.system(size: 11))
+            .opacity(0.75)
+        } else if let size = entry.size {
+          Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+            .font(.system(size: 10.5))
+            .monospacedDigit()
+            .opacity(0.55)
+        }
+        if entry.isFolder {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .opacity(0.45)
+        }
+      }
+      .padding(.horizontal, 8)
+      .frame(width: width, height: 26)
+      .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+        .fill(hovered ? theme.hover : Color.clear))
+    }
+    .frame(width: width, height: 26)
+    .contentShape(Rectangle())
+    .onTapGesture { onOpen(entry) }
+    .onDrag { NSItemProvider(object: entry.url as NSURL) }
+    .contextMenu {
+      ForEach(actions) { action in Button(action.title, action: action.perform) }
     }
   }
 }
@@ -963,9 +1305,15 @@ private struct FolderCell: View {
         .resizable()
         .interpolation(.high)
         .aspectRatio(contentMode: .fit)
+        .opacity(entry.isEvictedICloud ? 0.65 : 1)
         .clipShape(RoundedRectangle(cornerRadius: thumbnail == nil ? 0 : 6, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
-          if entry.isFolder {
+          if entry.isEvictedICloud {
+            Image(systemName: "icloud.and.arrow.down")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.white, theme.accent)
+              .offset(x: 4, y: 2)
+          } else if entry.isFolder {
             Image(systemName: "chevron.right.circle.fill")
               .font(.system(size: 14))
               .foregroundStyle(.white, theme.accent)
@@ -979,7 +1327,7 @@ private struct FolderCell: View {
       ForEach(actions) { action in Button(action.title, action: action.perform) }
     }
     .task(id: entry.url) {
-      guard !entry.isFolder else { return }
+      guard !entry.isFolder, !entry.isEvictedICloud else { return }
       thumbnail = await StackContents.thumbnail(for: entry.url)
     }
   }
@@ -1033,7 +1381,7 @@ struct GroupPopover: View {
   @State private var query = ""
   @State private var started = false
 
-  private static let maxSessions = 8
+  private static let maxSessions = 3
   private static let maxMatches = 40
   /// Groups holding more than this, their subgroups' members included, get a search field.
   static let searchAbove = 8
@@ -1051,12 +1399,11 @@ struct GroupPopover: View {
     let usage = (group?.descendants ?? []).compactMap { member in
       member.item.bundleID.flatMap { store.agents.usage[$0] }.map { "\(member.name) \($0)" }
     }
-    let waiting = sessions.filter { !$0.needs.isEmpty }.count
     let statusOpen = !isCollapsed(.status)
     let sessionsOpen = !isCollapsed(.sessions)
-    // A session waiting on you takes a taller row.
+    // Compact header and single-line chat lanes keep group popovers calm.
     let rows = [members.count, statusOpen ? info.count : -1,
-                sessionsOpen ? min(sessions.count, Self.maxSessions + 1) : -1, sessionsOpen ? waiting : 0,
+                sessionsOpen ? min(sessions.count, Self.maxSessions + 1) : -1,
                 usage.isEmpty ? 0 : 1]
     let noun = members.allSatisfy { $0.item.kind == .app } ? "app" : "item"
     Callout(theme: store.theme, arrowX: arrowX) {
@@ -1065,9 +1412,7 @@ struct GroupPopover: View {
         CalloutTitle(title: group?.name ?? "Group",
                      subtitle: "\(members.count) \(noun)\(members.count == 1 ? "" : "s")"
                        + (hiddenCount > 0 && !browse.options.showHidden ? " · \(hiddenCount) hidden" : "")
-                       + (running > 0 ? " · \(running) running" : "")
-                       + (sessions.isEmpty ? "" : " · \(sessions.count) agent \(sessions.count == 1 ? "session" : "sessions")")
-                       + (waiting > 0 ? " · \(waiting) \(waiting == 1 ? "needs" : "need") you" : ""),
+                       + (running > 0 ? " · \(running) running" : ""),
                      crumbs: crumbs) {
           if let group { GroupGlyph(images: groupImages(group), theme: store.theme) }
         }
@@ -1172,9 +1517,15 @@ struct GroupPopover: View {
               .contextMenu { sessionMenu(session, members: group.descendants) }
           }
           if sessions.count > Self.maxSessions {
-            Text("\(sessions.count - Self.maxSessions) more in the bar's agents menu")
-              .font(.system(size: 11)).opacity(0.55)
-              .padding(.horizontal, 8)
+            Button {
+              BrowserController.shared.showHub()
+              onDismiss()
+            } label: {
+              Label("All \(sessions.count) Sessions in Agent Hub →", systemImage: "sparkles")
+                .font(.system(size: 11))
+            }
+            .buttonStyle(.link)
+            .padding(.horizontal, 8)
           }
           if !usage.isEmpty {
             Label("Usage · " + usage.joined(separator: " · "), systemImage: "gauge.with.dots.needle.33percent")
@@ -1278,14 +1629,14 @@ struct GroupPopover: View {
   }
 
   private func isCollapsed(_ section: Section) -> Bool {
-    (UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []).contains(groupID + "|" + section.rawValue)
+    (BaristaDefaults.shared.stringArray(forKey: Self.collapsedKey) ?? []).contains(groupID + "|" + section.rawValue)
   }
 
   private func toggle(_ section: Section) {
     let key = groupID + "|" + section.rawValue
-    var keys = UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []
+    var keys = BaristaDefaults.shared.stringArray(forKey: Self.collapsedKey) ?? []
     if let index = keys.firstIndex(of: key) { keys.remove(at: index) } else { keys.append(key) }
-    UserDefaults.standard.set(keys, forKey: Self.collapsedKey)
+    BaristaDefaults.shared.set(keys, forKey: Self.collapsedKey)
     onResize()
   }
 
@@ -1359,8 +1710,10 @@ struct GroupPopover: View {
     if !session.needs.isEmpty {
       Divider()
       Button("Copy Question") { copyText(session.needs) }
-      Button("Hide from Attention Card") { store.setAside(session) }
-        .disabled(!store.waitingSessions.contains { $0.id == session.id })
+      if store.settings.showQuestionPopup {
+        Button("Hide from Attention Card") { store.setAside(session) }
+          .disabled(!store.waitingSessions.contains { $0.id == session.id })
+      }
     }
     if store.attention.finished[session.id] != nil {
       Button("Mark as Seen") { store.markSeen(session) }
@@ -1408,7 +1761,21 @@ struct GroupPopover: View {
       Button("Rename…") { store.rename(member) }
       Button("Ungroup") { store.ungroup(member) }
     case .action, .url, .shelf, .controls:
-      Button(member.item.kind == .action ? "Run" : "Open") { onOpen(member) }
+      if member.item.kind == .action {
+        switch store.actions.states[member.id] {
+        case .running?:
+          Button("Stop") { store.actions.stop(member.id) }
+        case .stopping?:
+          Button("Stopping…") {}.disabled(true)
+        default:
+          Button("Run") { onOpen(member) }
+        }
+        if store.actions.hasOutput(member.id) {
+          Button("Show Last Output") { store.actions.showOutput(member.id) }
+        }
+      } else {
+        Button("Open") { onOpen(member) }
+      }
     }
     if let group {
       Divider()
@@ -1670,36 +2037,26 @@ private struct SessionRow: View {
   let width: CGFloat
   let action: () -> Void
 
-  private var height: CGFloat { session.needs.isEmpty ? 26 : 42 }
+  private static let height: CGFloat = 26
 
   var body: some View {
     PointerHover { hovered in
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 8) {
-          Circle().fill(session.color ?? theme.accent).frame(width: 7, height: 7)
-          Text(session.title.isEmpty ? "Session" : session.title)
-            .font(.system(size: 12, weight: .medium))
-            .lineLimit(1)
-            .truncationMode(.tail)
-          Spacer(minLength: 8)
-          status
-        }
-        if !session.needs.isEmpty {
-          Text(session.needs)
-            .font(.system(size: 11))
-            .foregroundColor(theme.failure)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.leading, 15)
-        }
+      HStack(spacing: 8) {
+        Circle().fill(session.color ?? theme.accent).frame(width: 7, height: 7)
+        Text(session.title.isEmpty ? "Session" : session.title)
+          .font(.system(size: 12, weight: .medium))
+          .lineLimit(1)
+          .truncationMode(.tail)
+        Spacer(minLength: 8)
+        status
       }
       .padding(.horizontal, 8)
-      .frame(width: width, height: height)
+      .frame(width: width, height: Self.height)
       .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
         .fill(hovered ? theme.hover : Color.clear))
       .animation(.easeOut(duration: 0.12), value: hovered)
     }
-    .frame(width: width, height: height)
+    .frame(width: width, height: Self.height)
     .contentShape(Rectangle())
     .help(session.needs)
     .onTapGesture(perform: action)

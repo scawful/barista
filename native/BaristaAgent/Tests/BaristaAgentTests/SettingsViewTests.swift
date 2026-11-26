@@ -6,8 +6,8 @@ import XCTest
 final class SettingsViewTests: XCTestCase {
   func testSettingsTabs() {
     let tabs = SettingsTab.allCases
-    XCTAssertEqual(tabs.count, 4)
-    XCTAssertEqual(tabs, [.dock, .files, .viewer, .advanced])
+    XCTAssertEqual(tabs.count, 5)
+    XCTAssertEqual(tabs, [.dock, .files, .agents, .viewer, .advanced])
     for tab in tabs {
       XCTAssertFalse(tab.systemImage.isEmpty)
       XCTAssertFalse(tab.id.isEmpty)
@@ -73,5 +73,138 @@ final class SettingsViewTests: XCTestCase {
     let larger = state.iconSize
     state.stepIconSize(-1)
     XCTAssertLessThan(state.iconSize, larger)
+  }
+
+  func testSettingsSelectionUpdatesTabAndRevealPushClampsTo100() {
+    let selection = SettingsSelection()
+    XCTAssertEqual(selection.tab, .dock)
+    selection.tab = .viewer
+    XCTAssertEqual(selection.tab, .viewer)
+
+    var settings = DockSettings()
+    settings.revealPush = 90
+    XCTAssertEqual(settings.clamped.revealPush, 90)
+    settings.revealPush = 140
+    XCTAssertEqual(settings.clamped.revealPush, 100)
+  }
+
+  func testViewerZoomSettingsClampInvalidValuesAndRenderViewerTab() {
+    var settings = DockSettings()
+    settings.viewerScrollZoom = "invalid"
+    settings.viewerZoomOutMode = "invalid"
+    settings.viewerZoomStep = "invalid"
+    let clamped = settings.clamped
+    XCTAssertEqual(clamped.viewerScrollZoom, "normal")
+    XCTAssertEqual(clamped.viewerZoomOutMode, "shrink")
+    XCTAssertEqual(clamped.viewerZoomStep, "subtle")
+    XCTAssertTrue(clamped.viewerResizeWindowOnZoom)
+
+    settings.viewerScrollZoom = "off"
+    settings.viewerZoomOutMode = "fit"
+    settings.viewerZoomStep = "medium"
+    settings.viewerResizeWindowOnZoom = false
+    let valid = settings.clamped
+    XCTAssertEqual(valid.viewerScrollZoom, "off")
+    XCTAssertEqual(valid.viewerZoomOutMode, "fit")
+    XCTAssertEqual(valid.viewerZoomStep, "medium")
+    XCTAssertFalse(valid.viewerResizeWindowOnZoom)
+
+    let store = DockStore(passive: true)
+    let selection = SettingsSelection(.viewer)
+    let view = SettingsView(store: store, selection: selection)
+    let hosting = NSHostingView(rootView: view)
+    XCTAssertNotNil(hosting)
+  }
+
+  func testPerElementFontSizesAndThemePreferences() {
+    let suiteName = "dev.barista.test.prefs.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let prefs = SidebarPreferences(store: defaults)
+    XCTAssertEqual(prefs.markdownFontSize, 14.0)
+    XCTAssertEqual(prefs.codeFontSize, 12.0)
+    XCTAssertFalse(prefs.codeWrapLines)
+    XCTAssertEqual(prefs.listFontSize, 13.0)
+    XCTAssertTrue(prefs.viewBarShowKindFilters)
+    XCTAssertTrue(prefs.viewBarShowGitActions)
+    XCTAssertTrue(prefs.viewBarShowQuickToggles)
+    XCTAssertTrue(prefs.viewBarShowIconSizing)
+    XCTAssertEqual(prefs.themePreset, .system)
+    XCTAssertEqual(prefs.accentChoice, .themeDefault)
+    XCTAssertEqual(prefs.customAccentHex, "#B4BEFE")
+    XCTAssertEqual(prefs.appearanceMode, .auto)
+    XCTAssertFalse(prefs.resolvedTheme.isCustomSurface)
+    XCTAssertNil(prefs.resolvedTheme.colorScheme)
+
+    prefs.markdownFontSize = 40
+    XCTAssertEqual(prefs.markdownFontSize, 28.0)
+    prefs.markdownFontSize = 4
+    XCTAssertEqual(prefs.markdownFontSize, 10.0)
+    prefs.stepMarkdownFontSize(3)
+    XCTAssertEqual(prefs.markdownFontSize, 13.0)
+    prefs.resetMarkdownFontSize()
+    XCTAssertEqual(prefs.markdownFontSize, 14.0)
+
+    prefs.codeFontSize = 40
+    XCTAssertEqual(prefs.codeFontSize, 26.0)
+    prefs.codeFontSize = 2
+    XCTAssertEqual(prefs.codeFontSize, 9.0)
+    prefs.stepCodeFontSize(2)
+    XCTAssertEqual(prefs.codeFontSize, 11.0)
+    prefs.resetCodeFontSize()
+    XCTAssertEqual(prefs.codeFontSize, 12.0)
+
+    prefs.listFontSize = 30
+    XCTAssertEqual(prefs.listFontSize, 20.0)
+    prefs.listFontSize = 3
+    XCTAssertEqual(prefs.listFontSize, 10.0)
+    prefs.resetListFontSize()
+    XCTAssertEqual(prefs.listFontSize, 13.0)
+
+    prefs.markdownFontSize = 18.0
+    prefs.codeFontSize = 15.0
+    prefs.codeWrapLines = true
+    prefs.listFontSize = 15.0
+    prefs.viewBarShowKindFilters = false
+    prefs.viewBarShowGitActions = false
+    prefs.viewBarShowQuickToggles = false
+    prefs.viewBarShowIconSizing = false
+    prefs.themePreset = .mocha
+    prefs.accentChoice = .custom
+    prefs.customAccentHex = "#FAB387"
+    prefs.appearanceMode = .light
+
+    let resolved = prefs.resolvedTheme
+    XCTAssertTrue(resolved.isCustomSurface)
+    XCTAssertEqual(resolved.preset, .mocha)
+    XCTAssertEqual(resolved.colorScheme, .light)
+    XCTAssertEqual(resolved.accent, Color(baristaHex: "#FAB387"))
+    XCTAssertNotNil(BaristaThemePreset.mocha.surfaceNSColor)
+    XCTAssertNil(BaristaThemePreset.system.surfaceNSColor)
+    XCTAssertEqual(BaristaThemePreset.mocha.swatchColors.count, 4)
+    XCTAssertNil(Color(baristaHex: "not-a-color"))
+
+    let reloaded = SidebarPreferences(store: defaults)
+    XCTAssertEqual(reloaded.markdownFontSize, 18.0)
+    XCTAssertEqual(reloaded.codeFontSize, 15.0)
+    XCTAssertTrue(reloaded.codeWrapLines)
+    XCTAssertEqual(reloaded.listFontSize, 15.0)
+    XCTAssertFalse(reloaded.viewBarShowKindFilters)
+    XCTAssertFalse(reloaded.viewBarShowGitActions)
+    XCTAssertFalse(reloaded.viewBarShowQuickToggles)
+    XCTAssertFalse(reloaded.viewBarShowIconSizing)
+    XCTAssertEqual(reloaded.themePreset, .mocha)
+    XCTAssertEqual(reloaded.accentChoice, .custom)
+    XCTAssertEqual(reloaded.customAccentHex, "#FAB387")
+    XCTAssertEqual(reloaded.appearanceMode, .light)
+
+    defaults.set(999.0, forKey: SidebarPreferences.markdownFontSizeKey)
+    defaults.set(1.0, forKey: SidebarPreferences.codeFontSizeKey)
+    defaults.set(99.0, forKey: SidebarPreferences.listFontSizeKey)
+    let clampedOnInit = SidebarPreferences(store: defaults)
+    XCTAssertEqual(clampedOnInit.markdownFontSize, 28.0)
+    XCTAssertEqual(clampedOnInit.codeFontSize, 9.0)
+    XCTAssertEqual(clampedOnInit.listFontSize, 20.0)
   }
 }

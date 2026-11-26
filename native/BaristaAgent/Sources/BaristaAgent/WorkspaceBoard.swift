@@ -124,12 +124,14 @@ private struct TaskCard: View {
   let task: WorkspaceTask
   let tasksFile: URL
 
-  private static let today: String = {
+  private static let todayFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: Date())
+    return formatter
   }()
+
+  private static var today: String { todayFormatter.string(from: Date()) }
 
   var body: some View {
     let picked = state.picked?.url == task.file && state.picked?.line == task.line + 1

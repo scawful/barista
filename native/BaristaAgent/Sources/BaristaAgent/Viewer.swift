@@ -44,15 +44,24 @@ final class ViewerController: NSObject, NSWindowDelegate {
   static let titleSuffix = " - Barista Viewer"
   static let styleMask: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
 
+  private static let suspendDelay: TimeInterval = 60
+
   private var windows: [NSWindow] = []
   private var models: [ObjectIdentifier: ViewerModel] = [:]
   private var eventMonitor: Any?
   private var observers: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+  private var workspaceObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+  private var suspendTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
   private var chrome: [ObjectIdentifier: AnyCancellable] = [:]
   private var pressure: DispatchSourceMemoryPressure?
 
   /// The picture or movie the bar acts on in `window`, if it is a viewer.
   func media(in window: NSWindow) -> MediaState? { models[ObjectIdentifier(window)]?.media }
+
+  /// True when `window` is a standalone Markdown viewer.
+  func isMarkdown(in window: NSWindow) -> Bool {
+    models[ObjectIdentifier(window)]?.isMedia == false
+  }
 
   /// Shows `url` if the viewer handles it; returns false when it doesn't.
   @discardableResult
@@ -103,10 +112,21 @@ final class ViewerController: NSObject, NSWindowDelegate {
     return true
   }
 
-  /// Shows a collection the way it was last shown; false when there is no
-  /// such collection. Favorites is made the first time it is asked for.
+  /// Shows a selection or batch of pictures and movies in one Gallery or Free Board window.
   @discardableResult
-  func openCollection(_ name: String) -> Bool {
+  func openBatch(_ urls: [URL], title: String = "Selection", mode: ViewMode = .gallery,
+                 layout: GalleryLayout = .justified) -> Bool {
+    let media = urls.map(\.standardizedFileURL).filter { ViewerKind.of($0)?.isMedia == true }
+    guard !media.isEmpty else { return false }
+    let gallery = GalleryModel(selection: title, urls: media, mode: mode, layout: layout)
+    makeWindow(for: ViewerModel(gallery: gallery, mode: mode))
+    return true
+  }
+
+  /// Shows a collection in the chosen mode (or the way it was last shown); false
+  /// when there is no such collection. Favorites is made the first time it is asked for.
+  @discardableResult
+  func openCollection(_ name: String, mode: ViewMode? = nil, layout: GalleryLayout? = nil) -> Bool {
     let store = CollectionStore.shared
     store.refresh()
     if store.collection(named: name) == nil, name.caseInsensitiveCompare(CollectionStore.favorites) == .orderedSame {
@@ -114,11 +134,14 @@ final class ViewerController: NSObject, NSWindowDelegate {
     }
     guard let name = store.collection(named: name)?.name else { return false }
     if let window = collectionWindow(name) {
+      if let layout { models[ObjectIdentifier(window)]?.gallery?.set(layout: layout) }
+      if let mode { models[ObjectIdentifier(window)]?.show(mode) }
       present(window)
       return true
     }
     let gallery = GalleryModel(collection: name)
-    makeWindow(for: ViewerModel(gallery: gallery, mode: gallery.mode))
+    if let layout { gallery.set(layout: layout) }
+    makeWindow(for: ViewerModel(gallery: gallery, mode: mode ?? gallery.mode))
     return true
   }
 
@@ -166,6 +189,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
     window.minSize = model.isMedia && model.gallery == nil ? NSSize(width: 96, height: 64)
       : NSSize(width: 320, height: 220)
     let host = DockHostingView(rootView: ViewerView(model: model))
+    host.sizingOptions = []
     window.contentView = host
     model.onTitle = { [weak window] title in window?.title = title + Self.titleSuffix }
     model.onTitle?(model.title)
@@ -194,24 +218,60 @@ final class ViewerController: NSObject, NSWindowDelegate {
         action(window, model)
       }
     }
-    observers[ObjectIdentifier(window)] = [
+    let id = ObjectIdentifier(window)
+    let resumeWindow = { [weak self] (win: NSWindow, mdl: ViewerModel) in
+      self?.suspendTimers.removeValue(forKey: ObjectIdentifier(win))?.cancel()
+      mdl.tiles.forEach { $0.resume() }
+    }
+    observers[id] = [
       watch(NSWindow.willCloseNotification) { [weak self] window, _ in self?.closed(window) },
-      watch(NSWindow.didMiniaturizeNotification) { _, model in model.tiles.forEach { $0.suspend() } },
-      watch(NSWindow.didDeminiaturizeNotification) { _, model in model.tiles.forEach { $0.resume() } },
-      watch(NSWindow.didChangeOcclusionStateNotification) { window, model in
+      watch(NSWindow.didMiniaturizeNotification) { [weak self] window, model in
+        self?.suspendTimers.removeValue(forKey: ObjectIdentifier(window))?.cancel()
+        model.tiles.forEach { $0.suspend() }
+      },
+      watch(NSWindow.didDeminiaturizeNotification) { window, model in resumeWindow(window, model) },
+      watch(NSWindow.didBecomeKeyNotification) { window, model in resumeWindow(window, model) },
+      watch(NSWindow.didBecomeMainNotification) { window, model in resumeWindow(window, model) },
+      watch(NSWindow.didChangeOcclusionStateNotification) { [weak self] window, model in
+        let id = ObjectIdentifier(window)
         if window.occlusionState.contains(.visible) {
-          model.tiles.forEach { $0.resume() }
+          resumeWindow(window, model)
         } else {
-          model.tiles.forEach { $0.pause() }
+          model.tiles.forEach {
+            $0.pause()
+            $0.shedPixels(to: 1600)
+          }
+          self?.suspendTimers[id]?.cancel()
+          let timer = DispatchWorkItem { [weak self, weak window, weak model] in
+            guard let self, let window, let model else { return }
+            self.suspendTimers[id] = nil
+            guard !window.occlusionState.contains(.visible), !window.isKeyWindow else { return }
+            model.tiles.forEach { $0.suspend() }
+          }
+          self?.suspendTimers[id] = timer
+          DispatchQueue.main.asyncAfter(deadline: .now() + Self.suspendDelay, execute: timer)
         }
       },
     ]
+    workspaceObservers[id] = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+    ) { [weak self, weak window, weak model] _ in
+      guard let self, let window, let model else { return }
+      if window.isOnActiveSpace && (window.occlusionState.contains(.visible) || window.isKeyWindow) {
+        self.suspendTimers.removeValue(forKey: ObjectIdentifier(window))?.cancel()
+        model.tiles.forEach { $0.resume() }
+      }
+    }
     watchMemory()
   }
 
   private func closed(_ window: NSWindow) {
     let id = ObjectIdentifier(window)
+    suspendTimers.removeValue(forKey: id)?.cancel()
     observers.removeValue(forKey: id)?.forEach(NotificationCenter.default.removeObserver)
+    if let ws = workspaceObservers.removeValue(forKey: id) {
+      NSWorkspace.shared.notificationCenter.removeObserver(ws)
+    }
     chrome[id] = nil
     models.removeValue(forKey: id)?.stop()
     windows.removeAll { $0 === window }
@@ -223,7 +283,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
   }
 
   /// Under memory pressure, windows in the background drop to a screen's
-  /// worth of pixels, and those out of sight let go of them until they show.
+  /// worth of pixels, and those out of sight suspend immediately until visible.
   private func watchMemory() {
     guard pressure == nil else { return }
     let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
@@ -232,7 +292,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
       for window in self.windows where !window.isKeyWindow {
         let hidden = !window.occlusionState.contains(.visible)
         for tile in self.models[ObjectIdentifier(window)]?.tiles ?? [] {
-          if hidden && event.contains(.critical) { tile.suspend() } else { tile.shedPixels() }
+          if hidden || event.contains(.critical) { tile.suspend() } else { tile.shedPixels(to: 1600) }
         }
       }
     }
@@ -288,13 +348,14 @@ final class ViewerController: NSObject, NSWindowDelegate {
       guard let self, let window = event.window, let model = self.models[ObjectIdentifier(window)] else {
         return event
       }
-      let browsing = model.mode == .gallery
+      let browsing = model.mode == .gallery || model.mode == .free
       if event.type == .rightMouseDown || event.type == .leftMouseDown && event.modifierFlags.contains(.control) {
         if browsing { return event }
         return Self.showMenu(event, in: window, model: model) ? nil : event
       }
       if event.type == .leftMouseDown {
-        if event.clickCount == 2, let content = window.contentView {
+        if event.clickCount == 2, let content = window.contentView,
+           !model.isMedia || browsing || !model.showsChrome || model.media?.cropping == true {
           let point = content.convert(event.locationInWindow, from: nil)
           let fromTop = content.isFlipped ? point.y : content.bounds.height - point.y
           if fromTop < 38 {
@@ -316,6 +377,23 @@ final class ViewerController: NSObject, NSWindowDelegate {
         }
       } else if model.isMedia, Self.mediaKey(event, model: model) {
         return nil
+      }
+      if !model.isMedia {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let rawKey = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        switch (flags, event.keyCode, rawKey) {
+        case (.command, _, "="), (.command, _, "+"), ([.command, .shift], _, "+"), ([.command, .shift], _, "="), (.command, 69, _):
+          SidebarPreferences.shared.stepMarkdownFontSize(1)
+          return nil
+        case (.command, _, "-"), ([.command, .shift], _, "-"), (.command, 78, _):
+          SidebarPreferences.shared.stepMarkdownFontSize(-1)
+          return nil
+        case (.command, _, "0"), (.command, 82, _):
+          SidebarPreferences.shared.resetMarkdownFontSize()
+          return nil
+        default:
+          break
+        }
       }
       let command = event.modifierFlags.contains(.command)
       switch (event.keyCode, command, event.charactersIgnoringModifiers?.lowercased()) {
@@ -407,6 +485,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
     case (_, _, "="), (_, _, "+"): media.magnify(by: 1)
     case (_, _, "-"): media.magnify(by: -1)
     case (_, false, "p") where !media.isVideo: media.pixelated.toggle()
+    case (_, false, "m"): media.setInteractionMode(.drag)
+    case (_, false, "h"): media.setInteractionMode(.pan)
     case (_, false, "i"): media.showsInfo.toggle()
     case (_, false, "r") where !media.isVideo: media.rotate(shift ? -1 : 1)
     case (_, false, "c") where shift: media.cropToView()
@@ -435,7 +515,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
       model.show(mode)
       return true
     }
-    guard model.mode == .gallery else {
+    guard model.mode == .gallery || model.mode == .free else {
       guard event.keyCode == 53 else { return false }
       model.show(.gallery)
       return true
@@ -558,13 +638,12 @@ final class ViewerController: NSObject, NSWindowDelegate {
     let visible = Self.room(on: window.screen ?? NSScreen.main)
     let shape: CGSize
     var content: CGSize
-    var height = visible.height * 0.95
+    let height = visible.height
     switch request {
     case .natural(let size):
       shape = size
       let pixelated = models[ObjectIdentifier(window)]?.media?.pixelated ?? false
       content = Self.natural(size, in: visible.size, pixelated: pixelated)
-      height = visible.height
     case .sameWidth(let size):
       shape = size
       let width = window.contentLayoutRect.width
@@ -573,7 +652,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
       shape = size
       content = size
     }
-    let room = min(1, visible.width / content.width, height / content.height)
+    let room = min(1, visible.width / max(content.width, 1), height / max(content.height, 1))
     if case .exact = request, !locksShape {
       content = CGSize(width: min(content.width, visible.width), height: min(content.height, height))
     } else {
@@ -622,18 +701,77 @@ final class ViewerPreferences: ObservableObject {
 
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
-    /// Points of trackpad scroll a mouse wheel's notch counts as: at
-    /// `normal` a notch zooms about 12%, at `fine` 5%, at `fast` 35%.
+    /// Points of trackpad scroll a mouse wheel's notch counts as.
     static let notch: CGFloat = 12
 
-    /// Zoom per point scrolled, on a log scale: 100 points of a trackpad
-    /// scroll at `normal` zoom in about 2.7 times.
+    /// Zoom per point scrolled on a log scale: ~4% per wheel notch at
+    /// `normal`, ~2% at `fine`, ~10% at `fast`, and 0 when scrubbing.
     var rate: CGFloat {
       switch self {
       case .off: return 0
-      case .fine: return 0.004
-      case .normal: return 0.01
-      case .fast: return 0.025
+      case .fine: return 0.0015
+      case .normal: return 0.0032
+      case .fast: return 0.0085
+      }
+    }
+
+    /// Computes log-scale zoom delta for a scroll event while compressing fast
+    /// trackpad flicks so normal and fine scroll gestures feel predictable.
+    func zoomAmount(delta: CGFloat, precise: Bool, shift: Bool) -> CGFloat {
+      guard rate > 0, delta != 0 else { return 0 }
+      let effectiveRate = shift ? rate * 0.35 : rate
+      guard precise else {
+        return (delta > 0 ? 1 : -1) * effectiveRate * Self.notch
+      }
+      let magnitude = abs(delta)
+      let damped = magnitude <= 8 ? magnitude : min(28, 8 + (magnitude - 8) * 0.45)
+      return copysign(damped, delta) * effectiveRate
+    }
+  }
+
+  enum ZoomOutMode: String, CaseIterable, Identifiable {
+    case canvas, fit, shrink
+
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .canvas: return "Zoom Inside Window"
+      case .fit: return "Stop at Window Fit"
+      case .shrink: return "Shrink Window"
+      }
+    }
+    var shortTitle: String {
+      switch self {
+      case .canvas: return "Inside Window"
+      case .fit: return "Window Fit"
+      case .shrink: return "Shrink Window"
+      }
+    }
+  }
+
+  enum ZoomStep: String, CaseIterable, Identifiable {
+    case subtle, medium, large
+
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .subtle: return "Subtle (10%)"
+      case .medium: return "Medium (20%)"
+      case .large: return "Large (35%)"
+      }
+    }
+    var shortTitle: String {
+      switch self {
+      case .subtle: return "10%"
+      case .medium: return "20%"
+      case .large: return "35%"
+      }
+    }
+    var fraction: CGFloat {
+      switch self {
+      case .subtle: return 0.10
+      case .medium: return 0.20
+      case .large: return 0.35
       }
     }
   }
@@ -642,22 +780,55 @@ final class ViewerPreferences: ObservableObject {
 
   @Published private(set) var scrollZoom = ScrollZoom.normal
   @Published private(set) var loopsMovies = true
-  var persist: ((ScrollZoom, Bool) -> Void)?
+  @Published private(set) var zoomOutMode = ZoomOutMode.shrink
+  @Published private(set) var resizeWindowOnZoom = true
+  @Published private(set) var zoomStep = ZoomStep.subtle
+  var persist: ((ViewerPreferences) -> Void)?
 
   func apply(_ settings: DockSettings) {
     let zoom = ScrollZoom(rawValue: settings.viewerScrollZoom) ?? .normal
     if zoom != scrollZoom { scrollZoom = zoom }
     if settings.viewerLoopsMovies != loopsMovies { loopsMovies = settings.viewerLoopsMovies }
+    let outMode = ZoomOutMode(rawValue: settings.viewerZoomOutMode) ?? .shrink
+    if outMode != zoomOutMode { zoomOutMode = outMode }
+    if settings.viewerResizeWindowOnZoom != resizeWindowOnZoom {
+      resizeWindowOnZoom = settings.viewerResizeWindowOnZoom
+    }
+    let step = ZoomStep(rawValue: settings.viewerZoomStep) ?? .subtle
+    if step != zoomStep { zoomStep = step }
+  }
+
+  func write(to settings: inout DockSettings) {
+    settings.viewerScrollZoom = scrollZoom.rawValue
+    settings.viewerLoopsMovies = loopsMovies
+    settings.viewerZoomOutMode = zoomOutMode.rawValue
+    settings.viewerResizeWindowOnZoom = resizeWindowOnZoom
+    settings.viewerZoomStep = zoomStep.rawValue
   }
 
   func set(scrollZoom: ScrollZoom) {
     self.scrollZoom = scrollZoom
-    persist?(scrollZoom, loopsMovies)
+    persist?(self)
   }
 
   func set(loopsMovies: Bool) {
     self.loopsMovies = loopsMovies
-    persist?(scrollZoom, loopsMovies)
+    persist?(self)
+  }
+
+  func set(zoomOutMode: ZoomOutMode) {
+    self.zoomOutMode = zoomOutMode
+    persist?(self)
+  }
+
+  func set(resizeWindowOnZoom: Bool) {
+    self.resizeWindowOnZoom = resizeWindowOnZoom
+    persist?(self)
+  }
+
+  func set(zoomStep: ZoomStep) {
+    self.zoomStep = zoomStep
+    persist?(self)
   }
 }
 
@@ -713,7 +884,7 @@ final class ViewerModel: ObservableObject {
   }
 
   var title: String {
-    if let gallery, mode == .gallery { return gallery.title }
+    if let gallery, mode == .gallery || mode == .free { return gallery.title }
     return tiles.count > 1 ? "\(url.lastPathComponent) and \(tiles.count - 1) more" : url.lastPathComponent
   }
 
@@ -722,7 +893,7 @@ final class ViewerModel: ObservableObject {
   }
 
   func reload() {
-    if let gallery, mode == .gallery { return gallery.reload() }
+    if let gallery, mode == .gallery || mode == .free { return gallery.reload() }
     if isMedia { media?.reload() } else { load() }
   }
 
@@ -737,6 +908,10 @@ final class ViewerModel: ObservableObject {
   }
 
   func stop() {
+    hideChrome?.cancel()
+    hideChrome = nil
+    watcher = nil
+    shapes = [:]
     tiles.forEach { $0.stop() }
   }
 
@@ -761,8 +936,8 @@ final class ViewerModel: ObservableObject {
   func show(_ mode: ViewMode, _ chosen: [URL]? = nil) {
     guard let gallery else { return }
     switch mode {
-    case .gallery:
-      if self.mode != .gallery, let shown = media?.url { gallery.reveal(shown) }
+    case .gallery, .free:
+      if self.mode != .gallery && self.mode != .free, let shown = media?.url { gallery.reveal(shown) }
       clearTiles()
     case .one:
       guard let first = chosen?.first ?? media?.url ?? gallery.focus ?? gallery.items.first else { return }
@@ -1028,13 +1203,17 @@ final class FileWatcher {
 
 struct ViewerView: View {
   @ObservedObject var model: ViewerModel
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
 
   var body: some View {
     if let gallery = model.gallery, model.mode == .gallery {
       GalleryView(model: model, gallery: gallery)
+    } else if let gallery = model.gallery, model.mode == .free {
+      FreeBoardView(model: model, gallery: gallery)
     } else if model.isMedia {
       MediaView(model: model)
     } else {
+      let theme = sidebarPrefs.resolvedTheme
       VStack(spacing: 0) {
         header
         Divider()
@@ -1052,6 +1231,10 @@ struct ViewerView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .scrollContentBackground(.hidden)
+      .background(theme.surface)
+      .tint(theme.accent)
+      .preferredColorScheme(theme.colorScheme)
       .ignoresSafeArea(edges: .top)
     }
   }
@@ -1061,6 +1244,36 @@ struct ViewerView: View {
     HStack(spacing: 10) {
       Text(model.url.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
       Spacer()
+      HStack(spacing: 2) {
+        Button { sidebarPrefs.stepMarkdownFontSize(-1) } label: {
+          Text("A-").font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 3)
+            .contentShape(Rectangle())
+        }
+        .disabled(sidebarPrefs.markdownFontSize <= SidebarPreferences.markdownFontSizeRange.lowerBound)
+        .help("Decrease Text Size (⌘-)")
+
+        Button { sidebarPrefs.resetMarkdownFontSize() } label: {
+          Text("\(Int(sidebarPrefs.markdownFontSize))pt")
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .padding(.horizontal, 3)
+            .contentShape(Rectangle())
+        }
+        .help("Reset Text Size to 14pt (⌘0)")
+
+        Button { sidebarPrefs.stepMarkdownFontSize(1) } label: {
+          Text("A+").font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 3)
+            .contentShape(Rectangle())
+        }
+        .disabled(sidebarPrefs.markdownFontSize >= SidebarPreferences.markdownFontSizeRange.upperBound)
+        .help("Increase Text Size (⌘+)")
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3)
+      .background(Capsule().fill(Color.primary.opacity(0.06)))
+      .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+
       Button { NSWorkspace.shared.open(model.url) } label: { Image(systemName: "square.and.pencil") }
         .help("Open in Editor (⌘E)")
       Button { NSWorkspace.shared.activateFileViewerSelecting([model.url]) } label: { Image(systemName: "folder") }
@@ -1082,16 +1295,22 @@ struct MarkdownDocumentView: View {
   let blocks: [MarkdownBlock]
   let base: URL
   let open: (LinkRoute) -> Void
+  var fontSize: CGFloat? = nil
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+
+  private var baseFontSize: CGFloat {
+    fontSize ?? CGFloat(sidebarPrefs.markdownFontSize)
+  }
 
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
+      LazyVStack(alignment: .leading, spacing: max(10, (baseFontSize * 0.85).rounded())) {
         ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-          MarkdownBlockView(block: block, base: base)
+          MarkdownBlockView(block: block, base: base, fontSize: fontSize)
         }
       }
       .textSelection(.enabled)
-      .frame(maxWidth: 720, alignment: .leading)
+      .frame(maxWidth: max(720, (720 * (baseFontSize / 14.0)).rounded()), alignment: .leading)
       .padding(.horizontal, 28)
       .padding(.vertical, 20)
       .frame(maxWidth: .infinity)
@@ -1106,17 +1325,27 @@ struct MarkdownDocumentView: View {
 struct MarkdownBlockView: View {
   let block: MarkdownBlock
   let base: URL
+  var fontSize: CGFloat? = nil
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+
+  private var baseFontSize: CGFloat {
+    fontSize ?? CGFloat(sidebarPrefs.markdownFontSize)
+  }
 
   var body: some View {
     switch block {
     case .heading(let level, let text):
       VStack(alignment: .leading, spacing: 4) {
-        inline(text).font(Self.headingFont(level)).fontWeight(level <= 2 ? .bold : .semibold)
+        inline(text)
+          .font(Self.headingFont(level, base: baseFontSize))
+          .fontWeight(level <= 2 ? .bold : .semibold)
           .padding(.top, level <= 2 ? 8 : 4)
         if level <= 2 { Divider() }
       }
     case .paragraph(let text):
-      inline(text).fixedSize(horizontal: false, vertical: true)
+      inline(text)
+        .font(.system(size: baseFontSize))
+        .fixedSize(horizontal: false, vertical: true)
     case .list(let items):
       VStack(alignment: .leading, spacing: 4) {
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -1130,17 +1359,26 @@ struct MarkdownBlockView: View {
                 Text(item.depth == 0 ? "•" : "◦")
               }
             }
+            .font(.system(size: baseFontSize))
             .foregroundStyle(.secondary)
-            inline(item.text).fixedSize(horizontal: false, vertical: true)
+            inline(item.text)
+              .font(.system(size: baseFontSize))
+              .fixedSize(horizontal: false, vertical: true)
           }
           .padding(.leading, CGFloat(item.depth) * 18)
         }
       }
     case .code(let language, let text):
       VStack(alignment: .leading, spacing: 4) {
-        if !language.isEmpty { Text(language).font(.caption2).foregroundStyle(.secondary) }
+        if !language.isEmpty {
+          Text(language)
+            .font(.system(size: max(9, (baseFontSize * 0.78).rounded())))
+            .foregroundStyle(.secondary)
+        }
         ScrollView(.horizontal, showsIndicators: false) {
-          Text(text).font(.system(.callout, design: .monospaced)).fixedSize()
+          Text(text)
+            .font(.system(size: max(10, baseFontSize - 1.5), design: .monospaced))
+            .fixedSize()
         }
       }
       .padding(10)
@@ -1151,7 +1389,7 @@ struct MarkdownBlockView: View {
         Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 3)
         VStack(alignment: .leading, spacing: 8) {
           ForEach(Array(blocks.enumerated()), id: \.offset) { _, inner in
-            MarkdownBlockView(block: inner, base: base)
+            MarkdownBlockView(block: inner, base: base, fontSize: fontSize)
           }
         }
         .foregroundStyle(.secondary)
@@ -1183,6 +1421,7 @@ struct MarkdownBlockView: View {
 
   private func cell(_ text: String, alignment: MarkdownAlignment) -> some View {
     inline(text)
+      .font(.system(size: baseFontSize))
       .fixedSize(horizontal: false, vertical: true)
       .padding(.horizontal, 8)
       .padding(.vertical, 5)
@@ -1198,12 +1437,12 @@ struct MarkdownBlockView: View {
     return Text(attributed)
   }
 
-  private static func headingFont(_ level: Int) -> Font {
+  private static func headingFont(_ level: Int, base: CGFloat) -> Font {
     switch level {
-    case 1: return .title
-    case 2: return .title2
-    case 3: return .title3
-    default: return .headline
+    case 1: return .system(size: (base * 1.72).rounded())
+    case 2: return .system(size: (base * 1.42).rounded())
+    case 3: return .system(size: (base * 1.22).rounded())
+    default: return .system(size: (base * 1.08).rounded())
     }
   }
 }

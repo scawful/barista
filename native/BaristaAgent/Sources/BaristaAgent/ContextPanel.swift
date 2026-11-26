@@ -24,9 +24,16 @@ struct AFSContext: Equatable {
     let type: String
     let text: String
     let date: Date
-    /// `read` or `done` by recipient, from `hivemind/.acks`, by normalized name.
+    /// `read` or `done` by recipient, from `hivemind/.acks` or SQLite `message_acks`, by normalized name.
     var acks: [String: String] = [:]
+    var topic: String = ""
+    var project: String = ""
+    var isSQLiteBacked: Bool = false
     var id: URL { url }
+
+    var fileURL: URL {
+      url.fragment == nil ? url : URL(fileURLWithPath: url.path)
+    }
 
     /// Named recipients; a broadcast has none.
     var recipients: [String] {
@@ -59,11 +66,17 @@ struct AFSContext: Equatable {
   var notes: [URL] = []
   /// The newest entries in `handoffs/` and `scratchpad/handoffs/`.
   var handoffs: [URL] = []
+  var knowledgeCount = 0
+  var memoryCount = 0
+  var proposalCount = 0
 
   static let finished: Set<String> = ["done", "closed", "cancelled", "canceled", "archived", "completed"]
   static let shown = 6
 
-  var isEmpty: Bool { state.isEmpty && active.isEmpty && messages.isEmpty && notes.isEmpty && handoffs.isEmpty }
+  var isEmpty: Bool {
+    state.isEmpty && active.isEmpty && messages.isEmpty && notes.isEmpty && handoffs.isEmpty
+      && knowledgeCount == 0 && memoryCount == 0 && proposalCount == 0
+  }
 
   /// The nearest `.context` folder at or above `folder`. Home's own is left
   /// out: it is the global context, not this folder's. An empty scaffold
@@ -112,20 +125,48 @@ struct AFSContext: Equatable {
     }
 
     let hivemind = root.appendingPathComponent("hivemind")
+    let sqliteResult = loadSQLiteMessages(
+      hivemind: hivemind,
+      projectName: root.deletingLastPathComponent().lastPathComponent,
+      limit: shown * 4
+    )
     let messageFiles = listing(hivemind).flatMap { url in
       AFSContext.isFolder(url) ? listing(url).filter { $0.pathExtension == "json" } : (url.pathExtension == "json" ? [url] : [])
     }
-    context.messages = newest(messageFiles, count: shown).compactMap { url, modified in
+    let jsonMessages: [Message] = newest(messageFiles, count: shown * 2).compactMap { url, modified in
       guard let object = json(url) else { return nil }
       let payload = object["payload"]
       let text = (payload as? [String: Any])?["text"] as? String ?? payload as? String ?? ""
-      let stamp = (object["timestamp"] as? String).flatMap { ISO8601DateFormatter.fractional.date(from: $0)
-        ?? ISO8601DateFormatter().date(from: $0) }
+      let stamp = (object["timestamp"] as? String).flatMap(parseISODate)
       let messageID = object["id"] as? String ?? url.deletingPathExtension().lastPathComponent
       return Message(url: url, messageID: messageID, from: object["from"] as? String ?? "?",
                      to: object["to"] as? String ?? "", type: object["type"] as? String ?? "", text: text,
-                     date: stamp ?? modified, acks: acks(messageID, in: hivemind))
+                     date: stamp ?? modified, acks: acks(messageID, in: hivemind),
+                     topic: object["topic"] as? String ?? "",
+                     project: root.deletingLastPathComponent().lastPathComponent,
+                     isSQLiteBacked: false)
     }
+
+    var mergedByID: [String: Message] = [:]
+    for msg in sqliteResult.messages {
+      mergedByID[msg.messageID] = msg
+    }
+    for msg in jsonMessages {
+      var combined = msg
+      if let sqliteAcks = sqliteResult.acksByID[msg.messageID] {
+        combined.acks = mergeAcks(combined.acks, sqliteAcks)
+      }
+      if let existing = mergedByID[msg.messageID] {
+        combined.acks = mergeAcks(combined.acks, existing.acks)
+        if combined.text.isEmpty { combined = Message(url: combined.url, messageID: combined.messageID,
+                                                     from: combined.from, to: combined.to, type: combined.type,
+                                                     text: existing.text, date: max(combined.date, existing.date),
+                                                     acks: combined.acks, topic: combined.topic.isEmpty ? existing.topic : combined.topic,
+                                                     project: combined.project, isSQLiteBacked: false) }
+      }
+      mergedByID[msg.messageID] = combined
+    }
+    context.messages = Array(mergedByID.values.sorted { $0.date > $1.date }.prefix(shown))
 
     let notes = listing(scratchpad).filter {
       !isFolder($0) && $0.lastPathComponent != "state.md" && ["md", "org", "txt"].contains($0.pathExtension)
@@ -133,7 +174,130 @@ struct AFSContext: Equatable {
     context.notes = newest(notes, count: shown).map(\.0)
     let handoffs = listing(root.appendingPathComponent("handoffs")) + listing(scratchpad.appendingPathComponent("handoffs"))
     context.handoffs = newest(handoffs, count: shown).map(\.0)
+
+    context.knowledgeCount = countEntries(in: root.appendingPathComponent("knowledge"))
+    context.memoryCount = countEntries(in: root.appendingPathComponent("memory"))
+    context.proposalCount = countEntries(in: root.appendingPathComponent("proposals"))
+      + countEntries(in: hivemind.appendingPathComponent("proposals"))
+      + countEntries(in: scratchpad.appendingPathComponent("proposals"))
+      + countEntries(in: scratchpad.appendingPathComponent("briefings"))
     return context
+  }
+
+  private static func parseISODate(_ raw: String) -> Date? {
+    ISO8601DateFormatter.fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+  }
+
+  private static func extractMessageText(from rawPayload: String) -> String {
+    guard let data = rawPayload.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return rawPayload }
+    for key in ["text", "message", "summary", "body", "note"] {
+      if let value = obj[key] as? String, !value.isEmpty {
+        return value
+      }
+    }
+    return rawPayload
+  }
+
+  private static func mergeAcks(_ lhs: [String: String], _ rhs: [String: String]) -> [String: String] {
+    var out = lhs
+    for (name, status) in rhs where out[name] != "done" {
+      out[name] = status
+    }
+    return out
+  }
+
+  private static func sqliteMessageURL(dbURL: URL, messageID: String) -> URL {
+    var components = URLComponents(url: dbURL, resolvingAgainstBaseURL: false)
+    components?.fragment = messageID
+    return components?.url ?? dbURL
+  }
+
+  private static func loadSQLiteMessages(
+    hivemind: URL,
+    projectName: String,
+    limit: Int
+  ) -> (messages: [Message], acksByID: [String: [String: String]]) {
+    let dbURL = hivemind.appendingPathComponent("messages.sqlite3")
+    guard FileManager.default.fileExists(atPath: dbURL.path),
+          let rows = try? BaristaSQLite.queryReadOnly(
+            path: dbURL.path,
+            sql: """
+              SELECT id, from_agent, COALESCE(to_raw, '') AS to_raw, broadcast, msg_type,
+                     COALESCE(topic, '') AS topic, payload_json, timestamp
+              FROM messages
+              ORDER BY timestamp DESC
+              LIMIT ?
+              """,
+            bindings: [.int(Int64(max(1, limit)))]
+          )
+    else { return ([], [:]) }
+
+    let ids = rows.compactMap { $0["id"]?.stringValue }.filter { !$0.isEmpty }
+    var acksByID: [String: [String: String]] = [:]
+    if !ids.isEmpty {
+      let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
+      let ackRows = (try? BaristaSQLite.queryReadOnly(
+        path: dbURL.path,
+        sql: "SELECT message_id, by_norm, status FROM message_acks WHERE message_id IN (\(placeholders)) ORDER BY id ASC",
+        bindings: ids.map { .text($0) }
+      )) ?? []
+      for row in ackRows {
+        guard let msgID = row["message_id"]?.stringValue,
+              let by = row["by_norm"]?.stringValue,
+              let status = row["status"]?.stringValue
+        else { continue }
+        let name = agentName(by)
+        if acksByID[msgID, default: [:]][name] != "done" {
+          acksByID[msgID, default: [:]][name] = status
+        }
+      }
+    }
+
+    let messages: [Message] = rows.compactMap { row in
+      guard let messageID = row["id"]?.stringValue, !messageID.isEmpty else { return nil }
+      let toRaw = row["to_raw"]?.stringValue ?? ""
+      let broadcast = (row["broadcast"]?.intValue ?? 0) != 0
+      let toValue = toRaw.isEmpty && broadcast ? "all" : toRaw
+      let payloadRaw = row["payload_json"]?.stringValue ?? ""
+      let timestamp = row["timestamp"]?.stringValue ?? ""
+      let date = parseISODate(timestamp) ?? .distantPast
+      return Message(
+        url: sqliteMessageURL(dbURL: dbURL, messageID: messageID),
+        messageID: messageID,
+        from: row["from_agent"]?.stringValue ?? "?",
+        to: toValue,
+        type: row["msg_type"]?.stringValue ?? "",
+        text: extractMessageText(from: payloadRaw),
+        date: date,
+        acks: acksByID[messageID] ?? [:],
+        topic: row["topic"]?.stringValue ?? "",
+        project: projectName,
+        isSQLiteBacked: true
+      )
+    }
+    return (messages, acksByID)
+  }
+
+  /// Counts non-hidden files/entries at top level (plus one non-symlink level down), bounded for speed.
+  private static func countEntries(in folder: URL) -> Int {
+    let entries = listing(folder)
+    guard !entries.isEmpty else { return 0 }
+    var total = 0
+    for entry in entries.prefix(500) {
+      let name = entry.lastPathComponent
+      if name == ".keep" || name.hasSuffix(".lock") { continue }
+      let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      if values?.isDirectory == true && values?.isSymbolicLink != true {
+        let nested = listing(entry).filter { $0.lastPathComponent != ".keep" }
+        total += nested.isEmpty ? 1 : min(nested.count, 500)
+      } else {
+        total += 1
+      }
+      if total >= 500 { return 500 }
+    }
+    return total
   }
 
   static func isFolder(_ url: URL) -> Bool {
@@ -273,6 +437,9 @@ struct ContextPanel: View {
           if context.isEmpty {
             Text("Nothing in this context yet.").foregroundStyle(.secondary)
           }
+          if context.knowledgeCount > 0 || context.memoryCount > 0 || context.proposalCount > 0 {
+            corpusPills(context)
+          }
           if !context.state.isEmpty {
             section("Scratchpad State") {
               ForEach(Array(context.state.enumerated()), id: \.offset) { _, block in
@@ -290,8 +457,14 @@ struct ContextPanel: View {
           }
           if !context.messages.isEmpty {
             section("Hivemind") {
-              ForEach(context.messages) { message in
-                Button { reveal(message.url) } label: { messageRow(message) }.buttonStyle(.plain)
+              ForEach(context.messages, id: \.messageID) { message in
+                Button {
+                  if message.isSQLiteBacked {
+                    state.openAFSTab()
+                  } else {
+                    reveal(message.fileURL)
+                  }
+                } label: { messageRow(message) }.buttonStyle(.plain)
                   .contextMenu { messageMenu(message) }
               }
             }
@@ -325,12 +498,50 @@ struct ContextPanel: View {
   }
 
   private var header: some View {
-    HStack {
-      Label("AFS Context", systemImage: "square.stack.3d.up").font(.headline)
-      Spacer()
+    HStack(spacing: 6) {
+      Label("AFS Context", systemImage: "square.stack.3d.up")
+        .font(.headline)
+        .lineLimit(1)
+      Spacer(minLength: 4)
+      Button("Explore AFS") { state.openAFSTab() }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .help("Open AFS Explorer (⇧⌘E)")
       Button("Browse") { state.newTab(at: root) }.buttonStyle(.link)
     }
     .help((root.path as NSString).abbreviatingWithTildeInPath)
+  }
+
+  private func corpusPills(_ context: AFSContext) -> some View {
+    HStack(spacing: 6) {
+      if context.knowledgeCount > 0 {
+        corpusPill("Knowledge", count: context.knowledgeCount, url: root.appendingPathComponent("knowledge"))
+      }
+      if context.memoryCount > 0 {
+        corpusPill("Memory", count: context.memoryCount, url: root.appendingPathComponent("memory"))
+      }
+      if context.proposalCount > 0 {
+        let dir = [root.appendingPathComponent("proposals"),
+                   root.appendingPathComponent("hivemind/proposals"),
+                   root.appendingPathComponent("scratchpad/briefings")]
+          .first { FileManager.default.fileExists(atPath: $0.path) } ?? root
+        corpusPill("Proposals", count: context.proposalCount, url: dir)
+      }
+    }
+  }
+
+  private func corpusPill(_ label: String, count: Int, url: URL) -> some View {
+    Button {
+      state.newTab(at: url)
+    } label: {
+      Text("\(label) \(count)")
+        .font(.caption2.weight(.medium).monospacedDigit())
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
+    }
+    .buttonStyle(.plain)
+    .help("Open \(url.lastPathComponent) in new tab")
   }
 
   private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -353,12 +564,28 @@ struct ContextPanel: View {
   }
 
   private func messageRow(_ message: AFSContext.Message) -> some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text("\(message.from) → \(message.to.isEmpty ? "all" : message.to)").font(.callout.weight(.medium)).lineLimit(1)
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 4) {
+        Text("\(message.from) → \(message.to.isEmpty ? "all" : message.to)")
+          .font(.callout.weight(.medium))
+          .lineLimit(1)
+        if !message.topic.isEmpty {
+          Text("#\(message.topic)")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+            .lineLimit(1)
+        }
+      }
       Text(message.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
       // Whether each recipient has picked it up: a stale chat never will.
       let states = message.recipients.map { "\($0) \(message.state(of: $0))" }
-      Text(([message.type, message.date.formatted(.relative(presentation: .named))] + states)
+      let ackNote = states.isEmpty && !message.acks.isEmpty
+        ? [message.acks.values.contains("done") ? "acked done" : "acked read"]
+        : states
+      Text(([message.type, message.date.formatted(.relative(presentation: .named))] + ackNote)
         .filter { !$0.isEmpty }.joined(separator: " · "))
         .font(.caption2).foregroundStyle(.tertiary)
     }
@@ -381,14 +608,22 @@ struct ContextPanel: View {
   @ViewBuilder
   private func messageMenu(_ message: AFSContext.Message) -> some View {
     let open = message.recipients.filter { message.state(of: $0) != "done" }
-    if AFSActions.cli != nil, !open.isEmpty {
+    if !open.isEmpty {
       ForEach(open, id: \.self) { recipient in
         Button("Mark Done for \(recipient)") { markDone(message, for: recipient) }
       }
       Divider()
+    } else if message.isSQLiteBacked && !message.acks.values.contains("done") {
+      Button("Mark Done") { markDone(message, for: "scawful") }
+      Divider()
     }
-    Button("Open") { PopoverController.open(message.url) }
-    Button("Show in Folder") { reveal(message.url) }
+    if message.isSQLiteBacked {
+      Button("Open in AFS Explorer") { state.openAFSTab() }
+      Button("Show Hivemind Folder") { state.newTab(at: root.appendingPathComponent("hivemind"), selecting: message.fileURL) }
+    } else {
+      Button("Open") { PopoverController.open(message.fileURL) }
+      Button("Show in Folder") { reveal(message.fileURL) }
+    }
     Button("Copy Message ID") { copyText(message.messageID) }
     Button("Copy Text") { copyText(message.text) }
   }
@@ -404,8 +639,20 @@ struct ContextPanel: View {
 
   private func markDone(_ message: AFSContext.Message, for recipient: String) {
     let project = root.deletingLastPathComponent()
+    let isHome = project.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+    let serviceProject = isHome ? "global" : project.path
     DispatchQueue.global(qos: .userInitiated).async {
-      let failure = AFSActions.markDone(message, for: recipient, project: project)
+      let failure: String?
+      if message.isSQLiteBacked || AFSActions.cli == nil {
+        do {
+          try BaristaAFSService.shared.ackMessage(id: message.messageID, by: recipient, status: "done", project: serviceProject)
+          failure = nil
+        } catch {
+          failure = AFSActions.cli != nil ? AFSActions.markDone(message, for: recipient, project: project) : error.localizedDescription
+        }
+      } else {
+        failure = AFSActions.markDone(message, for: recipient, project: project)
+      }
       DispatchQueue.main.async {
         if let failure { state.problem = failure }
         changes += 1

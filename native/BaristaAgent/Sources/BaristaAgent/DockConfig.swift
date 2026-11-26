@@ -132,23 +132,33 @@ struct DockSettings: Equatable {
   var shelfDays: Double = 3
   /// `barista` follows the bar's colors; `system` uses plain vibrancy.
   var theme = "barista"
-  /// `barista` makes the Finder tile open Barista Files (⌥-click opens
-  /// Finder); `finder` keeps Finder.
+  /// `barista` opens folder tiles in Barista Files (⌥-click opens Finder);
+  /// `finder` keeps Finder. Finder's own tile always opens Finder.
   var filesBrowser = "barista"
   /// A Shortcuts shortcut the controls callout's Focus switch runs; macOS
   /// has no API to switch a Focus. Empty opens Focus settings instead.
   var focusShortcut = ""
-  /// How fast scrolling over a picture in the viewer zooms it: `off`
-  /// scrolls instead, else `fine`, `normal`, or `fast`.
+  /// How fast scrolling over a picture or video in the viewer zooms it: `off`
+  /// scrolls/scrubs instead, else `fine`, `normal`, or `fast`.
   var viewerScrollZoom = "normal"
   /// Movies in the viewer start over when they end.
   var viewerLoopsMovies = true
+  /// How zooming out past current window fit behaves: `shrink` shrinks the window
+  /// once zoomed out past its frame, `fit` stops at window fill, `canvas` zooms inside.
+  var viewerZoomOutMode = "shrink"
+  /// Whether zooming grows or shrinks single-item floating windows.
+  var viewerResizeWindowOnZoom = true
+  /// Step size for `+` / `−` keys and buttons: `subtle` (10%), `medium` (20%), `large` (35%).
+  var viewerZoomStep = "subtle"
+  /// Show a floating card above the dock when an agent session waits on input.
+  var showQuestionPopup = false
   /// The size an app's new windows take when they float, by the name yabai
   /// knows the app by: `small`, `medium`, or `large` (`WindowSize`).
   var windowSizes: [String: String] = [:]
 
   var clamped: DockSettings {
     var settings = self
+    let defaults = DockSettings()
     settings.iconSize = min(max(iconSize, 24), 96)
     settings.magnification = min(max(magnification, 1), 2.5)
     settings.spacing = min(max(spacing, 0), 16)
@@ -156,6 +166,15 @@ struct DockSettings: Equatable {
     settings.revealDelay = min(max(revealDelay, 0), 2)
     settings.hideDelay = min(max(hideDelay, 0), 3)
     settings.shelfDays = min(max(shelfDays, 0.1), 30)
+    if !["off", "fine", "normal", "fast"].contains(viewerScrollZoom) {
+      settings.viewerScrollZoom = defaults.viewerScrollZoom
+    }
+    if !["canvas", "fit", "shrink"].contains(viewerZoomOutMode) {
+      settings.viewerZoomOutMode = defaults.viewerZoomOutMode
+    }
+    if !["subtle", "medium", "large"].contains(viewerZoomStep) {
+      settings.viewerZoomStep = defaults.viewerZoomStep
+    }
     settings.windowSizes = windowSizes.filter { WindowSize(rawValue: $0.value) != nil }
     return settings
   }
@@ -177,6 +196,10 @@ extension DockSettings: Codable {
     case focusShortcut = "focus_shortcut"
     case viewerScrollZoom = "viewer_scroll_zoom"
     case viewerLoopsMovies = "viewer_loops_movies"
+    case viewerZoomOutMode = "viewer_zoom_out_mode"
+    case viewerResizeWindowOnZoom = "viewer_resize_window_on_zoom"
+    case viewerZoomStep = "viewer_zoom_step"
+    case showQuestionPopup = "show_question_popup"
     case windowSizes = "window_sizes"
   }
 
@@ -201,6 +224,13 @@ extension DockSettings: Codable {
     viewerScrollZoom = try container.decodeIfPresent(String.self, forKey: .viewerScrollZoom) ?? defaults.viewerScrollZoom
     viewerLoopsMovies = try container.decodeIfPresent(Bool.self, forKey: .viewerLoopsMovies)
       ?? defaults.viewerLoopsMovies
+    viewerZoomOutMode = try container.decodeIfPresent(String.self, forKey: .viewerZoomOutMode)
+      ?? defaults.viewerZoomOutMode
+    viewerResizeWindowOnZoom = try container.decodeIfPresent(Bool.self, forKey: .viewerResizeWindowOnZoom)
+      ?? defaults.viewerResizeWindowOnZoom
+    viewerZoomStep = try container.decodeIfPresent(String.self, forKey: .viewerZoomStep) ?? defaults.viewerZoomStep
+    showQuestionPopup = try container.decodeIfPresent(Bool.self, forKey: .showQuestionPopup)
+      ?? defaults.showQuestionPopup
     windowSizes = try container.decodeIfPresent([String: String].self, forKey: .windowSizes) ?? defaults.windowSizes
   }
 }

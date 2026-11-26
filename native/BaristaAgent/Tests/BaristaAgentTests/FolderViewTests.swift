@@ -78,10 +78,31 @@ final class FolderViewTests: XCTestCase {
                    "the cells share the width inside the margin")
     XCTAssertEqual(layout.frame(at: 5).origin, CGPoint(x: 105, y: 112))
     XCTAssertEqual(layout.indices(in: CGRect(x: 30, y: 10, width: 10, height: 10), count: 7), [0])
-    XCTAssertEqual(layout.indices(in: CGRect(x: 100, y: 50, width: 100, height: 100), count: 7), [0, 1, 4, 5])
+    XCTAssertEqual(layout.indices(in: CGRect(x: 100, y: 50, width: 100, height: 100), count: 7), [1, 5],
+                   "the icons' boxes, 70 points in the middle of each 93-point cell")
+    XCTAssertEqual(layout.indices(in: CGRect(x: 60, y: 50, width: 100, height: 100), count: 7), [0, 1, 4, 5])
+    XCTAssertEqual(layout.indices(in: CGRect(x: 9, y: 10, width: 6, height: 40), count: 7), [],
+                   "a marquee starting beside an icon, in its cell, selects nothing yet")
     XCTAssertEqual(layout.indices(in: CGRect(x: 300, y: 120, width: 10, height: 10), count: 7), [],
                    "past the last icon of a short row")
     XCTAssertEqual(layout.indices(in: CGRect(x: 0, y: 0, width: 400, height: 2000), count: 7).count, 7)
+  }
+
+  func testACellAnswersOnlyOnItsIconAndName() {
+    let layout = IconLayout(width: 400, iconSize: 64)
+    let rects = layout.hitRects(name: "a.png")
+    XCTAssertEqual(rects.count, 2)
+    XCTAssertTrue(rects[0].contains(CGPoint(x: layout.cell.width / 2, y: 30)), "the icon")
+    XCTAssertFalse(rects.contains { $0.contains(CGPoint(x: 3, y: 30)) }, "the cell's empty side")
+    XCTAssertFalse(rects.contains { $0.contains(CGPoint(x: 3, y: layout.cell.height - 2)) }, "below a short name")
+    let long = layout.hitRects(name: String(repeating: "long name ", count: 8))
+    XCTAssertGreaterThan(long[1].height, rects[1].height, "a long name wraps to two lines")
+  }
+
+  func testIconsThatFollowTheWindowScaleWithItsWidth() {
+    XCTAssertEqual(IconLayout.size(following: 64, width: IconLayout.referenceWidth), 64)
+    XCTAssertEqual(IconLayout.size(following: 64, width: 450), 32)
+    XCTAssertEqual(IconLayout.size(following: 128, width: 2700), 256, "capped")
   }
 
   func testLargerIconsGetMoreRoomAroundThemAndLargerNames() {
@@ -95,6 +116,25 @@ final class FolderViewTests: XCTestCase {
       XCTAssertEqual(layout.left, IconLayout.margin, accuracy: CGFloat(layout.columns),
                      "the margin stays the same at every size; the cells take the rest")
     }
+  }
+
+  func testIconLayoutScalesLabelsWithUIScaleIndependentlyOfIconSize() {
+    let base = IconLayout(width: 400, iconSize: 64)
+    let zoomedIn = IconLayout(width: 400, iconSize: 64, uiScale: 1.5)
+    let zoomedOut = IconLayout(width: 400, iconSize: 64, uiScale: 0.85)
+
+    XCTAssertEqual(base.icon, 64)
+    XCTAssertEqual(zoomedIn.icon, 64, "uiScale leaves iconSize untouched")
+    XCTAssertEqual(zoomedOut.icon, 64)
+
+    XCTAssertEqual(base.fontSize, 10)
+    XCTAssertEqual(zoomedIn.fontSize, 15)
+    XCTAssertEqual(zoomedOut.fontSize, 8.5)
+
+    XCTAssertGreaterThan(zoomedIn.cell.height, base.cell.height, "taller labels expand cell height")
+    XCTAssertLessThan(zoomedOut.cell.height, base.cell.height)
+    XCTAssertGreaterThan(zoomedIn.hitRects(name: "sample.txt")[1].height,
+                         base.hitRects(name: "sample.txt")[1].height)
   }
 
   func testAMarqueeHeldPastAnEdgeRevealsTheNextRow() {

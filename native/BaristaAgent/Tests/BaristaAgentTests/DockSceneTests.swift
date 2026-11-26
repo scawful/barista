@@ -307,4 +307,28 @@ final class DockSceneTests: XCTestCase {
     XCTAssertTrue(spring.settled)
     XCTAssertEqual(spring.apply(to: target).midX, target.midX, accuracy: 0.1)
   }
+
+  func testSystemTilesNeverGroupWhenDraggedOverAGroup() {
+    var docked = input
+    docked.groups = ["c"]
+    docked.system = ["shelf", "controls"]
+    let scene = makeScene()
+    scene.update(docked)
+    scene.show()
+    run(scene, seconds: 1.5)
+    var outcomes: [DockScene.Outcome] = []
+    scene.onCommit = { outcomes.append($0) }
+
+    let shelfRect = rect(scene, "shelf")
+    let groupRect = rect(scene, "c")
+    let delta = groupRect.midX - shelfRect.midX
+    let start = CGPoint(x: 500, y: 20)
+    scene.dragChanged(id: "shelf", scope: .list(.system), mouse: start, translation: .zero)
+    scene.dragChanged(id: "shelf", scope: .list(.system), mouse: CGPoint(x: start.x + delta, y: start.y),
+                      translation: CGSize(width: delta, height: 0))
+    run(scene, seconds: 0.2)
+    XCTAssertNil(scene.frame.intoID)
+    scene.dragEnded(commit: true)
+    XCTAssertFalse(outcomes.contains { if case .group = $0 { return true } else { return false } })
+  }
 }

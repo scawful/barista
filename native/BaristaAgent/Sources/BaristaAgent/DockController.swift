@@ -132,6 +132,7 @@ final class DockController {
   private var observers: [NSObjectProtocol] = []
   private var pointerTimer: Timer?
   private var outsideSince: Date?
+  private var graceUntil: Date?
   private var edgeTrigger = EdgeTrigger()
   private var edgeScreen: NSScreen?
   private var restWorkItem: DispatchWorkItem?
@@ -199,7 +200,26 @@ final class DockController {
       },
       // Global monitors only see clicks in other apps, so this closes a popover on outside clicks.
       NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-        self?.popover.close()
+        guard let self, !self.popover.isModalOpen, NSApp.modalWindow == nil else { return }
+        self.popover.close()
+      },
+      NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+        guard let self, let popFrame = self.popover.frame, !self.popover.isModalOpen, NSApp.modalWindow == nil else {
+          return event
+        }
+        let location = NSEvent.mouseLocation
+        if !popFrame.contains(location) && !self.panel.frame.contains(location) {
+          self.popover.close()
+        }
+        return event
+      },
+      NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        guard let self, event.keyCode == 53, self.popover.frame != nil,
+              !self.popover.isModalOpen, NSApp.modalWindow == nil else {
+          return event
+        }
+        self.popover.close()
+        return nil
       },
     ].compactMap { $0 }
   }
@@ -354,9 +374,10 @@ final class DockController {
 
   /// A group's callout from outside the dock (`barista-agent group TITLE`):
   /// the dock comes up and the callout opens over the tile showing the group,
-  /// its parent's for a closed subgroup. It stays until the pointer moves away.
+  /// its parent's for a closed subgroup (or its inline tiles when expanded).
   func openGroup(titled title: String) {
-    guard let target = screen ?? NSScreen.main else { return }
+    let mouse = NSEvent.mouseLocation
+    guard let target = screen ?? NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
     if screen == nil { show(on: target) }
     guard let group = store.groups.first(where: { $0.item.title == title || $0.name == title }) else {
       NSSound.beep()
@@ -364,9 +385,23 @@ final class DockController {
     }
     var shownID = group.id
     while store.tilesByID[shownID] == nil, let parent = store.group(id: shownID)?.parentGroup { shownID = parent }
-    guard let rect = scene.restingRect(of: shownID) else { return }
+    let rect: CGRect?
+    if let direct = scene.restingRect(of: shownID) {
+      rect = direct
+    } else if store.expanded.contains(shownID), let expandedGroup = store.group(id: shownID) {
+      let rects = expandedGroup.visibleChildren.compactMap { scene.restingRect(of: $0.id) }
+      if let first = rects.first {
+        rect = rects.dropFirst().reduce(first) { $0.union($1) }
+      } else {
+        rect = nil
+      }
+    } else {
+      rect = nil
+    }
+    guard let rect else { return }
     popover.close()
     card.hide()
+    graceUntil = Date().addingTimeInterval(2.5)
     popover.openGroup(group.id, store: store, anchor: screenPoint(CGPoint(x: rect.midX, y: rect.minY - 2)),
                       on: target, onClose: popoverClosed)
     scene.openPopoverID = shownID
@@ -432,8 +467,8 @@ final class DockController {
   /// feed has been rewritten since it came up, nothing is dragged, and no
   /// callout is open.
   private func syncCard() {
-    guard let screen, !feedPending, panel.isVisible, panel.isOnActiveSpace, popover.frame == nil,
-          !scene.isLifted, let session = store.waitingSessions.first
+    guard store.settings.showQuestionPopup, let screen, !feedPending, panel.isVisible, panel.isOnActiveSpace,
+          popover.frame == nil, !scene.isLifted, let session = store.waitingSessions.first
     else {
       card.hide()
       return
@@ -467,7 +502,7 @@ final class DockController {
 
   private func checkPointer() {
     guard let screen else { return }
-    if menuOpen || scene.isDragging {
+    if menuOpen || scene.isDragging || popover.isModalOpen || NSApp.modalWindow != nil {
       outsideSince = nil
       return
     }
@@ -482,8 +517,12 @@ final class DockController {
     let stillSinceNavigating = popover.frame != nil && popover.pointerAtPresent == point
     let atEdge = Self.bottomEdgeScreen(at: point) === screen
     if zone.contains(point) || inPopover || stillSinceNavigating || atEdge {
+      graceUntil = nil
+      outsideSince = nil
+    } else if let grace = graceUntil, Date() < grace {
       outsideSince = nil
     } else if let since = outsideSince {
+      graceUntil = nil
       if Date().timeIntervalSince(since) >= store.settings.hideDelay { hide() }
     } else {
       outsideSince = Date()

@@ -73,7 +73,16 @@ The agent runs as `dev.barista.agent` and logs to
 | `Storage.swift` | `Volume` (capacity and free space as Finder counts it; network and FUSE mounts, and whether they respond), `VolumeMonitor` (one load at a time, again on mount and unmount), eject or unmount, and `SizeRun`, which stops Calculate All Sizes' folder walks. |
 | `Workspace.swift` | Workspace folders: `TaskFile` reads and rewrites org and Markdown task lines, `PageSummary` titles notes and ideas, and `Editor` opens a file at a line in Cursor or Emacs. |
 | `WorkspaceBoard.swift` | The board shown in place of the listing in a workspace: task columns by state, notes, ideas, and capture. |
-| `AgentWindows.swift` | Focus for the agent's titled windows, the regular activation policy (⌘Tab) while one is open, and the hidden Edit menu that makes ⌘C work in them. |
+| `AgentWindows.swift` | Focus for the agent's titled windows, the regular activation policy (⌘Tab) while one is open, the main menu (Agent Hub, Tile Windows in Columns, New Window Beside), and `WindowMenu`. |
+| `FilesApp.swift` | `Barista Files.app` (bundle `dev.barista.files`): the `barista-files://` requests (`browse`, `show`, `hub`), forwarding from the agent, `FilesAppDelegate`, and the dock's folders read from `dock.json`. |
+| `FilePaste.swift` | `DropContent` (the types a folder takes) and `PastedContent`: pictures, web links (`.webloc`), and text pasted or dropped become files, numbered the way Finder numbers copies. |
+| `FileGallery.swift` | The gallery layout (a large picture over a strip), `IconShape` and `ShapedIcon` for thumbnail shapes, `DropHighlight`, and `FolderDrop`, which lets a folder cell take drops and passes others to the listing. |
+| `FileTiling.swift` | `ColumnTiler`: equal columns inside yabai's bar, padding, and gap; Tile Windows in Columns and New Window Beside. A space yabai tiles is only balanced. |
+| `TabDrag.swift` | `TabTearOut`: a tab dragged off the strip becomes a window, or joins another Barista Files window's tabs. |
+| `Hub.swift` | `HubModel`: the `agent_hub.py` feed (AFS activity, handoffs, docs to review, agent sessions, tokens), what needs you, dismissals, and `ShownItems` (Shown to You, in `~/.local/state/barista/shown.json`). |
+| `HubView.swift` | The Agent Hub page shown in place of the listing (⇧⌘J, or the sidebar's Agent Hub row). |
+| `AgentChat.swift` | Agent Chat (⌥⌘J, `barista-agent chat`, `barista-files://agents`, Barista Files sidebar): the model over Pocket Hub (`BaristaClient`, SSE live updates), views and settings keys (`AgentChatMode`, `AgentChatKeys`), and the window with Barista Files chrome and shortcuts. `chat --here` opens it in its own process. |
+| `AgentChatView.swift` | Agent Chat layout on the Barista Files design system (`DESIGN.md`, Agent Chat): toolbar, sidebar, Chat / Board / Review / Fleet views, inspector, status bar; every size from `ChatMetrics`, so UI zoom scales it. |
 
 ## Viewer and Barista Files
 

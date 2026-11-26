@@ -179,15 +179,16 @@ enum Yabai {
   }
 
   /// A rule that leaves Barista's `title` windows floating on the below
-  /// layer; one added by an older build with another layer is replaced.
+  /// layer; one added by an older build with another layer or app filter is replaced.
   private static func ensureBelowRule(label: String, title: String) {
+    let appPattern = "^(barista-agent|Barista Files)$"
     if let data = run(["rule", "--list"]),
        let rules = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
        let rule = rules.first(where: { $0["label"] as? String == label }) {
-      if rule["sub-layer"] as? String == "below" { return }
+      if rule["sub-layer"] as? String == "below", rule["app"] as? String == appPattern { return }
       run(["rule", "--remove", label])
     }
-    run(["rule", "--add", "label=\(label)", "app=^barista-agent$", "title=\(title)",
+    run(["rule", "--add", "label=\(label)", "app=\(appPattern)", "title=\(title)",
          "manage=off", "sub-layer=below"])
   }
 
@@ -239,7 +240,7 @@ enum Yabai {
       let slug = app.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
       let label = sizeRulePrefix + slug + "-" + size.rawValue
       var rule = ["rule", "--add", "label=\(label)", "app=^\(NSRegularExpression.escapedPattern(for: app))$"]
-      if app == "barista-agent" {
+      if app == "barista-agent" || app == "Barista Files" {
         rule += ["title=\(BrowserController.titleSuffix.trimmingCharacters(in: .whitespaces))$", "manage=off"]
       }
       wanted[label] = rule + ["grid=\(size.grid)"]

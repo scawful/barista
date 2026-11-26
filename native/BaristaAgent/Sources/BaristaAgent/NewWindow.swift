@@ -16,7 +16,7 @@ enum NewWindow {
     let lower = title.lowercased()
     if lower.contains("private") || lower.contains("incognito") { return nil }
     if title.hasPrefix("New "), title.hasSuffix(" Window") { return 1 }
-    if title == "New Frame" { return 2 }
+    if lower == "new frame" || lower == "make new frame" { return 2 }
     return nil
   }
 

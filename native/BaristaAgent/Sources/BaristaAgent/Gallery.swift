@@ -4,16 +4,17 @@ import Combine
 import QuickLookThumbnailing
 import SwiftUI
 
-/// How a gallery window shows its pictures and movies: all of them as
-/// thumbnails, several as tiles, or one filling the window.
+/// How a gallery window shows its pictures and movies: thumbnails/patterns,
+/// a freeform spatial board, several as tiles, or one filling the window.
 enum ViewMode: String, Codable, CaseIterable, Identifiable {
-  case gallery, tiles, one
+  case gallery, free, tiles, one
 
   var id: String { rawValue }
 
   var title: String {
     switch self {
     case .gallery: return "Gallery"
+    case .free: return "Free Board"
     case .tiles: return "Tiles"
     case .one: return "One at a Time"
     }
@@ -25,6 +26,7 @@ enum ViewMode: String, Codable, CaseIterable, Identifiable {
     case .gallery: return "1"
     case .tiles: return "2"
     case .one: return "3"
+    case .free: return "4"
     }
   }
 }
@@ -38,6 +40,8 @@ enum GalleryLayout: String, Codable, CaseIterable, Identifiable {
   case columns
   /// Square cells, with the featured ones spanning several.
   case featured
+  /// Combined display pattern: alternating editorial hero and paired cells.
+  case mosaic
 
   var id: String { rawValue }
 
@@ -47,6 +51,7 @@ enum GalleryLayout: String, Codable, CaseIterable, Identifiable {
     case .justified: return "Justified Rows"
     case .columns: return "Columns"
     case .featured: return "Featured"
+    case .mosaic: return "Mosaic Pattern"
     }
   }
 
@@ -56,6 +61,7 @@ enum GalleryLayout: String, Codable, CaseIterable, Identifiable {
     case .justified: return "rectangle.grid.1x2"
     case .columns: return "rectangle.split.3x1"
     case .featured: return "square.split.bottomrightquarter"
+    case .mosaic: return "square.grid.3x2"
     }
   }
 }
@@ -105,7 +111,57 @@ enum GalleryGrid {
     case .featured:
       return feature(aspects.count, width: width, target: target,
                      featured: featured.isEmpty ? [0] : featured, share: share)
+    case .mosaic:
+      return mosaic(aspects, width: width, target: target)
     }
+  }
+
+  /// Alternating editorial pattern: 2-wide hero + paired stack, followed by 3-across row.
+  private static func mosaic(_ aspects: [CGFloat], width: CGFloat, target: CGFloat) -> ([CGRect], CGFloat) {
+    var frames: [CGRect] = []
+    var y: CGFloat = 0
+    var index = 0
+    let unit = max(target * 1.15, min(width * 0.45, target * 1.45))
+    while index < aspects.count {
+      let left = aspects.count - index
+      if left >= 3 {
+        let heroLeft = (index / 5) % 2 == 0
+        let bigW = (width - gap) * 0.6
+        let smallW = width - gap - bigW
+        let rowH = max(unit, min(width * 0.55, bigW / max(aspects[index], 0.7)))
+        let halfH = (rowH - gap) / 2
+        let heroX: CGFloat = heroLeft ? 0 : (smallW + gap)
+        let stackX: CGFloat = heroLeft ? (bigW + gap) : 0
+        let trio: [CGRect] = [
+          CGRect(x: heroX, y: y, width: bigW, height: rowH),
+          CGRect(x: stackX, y: y, width: smallW, height: halfH),
+          CGRect(x: stackX, y: y + halfH + gap, width: smallW, height: halfH),
+        ]
+        frames.append(contentsOf: trio)
+        y += rowH + gap
+        index += 3
+        let pairLeft = aspects.count - index
+        if pairLeft >= 2 {
+          let stripCount = pairLeft >= 3 ? 3 : 2
+          let cellW = (width - gap * CGFloat(stripCount - 1)) / CGFloat(stripCount)
+          let stripH = max(target * 0.85, min(target * 1.25, cellW / aspects[index]))
+          for offset in 0..<stripCount {
+            frames.append(CGRect(x: CGFloat(offset) * (cellW + gap), y: y, width: cellW, height: stripH))
+          }
+          y += stripH + gap
+          index += stripCount
+        }
+      } else {
+        let cellW = (width - gap * CGFloat(left - 1)) / CGFloat(left)
+        let rowH = min(target * 1.35, max(target * 0.9, cellW / aspects[index]))
+        for offset in 0..<left {
+          frames.append(CGRect(x: CGFloat(offset) * (cellW + gap), y: y, width: cellW, height: rowH))
+        }
+        y += rowH + gap
+        index += left
+      }
+    }
+    return (frames, max(y - gap, 0))
   }
 
   static func columnCount(width: CGFloat, target: CGFloat) -> Int {
@@ -361,6 +417,11 @@ final class GalleryModel: ObservableObject {
   enum Source: Equatable {
     case folder(URL)
     case collection(String)
+    case selection(String, [URL])
+  }
+
+  enum BoardArrange {
+    case tidy, scatter
   }
 
   @Published private(set) var source: Source
@@ -382,6 +443,7 @@ final class GalleryModel: ObservableObject {
   @Published private(set) var info: [URL: GalleryItem] = [:] {
     didSet { revision += 1 }
   }
+  @Published private(set) var placements: [URL: BoardPlacement] = [:]
   @Published private(set) var status: String?
   /// How the window last showed it, kept with a collection.
   private(set) var mode = ViewMode.gallery
@@ -400,6 +462,7 @@ final class GalleryModel: ObservableObject {
   private var loading = false
   private var saving = false
   private var reading: Set<URL> = []
+  private var nextZ = 1
   /// Where trashed files were, for Undo to put them back.
   private var trashedAt: [URL: Int] = [:]
   private var statusWork: DispatchWorkItem?
@@ -424,7 +487,7 @@ final class GalleryModel: ObservableObject {
   }
 
   /// A folder's gallery. Its layout and size are shared by all folders.
-  init(folder: URL, store: CollectionStore = .shared, defaults: UserDefaults = .standard) {
+  init(folder: URL, store: CollectionStore = .shared, defaults: UserDefaults = BaristaDefaults.shared) {
     source = .folder(folder.standardizedFileURL)
     self.store = store
     self.defaults = defaults
@@ -437,8 +500,22 @@ final class GalleryModel: ObservableObject {
     watcher = FileWatcher(url: folder) { [weak self] in self?.refresh() }
   }
 
+  /// An ad-hoc selection or batch of pictures/movies opened from Files or Dock.
+  init(selection title: String, urls: [URL], mode: ViewMode = .gallery, layout: GalleryLayout = .justified,
+       store: CollectionStore = .shared, defaults: UserDefaults = BaristaDefaults.shared) {
+    let media = urls.map(\.standardizedFileURL).filter { ViewerKind.of($0)?.isMedia == true }
+    source = .selection(title, media)
+    self.store = store
+    self.defaults = defaults
+    self.layout = layout
+    self.mode = mode
+    items = media
+    trimSelection()
+    loadInfo()
+  }
+
   /// A collection's gallery, following edits to the collection made elsewhere.
-  init(collection name: String, store: CollectionStore = .shared, defaults: UserDefaults = .standard) {
+  init(collection name: String, store: CollectionStore = .shared, defaults: UserDefaults = BaristaDefaults.shared) {
     source = .collection(name)
     self.store = store
     self.defaults = defaults
@@ -458,6 +535,7 @@ final class GalleryModel: ObservableObject {
     switch source {
     case .folder(let url): return url.lastPathComponent
     case .collection(let name): return name
+    case .selection(let name, _): return name
     }
   }
 
@@ -540,21 +618,44 @@ final class GalleryModel: ObservableObject {
     if share != collection.share { share = collection.share }
     mode = collection.mode
     tileLayout = collection.tileLayout
+    var mapped: [URL: BoardPlacement] = [:]
+    var maxZ = 0
+    for (rawPath, placement) in collection.board {
+      let fileURL = MediaCollection.url(rawPath)
+      mapped[fileURL] = placement
+      maxZ = max(maxZ, placement.zIndex)
+    }
+    if mapped != placements { placements = mapped }
+    nextZ = maxZ + 1
     trimSelection()
   }
 
-  /// Reads the files' shapes in the gallery's order, a hundred at a time.
+  /// Reads file shapes in bounded parallel batches so large folders and groups
+  /// stay low-memory instead of launching hundreds of AVAsset tasks at once.
   private func loadInfo() {
     let missing = items.filter { info[$0] == nil && !reading.contains($0) }
     guard !missing.isEmpty else { return }
     reading.formUnion(missing)
     Task { @MainActor [weak self] in
-      for start in stride(from: 0, to: missing.count, by: 100) {
-        let chunk = missing[start..<min(start + 100, missing.count)]
+      let maxConcurrent = 6
+      for start in stride(from: 0, to: missing.count, by: 48) {
+        let chunk = Array(missing[start..<min(start + 48, missing.count)])
         let read = await withTaskGroup(of: (URL, GalleryItem).self) { group in
-          for url in chunk { group.addTask { (url, await GalleryItem.read(url)) } }
+          var nextIndex = 0
+          while nextIndex < min(maxConcurrent, chunk.count) {
+            let url = chunk[nextIndex]
+            group.addTask { (url, await GalleryItem.read(url)) }
+            nextIndex += 1
+          }
           var read: [URL: GalleryItem] = [:]
-          for await (url, item) in group { read[url] = item }
+          for await (url, item) in group {
+            read[url] = item
+            if nextIndex < chunk.count {
+              let url = chunk[nextIndex]
+              group.addTask { (url, await GalleryItem.read(url)) }
+              nextIndex += 1
+            }
+          }
           return read
         }
         guard let self else { return }
@@ -562,6 +663,73 @@ final class GalleryModel: ObservableObject {
         self.info.merge(read) { $1 }
       }
     }
+  }
+
+  // MARK: Free Board Placements
+
+  func boardPlacement(for url: URL, index: Int, canvasWidth: CGFloat) -> BoardPlacement {
+    if let saved = placements[url] { return saved }
+    let cardWidth = Double(min(300, max(200, GalleryGrid.sizes[size] * 1.15)))
+    let gap = 22.0
+    let usableWidth = max(Double(canvasWidth) - 48, cardWidth + gap)
+    let columns = max(1, Int((usableWidth / (cardWidth + gap)).rounded(.down)))
+    let col = index % columns
+    let row = index / columns
+    let staggerX = ((index * 17) % 19) - 9
+    let staggerY = ((index * 29) % 23) - 11
+    return BoardPlacement(x: 24 + Double(col) * (cardWidth + gap) + Double(staggerX),
+                          y: 56 + Double(row) * (cardWidth * 0.78 + gap) + Double(staggerY),
+                          width: cardWidth,
+                          zIndex: index + 1)
+  }
+
+  func moveBoardItem(_ url: URL, to origin: CGPoint, width: CGFloat? = nil, save saveNow: Bool = true) {
+    let idx = items.firstIndex(of: url) ?? 0
+    var current = placements[url] ?? boardPlacement(for: url, index: idx, canvasWidth: max(self.width, 960))
+    current.x = max(8, Double(origin.x))
+    current.y = max(44, Double(origin.y))
+    if let width { current.width = min(max(Double(width), 120), 960) }
+    placements[url] = current
+    if saveNow { self.save() }
+  }
+
+  func bringBoardItemToFront(_ url: URL) {
+    let idx = items.firstIndex(of: url) ?? 0
+    var current = placements[url] ?? boardPlacement(for: url, index: idx, canvasWidth: max(self.width, 960))
+    nextZ += 1
+    current.zIndex = nextZ
+    placements[url] = current
+    save()
+  }
+
+  func arrangeBoard(_ style: BoardArrange, width: CGFloat) {
+    guard !items.isEmpty else { return }
+    let usable = max(width - 48, 400)
+    switch style {
+    case .tidy:
+      let (frames, _) = GalleryGrid.frames(aspects: items.map { info[$0]?.aspect ?? 1 },
+                                           width: usable, layout: layout, target: GalleryGrid.sizes[size],
+                                           featured: Set(items.indices.filter { featured.contains(items[$0]) }),
+                                           share: share)
+      for (index, url) in items.enumerated() where index < frames.count {
+        let frame = frames[index]
+        placements[url] = BoardPlacement(x: Double(frame.minX) + 24, y: Double(frame.minY) + 56,
+                                         width: Double(frame.width), zIndex: index + 1)
+      }
+      nextZ = items.count + 1
+    case .scatter:
+      for (index, url) in items.enumerated() {
+        var placement = boardPlacement(for: url, index: index, canvasWidth: width)
+        // Fresh organic fan layout keeping cards readable and separated.
+        placements.removeValue(forKey: url)
+        placement = boardPlacement(for: url, index: index, canvasWidth: width)
+        placement.x += Double(((index * 47) % 36) - 18)
+        placement.y += Double(((index * 53) % 36) - 18)
+        placements[url] = placement
+      }
+      nextZ = items.count + 1
+    }
+    save()
   }
 
   private func trimSelection() {
@@ -827,6 +995,9 @@ final class GalleryModel: ObservableObject {
     settings.size = size
     settings.share = share
     settings.featured = items.filter(featured.contains).map(MediaCollection.path)
+    var board: [String: BoardPlacement] = [:]
+    for (url, placement) in placements { board[MediaCollection.path(url)] = placement }
+    settings.board = board
     let created = store.create(name, urls: items, like: settings)
     show(status: "Saved as \(created)")
     return created
@@ -916,11 +1087,17 @@ final class GalleryModel: ObservableObject {
       defaults.set(layout.rawValue, forKey: "Gallery.layout")
       defaults.set(size, forKey: "Gallery.size")
       defaults.set(share.rawValue, forKey: "Gallery.share")
+    case .selection:
+      break
     case .collection(let name):
       saving = true
       defer { saving = false }
       let paths = items.map(MediaCollection.path)
       let featured = items.filter(self.featured.contains).map(MediaCollection.path)
+      var board: [String: BoardPlacement] = [:]
+      for url in items {
+        if let placement = placements[url] { board[MediaCollection.path(url)] = placement }
+      }
       store.update(name) { collection in
         collection.items = paths
         collection.featured = featured
@@ -929,6 +1106,7 @@ final class GalleryModel: ObservableObject {
         collection.share = share
         collection.mode = mode
         collection.tileLayout = tileLayout
+        collection.board = board
       }
     }
   }
@@ -1232,14 +1410,64 @@ private struct GalleryBar: View {
       Text(count).font(.caption).foregroundStyle(.white.opacity(0.7)).fixedSize()
       Spacer(minLength: 8)
       ForEach(GalleryLayout.allCases) { layout in
-        icon(layout.symbol, "\(layout.title) (L for the next)", on: gallery.layout == layout) {
+        icon(layout.symbol, "\(layout.title) (L for the next)", on: model.mode == .gallery && gallery.layout == layout) {
+          if model.mode != .gallery { model.show(.gallery) }
           gallery.set(layout: layout)
         }
+      }
+      icon("rectangle.3.offgrid", "Free Board Mode (⌘4)", on: model.mode == .free) {
+        model.show(model.mode == .free ? .gallery : .free)
       }
       Divider().frame(height: 16).padding(.horizontal, 2)
       icon("minus", "Smaller (−)") { gallery.resize(by: -1) }
       icon("plus", "Bigger (+)") { gallery.resize(by: 1) }
-      more
+      Menu {
+        Picker("Show As", selection: Binding(get: { model.mode }, set: { model.show($0) })) {
+          ForEach(ViewMode.allCases) { Text("\($0.title)  ⌘\($0.key)").tag($0) }
+        }
+        .pickerStyle(.menu)
+        Picker("Featured Size", selection: Binding(get: { gallery.share }, set: { gallery.set(share: $0) })) {
+          ForEach(FeatureShare.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.menu)
+        if model.mode == .free {
+          Divider()
+          Button("Arrange by Current Pattern") { gallery.arrangeBoard(.tidy, width: 1080) }
+          Button("Scatter Items") { gallery.arrangeBoard(.scatter, width: 1080) }
+        }
+        Divider()
+        Button("Select All") { gallery.selectAll() }
+        if !gallery.selection.isEmpty {
+          AddToCollectionMenu(urls: { gallery.selected }, done: { gallery.show(status: $0) })
+        }
+        if gallery.isCollection {
+          Button("Add Pictures or Movies…") {
+            gallery.add(MediaMenu.chooseFiles(near: gallery.items.first ?? URL(fileURLWithPath: NSHomeDirectory() + "/")))
+          }
+        }
+        Divider()
+        Button(gallery.isCollection ? "Duplicate Collection…" : "Save as Collection…") { saveAs() }
+        Menu("Open Collection") {
+          ForEach(CollectionMenu.names(store), id: \.self) { name in
+            Button(name) { ViewerController.shared.openCollection(name) }
+          }
+        }
+        if gallery.isCollection {
+          Button("Rename Collection…") { rename() }
+          Button("Delete Collection…") { delete() }
+        } else if gallery.folder != nil {
+          Button("Show Removed Items") { gallery.showHidden() }.disabled(gallery.hidden.isEmpty)
+          Button("Show Folder in Files") {
+            if let url = gallery.focus ?? gallery.folder { BrowserController.shared.open(url) }
+          }
+        }
+      } label: {
+        Image(systemName: "ellipsis.circle")
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("More")
     }
     .controlSize(.small)
     .foregroundStyle(.white)
@@ -1259,51 +1487,6 @@ private struct GalleryBar: View {
     let total = gallery.items.count
     let items = total == 1 ? "1 item" : "\(total) items"
     return gallery.selection.isEmpty ? items : "\(gallery.selection.count) of \(items) selected"
-  }
-
-  private var more: some View {
-    Menu {
-      Picker("Show As", selection: Binding(get: { model.mode }, set: { model.show($0) })) {
-        ForEach(ViewMode.allCases) { Text("\($0.title)  ⌘\($0.key)").tag($0) }
-      }
-      .pickerStyle(.menu)
-      Picker("Featured Size", selection: Binding(get: { gallery.share }, set: { gallery.set(share: $0) })) {
-        ForEach(FeatureShare.allCases) { Text($0.title).tag($0) }
-      }
-      .pickerStyle(.menu)
-      Divider()
-      Button("Select All") { gallery.selectAll() }
-      if !gallery.selection.isEmpty {
-        AddToCollectionMenu(urls: { gallery.selected }, done: { gallery.show(status: $0) })
-      }
-      if gallery.isCollection {
-        Button("Add Pictures or Movies…") {
-          gallery.add(MediaMenu.chooseFiles(near: gallery.items.first ?? URL(fileURLWithPath: NSHomeDirectory() + "/")))
-        }
-      }
-      Divider()
-      Button(gallery.isCollection ? "Duplicate Collection…" : "Save as Collection…") { saveAs() }
-      Menu("Open Collection") {
-        ForEach(CollectionMenu.names(store), id: \.self) { name in
-          Button(name) { ViewerController.shared.openCollection(name) }
-        }
-      }
-      if gallery.isCollection {
-        Button("Rename Collection…") { rename() }
-        Button("Delete Collection…") { delete() }
-      } else {
-        Button("Show Removed Items") { gallery.showHidden() }.disabled(gallery.hidden.isEmpty)
-        Button("Show Folder in Files") {
-          if let url = gallery.focus ?? gallery.folder { BrowserController.shared.open(url) }
-        }
-      }
-    } label: {
-      Image(systemName: "ellipsis.circle")
-    }
-    .menuStyle(.borderlessButton)
-    .menuIndicator(.hidden)
-    .fixedSize()
-    .help("More")
   }
 
   private func saveAs() {
@@ -1345,7 +1528,10 @@ private struct GalleryCellMenu: View {
 
   var body: some View {
     Button(urls.count == 1 ? "Open" : "Open \(urls.count) as Tiles") { model.open(urls) }
-    Button("Open in New Window") { ViewerController.shared.open(urls) }
+    Button("Open in Free Board") { model.show(.free) }
+    Button("Open in Separate Windows") {
+      for url in urls { ViewerController.shared.open(url) }
+    }
     Divider()
     Button(gallery.featured.isSuperset(of: urls) ? "Unfeature" : "Feature") { gallery.toggleFeatured(urls) }
     Button(gallery.isFavorite(urls) ? "Remove from Favorites" : "Add to Favorites") { gallery.toggleFavorite(urls) }
@@ -1361,5 +1547,206 @@ private struct GalleryCellMenu: View {
     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(urls) }
     Button(urls.count == 1 ? "Copy" : "Copy \(urls.count) Files") { gallery.copy(urls) }
     Button("Move to Trash") { model.trash(urls) }
+  }
+}
+
+/// Interactive spatial moodboard / free mode for opening and arranging large
+/// collections of photos and videos on one low-memory board.
+struct FreeBoardView: View {
+  @ObservedObject var model: ViewerModel
+  @ObservedObject var gallery: GalleryModel
+  @State private var scale: CGFloat = 1
+  @State private var pinchStart: CGFloat?
+  @State private var boardSize: CGSize = CGSize(width: 1100, height: 800)
+  @State private var dragging: (url: URL, origin: CGPoint)?
+  @State private var resizing: (url: URL, width: CGFloat)?
+
+  var body: some View {
+    GeometryReader { geometry in
+      let placed = gallery.items.enumerated().map { index, url -> (url: URL, placement: BoardPlacement, rect: CGRect) in
+        let base = gallery.boardPlacement(for: url, index: index, canvasWidth: geometry.size.width)
+        let origin = dragging?.url == url ? dragging!.origin : CGPoint(x: base.x, y: base.y)
+        let width = resizing?.url == url ? resizing!.width : CGFloat(base.width)
+        let aspect = max(gallery.info[url]?.aspect ?? 1.25, 0.25)
+        let height = width / aspect
+        return (url, base, CGRect(x: origin.x, y: origin.y, width: width, height: height))
+      }
+      let canvasW = max(geometry.size.width / scale, (placed.map(\.rect.maxX).max() ?? 900) + 180)
+      let canvasH = max(geometry.size.height / scale, (placed.map(\.rect.maxY).max() ?? 700) + 180)
+
+      ScrollView([.horizontal, .vertical]) {
+        ZStack(alignment: .topLeading) {
+          Color.black
+            .contentShape(Rectangle())
+            .onTapGesture { gallery.clearSelection() }
+          ForEach(placed.sorted { $0.placement.zIndex < $1.placement.zIndex }, id: \.url) { card in
+            FreeBoardCard(
+              url: card.url,
+              item: gallery.info[card.url],
+              size: card.rect.size,
+              selected: gallery.selection.contains(card.url),
+              onSelect: { extend in
+                gallery.select(card.url, extend: extend, toggle: false)
+                gallery.bringBoardItemToFront(card.url)
+              },
+              onOpen: { model.open([card.url]) },
+              onDragChanged: { delta in
+                let start = card.placement
+                dragging = (card.url, CGPoint(x: CGFloat(start.x) + delta.width / scale,
+                                             y: CGFloat(start.y) + delta.height / scale))
+              },
+              onDragEnded: {
+                if let active = dragging, active.url == card.url {
+                  gallery.moveBoardItem(card.url, to: active.origin)
+                  gallery.bringBoardItemToFront(card.url)
+                }
+                dragging = nil
+              },
+              onResizeChanged: { delta in
+                let baseWidth = CGFloat(card.placement.width)
+                resizing = (card.url, min(max(baseWidth + delta.width / scale, 120), 960))
+              },
+              onResizeEnded: {
+                if let active = resizing, active.url == card.url {
+                  let origin = CGPoint(x: card.placement.x, y: card.placement.y)
+                  gallery.moveBoardItem(card.url, to: origin, width: active.width)
+                }
+                resizing = nil
+              }
+            )
+            .position(x: card.rect.midX * scale, y: card.rect.midY * scale)
+            .scaleEffect(scale)
+            .contextMenu {
+              GalleryCellMenu(model: model, gallery: gallery, urls: gallery.targets(for: card.url))
+              Divider()
+              Button("Bring to Front") { gallery.bringBoardItemToFront(card.url) }
+              Button("Reset Size") {
+                gallery.moveBoardItem(card.url, to: CGPoint(x: card.placement.x, y: card.placement.y), width: 260)
+              }
+            }
+          }
+        }
+        .frame(width: canvasW * scale, height: canvasH * scale)
+      }
+      .onAppear { boardSize = geometry.size }
+      .onChange(of: geometry.size) { _, next in boardSize = next }
+      .gesture(MagnificationGesture().onChanged { value in
+        let base = pinchStart ?? scale
+        if pinchStart == nil { pinchStart = scale }
+        scale = min(max(base * value, 0.35), 2.5)
+      }.onEnded { _ in
+        pinchStart = nil
+      })
+    }
+    .background(Color.black)
+    .overlay(alignment: .top) {
+      GalleryBar(model: model, gallery: gallery)
+        .opacity(model.showsChrome ? 1 : 0)
+        .allowsHitTesting(model.showsChrome)
+        .animation(.easeOut(duration: 0.2), value: model.showsChrome)
+    }
+    .overlay(alignment: .bottomTrailing) {
+      if model.showsChrome {
+        HStack(spacing: 6) {
+          Button("Tidy") { gallery.arrangeBoard(.tidy, width: boardSize.width) }
+          Button("Scatter") { gallery.arrangeBoard(.scatter, width: boardSize.width) }
+          Button("−") { scale = max(0.35, scale - 0.15) }
+          Text("\(Int((scale * 100).rounded()))%").monospacedDigit().frame(minWidth: 38)
+          Button("+") { scale = min(2.5, scale + 0.15) }
+          Button("100%") { scale = 1 }
+        }
+        .font(.caption)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(10)
+        .background(.regularMaterial, in: Capsule())
+        .padding(12)
+      }
+    }
+    .environment(\.colorScheme, .dark)
+    .ignoresSafeArea()
+  }
+}
+
+private struct FreeBoardCard: View {
+  let url: URL
+  let item: GalleryItem?
+  let size: CGSize
+  let selected: Bool
+  let onSelect: (_ extend: Bool) -> Void
+  let onOpen: () -> Void
+  let onDragChanged: (CGSize) -> Void
+  let onDragEnded: () -> Void
+  let onResizeChanged: (CGSize) -> Void
+  let onResizeEnded: () -> Void
+
+  @State private var image: NSImage?
+  @State private var hovered = false
+
+  var body: some View {
+    let pixels = GalleryThumbnails.pixels(for: max(size.width, size.height))
+    ZStack(alignment: .bottomTrailing) {
+      ZStack {
+        Color.white.opacity(0.06)
+        if let image {
+          Image(nsImage: image)
+            .resizable()
+            .interpolation(.medium)
+            .scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .clipped()
+        } else {
+          ProgressView().controlSize(.small)
+        }
+      }
+      .frame(width: size.width, height: size.height)
+      .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .strokeBorder(selected ? Color.accentColor : Color.white.opacity(hovered ? 0.45 : 0.14),
+                        lineWidth: selected ? 2.5 : 1)
+      }
+      .overlay(alignment: .bottomLeading) {
+        if item?.isVideo == true {
+          Label("Video", systemImage: "play.fill")
+            .labelStyle(.iconOnly)
+            .font(.caption)
+            .foregroundStyle(.white)
+            .padding(5)
+            .background(Color.black.opacity(0.6), in: Circle())
+            .padding(6)
+        }
+      }
+      .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+      .contentShape(Rectangle())
+      .onHover { hovered = $0 }
+      .simultaneousGesture(TapGesture(count: 2).onEnded { onOpen() })
+      .simultaneousGesture(TapGesture(count: 1).onEnded {
+        onSelect(NSEvent.modifierFlags.contains(.shift))
+      })
+      .gesture(DragGesture(minimumDistance: 3)
+        .onChanged { value in onDragChanged(value.translation) }
+        .onEnded { _ in onDragEnded() })
+
+      if hovered || selected {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+          .font(.system(size: 10, weight: .bold))
+          .foregroundStyle(.white)
+          .padding(5)
+          .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+          .padding(4)
+          .gesture(DragGesture(minimumDistance: 2)
+            .onChanged { value in onResizeChanged(value.translation) }
+            .onEnded { _ in onResizeEnded() })
+      }
+    }
+    .task(id: "\(pixels)|\(item?.modified?.timeIntervalSince1970 ?? 0)|\(url.path)") {
+      image = GalleryThumbnails.shared.cached(url, pixels: pixels, modified: item?.modified)
+      if image == nil || (item != nil && image != nil) {
+        if let fresh = await GalleryThumbnails.shared.image(for: url, pixels: pixels, modified: item?.modified) {
+          image = fresh
+        }
+      }
+    }
   }
 }

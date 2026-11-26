@@ -344,7 +344,8 @@ enum TileGrid {
   /// every count of rows and keeps the one that shows the most picture.
   private static func shapes(_ aspects: [CGFloat], in size: CGSize) -> [CGRect] {
     var best: (area: CGFloat, frames: [CGRect]) = (-1, [])
-    for rows in 1...aspects.count {
+    let maxRows = min(aspects.count, 16)
+    for rows in 1...max(1, maxRows) {
       let groups = split(aspects, into: rows)
       let heights = groups.map { max(size.width - gap * CGFloat($0.count - 1), 1) / $0.reduce(0, +) }
       let gaps = gap * CGFloat(groups.count - 1)
@@ -397,10 +398,61 @@ enum TileGrid {
   }
 }
 
+/// Coordinates active `AVPlayer`s across large tile or board batches so
+/// opening dozens of movies keeps decoder & memory overhead bounded.
+final class MediaPlayerPool {
+  static let shared = MediaPlayerPool()
+
+  private var active: [ObjectIdentifier: WeakBox] = [:]
+  private var order: [ObjectIdentifier] = []
+  private let limit = 4
+
+  private final class WeakBox {
+    weak var media: MediaState?
+    init(_ media: MediaState) { self.media = media }
+  }
+
+  func activate(_ media: MediaState) {
+    let id = ObjectIdentifier(media)
+    active[id] = WeakBox(media)
+    order.removeAll { $0 == id || active[$0]?.media == nil }
+    order.append(id)
+    while order.count > limit {
+      let oldest = order.removeFirst()
+      if let victim = active.removeValue(forKey: oldest)?.media, victim !== media {
+        victim.releasePlayerForPool()
+      }
+    }
+  }
+
+  func deactivate(_ media: MediaState) {
+    let id = ObjectIdentifier(media)
+    active[id] = nil
+    order.removeAll { $0 == id }
+  }
+}
+
 /// One picture or movie in a viewer window: its file, zoom and turn, the
 /// crop and trim being made, and what part of it the window shows. Used on
 /// the main thread only; background work hands results back there.
 final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
+  /// Explicit delineation between dragging the window and panning a zoomed frame.
+  enum InteractionMode: String, CaseIterable {
+    case drag, pan
+
+    var title: String { self == .drag ? "Move" : "Pan" }
+    var symbol: String {
+      self == .drag ? "arrow.up.and.down.and.arrow.left.and.right" : "hand.raised"
+    }
+  }
+
+  private static let decodeQueue: OperationQueue = {
+    let queue = OperationQueue()
+    queue.name = "dev.barista.media.decode"
+    queue.maxConcurrentOperationCount = 3
+    queue.qualityOfService = .userInitiated
+    return queue
+  }()
   enum Zoom: Equatable {
     /// This part of the picture, in fractions with the origin top left, as big as fits.
     case region(CGRect)
@@ -463,6 +515,8 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   @Published var showsInfo = false {
     didSet { if showsInfo { loadInfo() } }
   }
+  @Published private(set) var interactionMode: InteractionMode = .drag
+  @Published private(set) var dragLocked = false
   @Published private(set) var cropping = false
   @Published var crop = MediaEdit.whole
   /// A crop waiting for Save or Save Copy, from Crop to View or the crop handles.
@@ -472,11 +526,15 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   @Published fileprivate(set) var trimming = false
   @Published private(set) var trim: CMTimeRange?
   @Published private(set) var status: String?
+  /// Nominal video frame rate used to step single frames when scrubbing.
+  private(set) var frameRate: Double = 30
 
   var resize: ((Resize) -> Void)?
   /// Zooms the shown picture or movie and sizes its window around it; false
   /// when a picture shares its window.
-  var zoomWindow: ((CGFloat) -> Bool)?
+  var zoomWindow: ((CGFloat, NSPoint?) -> Bool)?
+  /// Zooms inside a shared tile or gallery view when `zoomWindow` does not own the window.
+  var zoomTile: ((CGFloat, NSPoint?) -> Bool)?
   /// The tile shows another file: stepped to, or a saved copy.
   var onShow: ((URL) -> Void)?
   /// The files ← and → step through, when not the folder's: a gallery's.
@@ -495,12 +553,14 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   /// The longest side a picture decodes at until a zoom needs more: a
   /// screen's worth, shared among the tiles in a row.
   private let baseLimit: CGFloat
+  private let tileCount: Int
   /// The longest side last asked of the decoder.
   private var requested: CGFloat = 0
   private var generation = 0
   private var sized = false
   private var saving = false
-  private var suspended = false
+  @Published private(set) var suspended = false
+  private var playerDeferred = false
   private var resumeAt: CMTime?
   /// Its window is out of sight or minimized; a loop starting over waits.
   private var outOfSight = false
@@ -522,11 +582,14 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   init(url: URL, kind: ViewerKind, tiles: Int = 1) {
     self.url = url
     self.kind = kind
-    baseLimit = Self.screenPixels / Double(max(tiles, 1)).squareRoot().rounded(.up)
+    self.tileCount = max(tiles, 1)
+    let raw = Self.screenPixels / Double(max(tiles, 1)).squareRoot().rounded(.up)
+    baseLimit = tiles > 4 ? min(raw, 1280) : raw
     load(fresh: true)
   }
 
   deinit {
+    MediaPlayerPool.shared.deactivate(self)
     endObserver.map(NotificationCenter.default.removeObserver)
   }
 
@@ -552,16 +615,29 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     generation += 1
     if fresh {
       zoom = .fit
+      scale = 1
       rotation = 0
       cropping = false
       crop = MediaEdit.whole
       applied = nil
       trim = nil
+      trimming = false
       openers = []
       info = []
+      error = nil
       view = MediaEdit.whole
       viewIsPartial = false
+      interactionMode = .drag
+      dragLocked = false
       decoded = 0
+      requested = 0
+      suspended = false
+      outOfSight = false
+      playsWhenShown = false
+      resumeAt = nil
+      beforeCrop = nil
+      status = nil
+      frameRate = 30
       watch()
       updatePosition()
     }
@@ -580,22 +656,88 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   private func loadMovie(fresh: Bool) {
     // A recording still being written changes on every write.
-    guard fresh || player == nil else { return }
+    guard fresh || (player == nil && !playerDeferred) else { return }
     header = nil
     original = nil
     image = nil
     error = nil
+    if fresh {
+      size = nil
+      pixelSize = nil
+    }
+    MediaPlayerPool.shared.deactivate(self)
     player?.pause()
-    let player = AVPlayer(url: url)
-    player.actionAtItemEnd = .pause
-    self.player = player
-    watchEnd(of: player.currentItem)
+    player?.replaceCurrentItem(with: nil)
+    watchEnd(of: nil)
+    if tileCount > 4 {
+      player = nil
+      playerDeferred = true
+      loadVideoPoster(url, generation: generation)
+    } else {
+      playerDeferred = false
+      let player = AVPlayer(url: url)
+      player.actionAtItemEnd = .pause
+      self.player = player
+      watchEnd(of: player.currentItem)
+    }
     loadVideo(url, generation: generation, fresh: fresh)
   }
 
+  /// Lazily activates an `AVPlayer` inside `MediaPlayerPool` for a deferred tile video.
+  func ensurePlayer() {
+    guard isVideo, player == nil else { return }
+    playerDeferred = false
+    suspended = false
+    MediaPlayerPool.shared.activate(self)
+    let player = AVPlayer(url: url)
+    player.actionAtItemEnd = .pause
+    if let trim, let item = player.currentItem {
+      item.reversePlaybackEndTime = trim.start
+      item.forwardPlaybackEndTime = trim.end
+    }
+    self.player = player
+    watchEnd(of: player.currentItem)
+    if let resumeAt { player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) }
+  }
+
+  /// Called by `MediaPlayerPool` when more than 4 pooled tile movies are active.
+  func releasePlayerForPool() {
+    guard isVideo, tileCount > 4, let player else { return }
+    resumeAt = player.currentTime()
+    playsWhenShown = false
+    player.pause()
+    player.replaceCurrentItem(with: nil)
+    watchEnd(of: nil)
+    self.player = nil
+    playerDeferred = true
+    if image == nil { loadVideoPoster(url, generation: generation) }
+  }
+
+  private func loadVideoPoster(_ url: URL, at time: CMTime = .zero, generation: Int, allowWhileSuspended: Bool = false) {
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 960, height: 960)
+    let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+    generator.requestedTimeToleranceBefore = time == .zero ? .zero : tolerance
+    generator.requestedTimeToleranceAfter = time == .zero ? .zero : tolerance
+    generator.generateCGImageAsynchronously(for: time) { [weak self] cgImage, _, _ in
+      guard let cgImage else { return }
+      let img = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+      DispatchQueue.main.async {
+        guard let self, self.generation == generation, self.url == url,
+              allowWhileSuspended || !self.suspended
+        else { return }
+        if time > .zero || self.image == nil { self.image = img }
+      }
+    }
+  }
+
   private func loadPicture(fresh: Bool) {
+    MediaPlayerPool.shared.deactivate(self)
     player?.pause()
+    player?.replaceCurrentItem(with: nil)
     player = nil
+    playerDeferred = false
     watchEnd(of: nil)
     guard let header = ImageHeader.read(url) else {
       self.header = nil
@@ -620,10 +762,15 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   /// Pauses and releases the player, for a closed window or tile.
   func stop() {
+    generation += 1
+    MediaPlayerPool.shared.deactivate(self)
     player?.pause()
     player?.replaceCurrentItem(with: nil)
+    player = nil
     watchEnd(of: nil)
     watcher = nil
+    original = nil
+    image = nil
   }
 
   /// Pauses a movie whose window went out of sight; `resume` plays it again.
@@ -641,63 +788,108 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     suspended = true
     outOfSight = true
     generation += 1
+    let gen = generation
+    MediaPlayerPool.shared.deactivate(self)
     if let player {
       if player.rate != 0 { playsWhenShown = true }
-      resumeAt = player.currentTime()
+      if player.currentItem != nil {
+        let current = player.currentTime()
+        if current.isValid && !current.isIndefinite { resumeAt = current }
+      }
+      if isVideo {
+        loadVideoPoster(url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
+      }
       player.pause()
       player.replaceCurrentItem(with: nil)
       watchEnd(of: nil)
+      if tileCount > 4 {
+        self.player = nil
+        playerDeferred = true
+      }
+    } else if isVideo && image == nil {
+      loadVideoPoster(url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
     }
-    original = nil
-    image = nil
-    decoded = 0
-    requested = 0
+    if !isVideo {
+      original = nil
+      image = nil
+      decoded = 0
+      requested = 0
+    }
   }
 
   /// The window shows again: back from `suspend`, and a movie `pause` or
   /// `suspend` stopped plays again.
   func resume() {
     outOfSight = false
+    let shouldPlay = playsWhenShown
+    playsWhenShown = false
     if suspended {
       suspended = false
-      guard let player else { return decode(limit: baseLimit) }
-      let item = AVPlayerItem(url: url)
-      if let trim {
-        item.reversePlaybackEndTime = trim.start
-        item.forwardPlaybackEndTime = trim.end
+      if isVideo {
+        if let player {
+          if tileCount > 4 { MediaPlayerPool.shared.activate(self) }
+          let item = AVPlayerItem(url: url)
+          if let trim {
+            item.reversePlaybackEndTime = trim.start
+            item.forwardPlaybackEndTime = trim.end
+          }
+          player.replaceCurrentItem(with: item)
+          watchEnd(of: item)
+          if let resumeAt, resumeAt.isValid, !resumeAt.isIndefinite, resumeAt.seconds > 0.01 {
+            player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) { [weak player] finished in
+              if finished && shouldPlay {
+                DispatchQueue.main.async { player?.play() }
+              }
+            }
+            return
+          }
+        } else if playerDeferred {
+          loadVideoPoster(url, at: resumeAt ?? .zero, generation: generation)
+        }
+      } else {
+        decode(limit: baseLimit)
       }
-      player.replaceCurrentItem(with: item)
-      watchEnd(of: item)
-      if let resumeAt { player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) }
     }
-    guard playsWhenShown else { return }
-    playsWhenShown = false
+    guard shouldPlay else { return }
+    if isVideo && player == nil && playerDeferred { ensurePlayer() }
     player?.play()
   }
 
-  /// Under memory pressure: back to the pixels it opened with.
-  func shedPixels() {
-    guard !isVideo, !suspended, requested > baseLimit else { return }
-    decode(limit: baseLimit)
+  /// Under memory pressure or occlusion: drops decoded zoom pixels back to
+  /// `baseLimit` (or a leaner cap when multiple background windows are open).
+  func shedPixels(to maxPixels: CGFloat? = nil) {
+    guard !isVideo, !suspended, let header, !header.drawn, header.frames <= 1 else { return }
+    let target = maxPixels.map { min(baseLimit, $0) } ?? baseLimit
+    guard requested > target || (decoded > target && original != nil) else { return }
+    decode(limit: target)
   }
 
   // MARK: Zoom
 
   func magnify(by direction: Int) {
-    let steps = pixelated ? Self.pixelSteps : Self.steps
     let current = isVideo ? (scale > 0 ? scale : 1.0) : scale
-    let next = direction > 0 ? steps.first { $0 > current + 0.01 } : steps.last { $0 < current - 0.01 }
-    if let next { magnify(to: next) }
+    if pixelated {
+      let steps = Self.pixelSteps
+      let next = direction > 0 ? steps.first { $0 > current + 0.01 } : steps.last { $0 < current - 0.01 }
+      if let next { magnify(to: next) }
+      return
+    }
+    let factor = 1 + ViewerPreferences.shared.zoomStep.fraction
+    let raw = direction > 0 ? current * factor : current / factor
+    let target = min(max(raw, Self.steps[0]), Self.steps[Self.steps.count - 1])
+    magnify(to: target)
   }
 
-  /// A multiple of the picture's size about the middle of what shows; the
-  /// window grows or shrinks with it.
-  func magnify(to scale: CGFloat) {
+  /// A multiple of the picture's size about `anchor` (or the middle of what shows).
+  func magnify(to scale: CGFloat, around anchor: NSPoint? = nil) {
     guard let size, !cropping else { return }
+    let clamped = min(max(scale, Self.steps[0]), Self.steps[Self.steps.count - 1])
     // A movie's view sizes its window and zooms the frame inside it.
-    if zoomWindow?(scale) == true || isVideo { return }
-    zoom = .focus(scale, CGPoint(x: view.midX, y: view.midY))
-    resize?(.exact(CGSize(width: size.width * view.width * scale, height: size.height * view.height * scale)))
+    if zoomWindow?(clamped, anchor) == true || zoomTile?(clamped, anchor) == true || isVideo { return }
+    zoom = .focus(clamped, CGPoint(x: view.midX, y: view.midY))
+    if ViewerPreferences.shared.resizeWindowOnZoom {
+      resize?(.exact(CGSize(width: size.width * view.width * clamped, height: size.height * view.height * clamped)))
+    }
   }
 
   func pan(dx: CGFloat, dy: CGFloat) {
@@ -714,21 +906,39 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   }
 
   /// The whole picture, or the crop waiting to be saved, and the window takes its shape.
-  func fit() {
+  func fit(resizeWindow: Bool = ViewerPreferences.shared.resizeWindowOnZoom) {
     guard let shape else { return }
+    dragLocked = false
+    interactionMode = .drag
     zoom = .region(fitted)
-    resize?(.sameWidth(shape))
+    if resizeWindow {
+      resize?(.sameWidth(shape))
+    }
   }
 
-  func toggleActualSize() {
-    if isFitted { magnify(to: 1) } else { fit() }
+  func setInteractionMode(_ mode: InteractionMode) {
+    interactionMode = mode
+    dragLocked = mode == .drag && viewIsPartial
+  }
+
+  func toggleInteractionMode() {
+    setInteractionMode(interactionMode == .drag ? .pan : .drag)
+  }
+
+  func toggleActualSize(around anchor: NSPoint? = nil) {
+    if isFitted {
+      let target: CGFloat = abs(scale - 1) < 0.02 ? 2 : 1
+      magnify(to: target, around: anchor)
+    } else {
+      fit()
+    }
   }
 
   /// The picture is drawn at `scale` on a screen with `backing` pixels per
   /// point; past the decoded pixels, it decodes again with room to zoom.
   func shown(at scale: CGFloat, backing: CGFloat) {
     if abs(self.scale - scale) > 0.001 { self.scale = scale }
-    guard let header, let size, decoded > 0 else { return }
+    guard let header, let size, decoded > 0, !header.drawn, header.frames <= 1 else { return }
     let longest = max(header.pixels.width, header.pixels.height)
     let needed = scale * backing * max(size.width, size.height)
     guard requested < longest, needed > requested * 1.05 else { return }
@@ -740,6 +950,12 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     view = rect
     let partial = !MediaEdit.isWhole(rect)
     if partial != viewIsPartial { viewIsPartial = partial }
+    if partial {
+      if !dragLocked, interactionMode != .pan { interactionMode = .pan }
+    } else {
+      if dragLocked { dragLocked = false }
+      if interactionMode != .drag { interactionMode = .drag }
+    }
   }
 
   // MARK: Edits
@@ -750,14 +966,14 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     applied = applied.map { MediaEdit.turn($0, quarterTurns: quarterTurns) }
     geometry()
     render()
-    fit()
+    fit(resizeWindow: true)
   }
 
   /// Shows the handles over the whole picture, starting from the crop
   /// waiting to be saved or else the part the window showed.
   func beginCrop() {
     guard size != nil, !trimming, !cropping else { return }
-    beforeCrop = isVideo ? nil : .region(view)
+    beforeCrop = (!isVideo && viewIsPartial) ? .region(view) : zoom
     crop = applied ?? (viewIsPartial && !isVideo ? view : MediaEdit.whole)
     zoom = .fit
     cropping = true
@@ -774,7 +990,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     guard cropping else { return }
     cropping = false
     applied = MediaEdit.isWhole(crop) ? nil : crop
-    fit()
+    fit(resizeWindow: true)
   }
 
   /// Keeps the part of the picture in the window as the crop for a save.
@@ -791,6 +1007,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   func beginTrimming() {
     guard isVideo, !cropping else { return }
+    if player == nil { ensurePlayer() }
     beginTrim?()
   }
 
@@ -800,6 +1017,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   }
 
   func togglePlayback() {
+    if player == nil, isVideo { ensurePlayer() }
     guard let player else { return }
     if player.timeControlStatus == .playing { player.pause() } else { player.play() }
   }
@@ -925,7 +1143,8 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     requested = limit
     generation += 1
     let (url, generation) = (url, generation)
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+    Self.decodeQueue.addOperation { [weak self] in
+      guard self?.generation == generation else { return }
       let picture = MediaEdit.decode(url, header: header, maxPixels: limit)
       DispatchQueue.main.async {
         guard let self, self.generation == generation else { return }
@@ -961,12 +1180,12 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   /// Starts over from the trim's start, when movies loop; out of sight, it
   /// waits for the window to show.
   private func ended() {
-    guard ViewerPreferences.shared.loopsMovies, let player, let item = player.currentItem else { return }
+    guard ViewerPreferences.shared.loopsMovies, !suspended, let player, let item = player.currentItem else { return }
     let start = item.reversePlaybackEndTime.isNumeric ? item.reversePlaybackEndTime : .zero
     player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
       guard finished else { return }
       DispatchQueue.main.async {
-        guard let self, let player, self.player === player else { return }
+        guard let self, let player, self.player === player, !self.suspended else { return }
         if self.outOfSight { self.playsWhenShown = true } else { player.play() }
       }
     }
@@ -977,13 +1196,17 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       let asset = AVURLAsset(url: url)
       var rows: [InfoRow] = []
       var shown: CGSize?
+      var fps: Double = 30
       if let track = try? await asset.loadTracks(withMediaType: .video).first,
          let loaded = try? await track.load(.naturalSize, .preferredTransform, .nominalFrameRate, .formatDescriptions) {
         let turned = loaded.0.applying(loaded.1)
         let size = CGSize(width: abs(turned.width), height: abs(turned.height))
         shown = size
         rows.append(InfoRow("Size", "\(Int(size.width)) × \(Int(size.height)) px"))
-        if loaded.2 > 0 { rows.append(InfoRow("Frame Rate", String(format: "%.3g fps", loaded.2))) }
+        if loaded.2 > 0 {
+          fps = Double(loaded.2)
+          rows.append(InfoRow("Frame Rate", String(format: "%.3g fps", loaded.2)))
+        }
         if let format = loaded.3.first { rows.append(InfoRow("Video", Self.codec(CMFormatDescriptionGetMediaSubType(format)))) }
       }
       if let duration = try? await asset.load(.duration), duration.isNumeric {
@@ -997,6 +1220,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       DispatchQueue.main.async {
         guard let self, self.url == url else { return }
         self.info = rows + file
+        self.frameRate = fps
         guard let shown, self.generation == generation else { return }
         self.size = shown
         self.pixelSize = shown
@@ -1110,7 +1334,19 @@ enum MediaMenu {
     }
     let scroll = submenu("Scroll to Zoom")
     for choice in ViewerPreferences.ScrollZoom.allCases {
-      add(choice.title, on: preferences.scrollZoom == choice, to: scroll) { preferences.set(scrollZoom: choice) }
+      let title = media.isVideo && choice == .off ? "Off (Scrub)" : choice.title
+      add(title, on: preferences.scrollZoom == choice, to: scroll) { preferences.set(scrollZoom: choice) }
+    }
+    let zoomOut = submenu("Zoom-out Mode")
+    for choice in ViewerPreferences.ZoomOutMode.allCases {
+      add(choice.title, on: preferences.zoomOutMode == choice, to: zoomOut) { preferences.set(zoomOutMode: choice) }
+    }
+    let zoomStep = submenu("Zoom Step")
+    for choice in ViewerPreferences.ZoomStep.allCases {
+      add(choice.title, on: preferences.zoomStep == choice, to: zoomStep) { preferences.set(zoomStep: choice) }
+    }
+    add("Resize Window on Zoom", on: preferences.resizeWindowOnZoom) {
+      preferences.set(resizeWindowOnZoom: !preferences.resizeWindowOnZoom)
     }
     if !media.isVideo {
       menu.addItem(.separator())
@@ -1190,18 +1426,22 @@ struct MediaView: View {
 
   var body: some View {
     GeometryReader { geometry in
-      let frames = model.frames(in: geometry.size)
-      let tiled = model.tiles.count > 1
-      // A gallery's window keeps its size whatever it shows.
-      let shared = tiled || model.gallery != nil
-      ZStack(alignment: .topLeading) {
-        Color.black
-        ForEach(Array(model.tiles.enumerated()), id: \.element.id) { index, tile in
-          if index < frames.count {
-            MediaTileView(media: tile, tiled: shared, active: tiled && tile === model.media,
-                          fills: tiled && model.fills)
-              .frame(width: frames[index].width, height: frames[index].height)
-              .offset(x: frames[index].minX, y: frames[index].minY)
+      if model.tiles.count > 12 {
+        largeTileGrid(in: geometry.size)
+      } else {
+        let frames = model.frames(in: geometry.size)
+        let tiled = model.tiles.count > 1
+        // A gallery's window keeps its size whatever it shows.
+        let shared = tiled || model.gallery != nil
+        ZStack(alignment: .topLeading) {
+          Color.black
+          ForEach(Array(model.tiles.enumerated()), id: \.element.id) { index, tile in
+            if index < frames.count {
+              MediaTileView(media: tile, tiled: shared, active: tiled && tile === model.media,
+                            fills: tiled && model.fills)
+                .frame(width: frames[index].width, height: frames[index].height)
+                .offset(x: frames[index].minX, y: frames[index].minY)
+            }
           }
         }
       }
@@ -1219,6 +1459,27 @@ struct MediaView: View {
       return true
     }
     .ignoresSafeArea()
+  }
+
+  @ViewBuilder
+  private func largeTileGrid(in size: CGSize) -> some View {
+    let minWidth: CGFloat = 220
+    let columns = max(1, Int((size.width / minWidth).rounded(.down)))
+    let cellWidth = max(120, (size.width - CGFloat(columns + 1) * 4) / CGFloat(columns))
+    let cellHeight = (cellWidth * 0.75).rounded()
+    ScrollView(.vertical) {
+      LazyVGrid(columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 4), count: columns), spacing: 4) {
+        ForEach(model.tiles) { tile in
+          MediaTileView(media: tile, tiled: true, active: tile === model.media, fills: model.fills)
+            .frame(width: cellWidth, height: cellHeight)
+            .clipped()
+            .onTapGesture { model.focus(tile) }
+        }
+      }
+      .padding(4)
+      .padding(.top, 38)
+    }
+    .background(Color.black)
   }
 }
 
@@ -1267,11 +1528,40 @@ private struct MediaTileView: View {
       Color.black
       if let error = media.error {
         Text(error).foregroundStyle(.secondary).padding()
-      } else if let player = media.player {
-        VideoView(player: player, media: media, zoom: media.zoom, fills: fills && !media.cropping)
+      } else if let player = media.player, !media.suspended {
+        ZStack {
+          if let poster = media.image {
+            Image(nsImage: poster).resizable()
+              .aspectRatio(contentMode: fills ? .fill : .fit)
+          }
+          VideoView(player: player, media: media, zoom: media.zoom, ownsWindow: !tiled,
+                    fills: fills && !media.cropping, interactionMode: media.interactionMode)
+        }
+      } else if media.isVideo {
+        Group {
+          if let poster = media.image {
+            Image(nsImage: poster).resizable()
+              .aspectRatio(contentMode: fills ? .fill : .fit)
+          } else {
+            Color.white.opacity(0.06)
+          }
+        }
+        .overlay {
+          Button {
+            if media.suspended { media.resume() } else { media.ensurePlayer() }
+            media.togglePlayback()
+          } label: {
+            Image(systemName: "play.circle.fill")
+              .font(.system(size: 36))
+              .foregroundStyle(.white.opacity(0.9))
+              .shadow(radius: 4)
+          }
+          .buttonStyle(.borderless)
+        }
       } else if let image = media.image {
         ZoomableImage(image: image, zoom: media.zoom, pixelated: media.pixelated, ownsWindow: !tiled,
-                      frozen: media.cropping, fills: fills && !media.cropping, media: media)
+                      frozen: media.cropping, fills: fills && !media.cropping,
+                      interactionMode: media.interactionMode, media: media)
       } else if !media.isVideo {
         ProgressView().controlSize(.small)
       }
@@ -1297,9 +1587,11 @@ private struct MediaBar: View {
         icon("square.grid.2x2", "Back to Gallery (Esc)") { model.show(.gallery) }
       }
       Text(media.url.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
+        .allowsHitTesting(false)
       if let position = media.position, position.count > 1 {
         Text("\(position.index) of \(position.count)").font(.caption).foregroundStyle(.white.opacity(0.7))
           .fixedSize()
+          .allowsHitTesting(false)
       }
       Spacer(minLength: 8)
       if media.cropping {
@@ -1326,6 +1618,14 @@ private struct MediaBar: View {
   }
 
   @ViewBuilder private var controls: some View {
+    if !media.cropping {
+      HStack(spacing: 1) {
+        modeButton(.drag, help: "Move Window Mode (M) — drag media to move window")
+        modeButton(.pan, help: "Zoom & Pan Mode (H) — drag zoomed media to pan")
+      }
+      .padding(2)
+      .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+    }
     if media.isVideo {
       icon("scissors", "Trim (T)") { media.beginTrimming() }
     }
@@ -1333,8 +1633,9 @@ private struct MediaBar: View {
     Button { media.toggleActualSize() } label: {
       Text("\(Int((media.scale * 100).rounded()))%").monospacedDigit().frame(minWidth: 40)
     }
-    .help(media.isFitted ? "Actual Size (1)" : "Fit to Window (0)")
+    .help(media.isFitted ? (abs(media.scale - 1) < 0.02 ? "Zoom to 200%" : "Actual Size (1)") : "Fit to Window (0)")
     icon("plus.magnifyingglass", "Zoom In (+)") { media.magnify(by: 1) }
+    zoomMenu
     if !media.isVideo {
       icon("square.grid.3x3", "Sharp Pixels (P)", on: media.pixelated) { media.pixelated.toggle() }
       icon("rotate.left", "Rotate Left (⇧R)") { media.rotate(-1) }
@@ -1362,12 +1663,60 @@ private struct MediaBar: View {
         .help("Save the edits over this file; the original goes to the Trash (⌘S)")
     }
     icon("info.circle", "Info (I)", on: media.showsInfo) { media.showsInfo.toggle() }
-    Image(systemName: "hand.draw")
+    Image(systemName: "arrow.up.forward.square")
       .frame(width: 24, height: 24)
       .contentShape(Rectangle())
       .onDrag { NSItemProvider(object: media.url as NSURL) }
       .help("Drag the file out")
     more
+  }
+
+  private func modeButton(_ mode: MediaState.InteractionMode, help: String) -> some View {
+    let active = media.interactionMode == mode
+    return Button { media.setInteractionMode(mode) } label: {
+      Image(systemName: mode.symbol)
+        .font(.system(size: 11, weight: active ? .semibold : .regular))
+        .frame(width: 22, height: 20)
+        .background(active ? Color.accentColor.opacity(0.85) : .clear, in: RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
+    }
+    .help(help)
+  }
+
+  private var zoomMenu: some View {
+    Menu {
+      Button("Zoom to Fit (0)") { media.fit() }
+      Button("Actual Size (1)") { media.magnify(to: 1) }
+      Divider()
+      Picker("Zoom-out Mode", selection: Binding(get: { preferences.zoomOutMode },
+                                                 set: { preferences.set(zoomOutMode: $0) })) {
+        ForEach(ViewerPreferences.ZoomOutMode.allCases) { Text($0.title).tag($0) }
+      }
+      .pickerStyle(.menu)
+      Picker("Zoom Step", selection: Binding(get: { preferences.zoomStep },
+                                             set: { preferences.set(zoomStep: $0) })) {
+        ForEach(ViewerPreferences.ZoomStep.allCases) { Text($0.title).tag($0) }
+      }
+      .pickerStyle(.menu)
+      Picker("Scroll to Zoom", selection: Binding(get: { preferences.scrollZoom },
+                                                  set: { preferences.set(scrollZoom: $0) })) {
+        ForEach(ViewerPreferences.ScrollZoom.allCases) { choice in
+          Text(media.isVideo && choice == .off ? "Off (Scrub)" : choice.title).tag(choice)
+        }
+      }
+      .pickerStyle(.menu)
+      Toggle("Resize Window on Zoom", isOn: Binding(get: { preferences.resizeWindowOnZoom },
+                                                    set: { preferences.set(resizeWindowOnZoom: $0) }))
+    } label: {
+      Image(systemName: "chevron.down")
+        .font(.system(size: 10, weight: .semibold))
+        .frame(width: 18, height: 24)
+        .contentShape(Rectangle())
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Zoom Options")
   }
 
   private var more: some View {
@@ -1412,9 +1761,23 @@ private struct MediaBar: View {
       Divider()
       Picker("Scroll to Zoom", selection: Binding(get: { preferences.scrollZoom },
                                                   set: { preferences.set(scrollZoom: $0) })) {
-        ForEach(ViewerPreferences.ScrollZoom.allCases) { Text($0.title).tag($0) }
+        ForEach(ViewerPreferences.ScrollZoom.allCases) { choice in
+          Text(media.isVideo && choice == .off ? "Off (Scrub)" : choice.title).tag(choice)
+        }
       }
       .pickerStyle(.menu)
+      Picker("Zoom-out Mode", selection: Binding(get: { preferences.zoomOutMode },
+                                                 set: { preferences.set(zoomOutMode: $0) })) {
+        ForEach(ViewerPreferences.ZoomOutMode.allCases) { Text($0.title).tag($0) }
+      }
+      .pickerStyle(.menu)
+      Picker("Zoom Step", selection: Binding(get: { preferences.zoomStep },
+                                             set: { preferences.set(zoomStep: $0) })) {
+        ForEach(ViewerPreferences.ZoomStep.allCases) { Text($0.title).tag($0) }
+      }
+      .pickerStyle(.menu)
+      Toggle("Resize Window on Zoom", isOn: Binding(get: { preferences.resizeWindowOnZoom },
+                                                    set: { preferences.set(resizeWindowOnZoom: $0) }))
       Toggle("Loop Movies", isOn: Binding(get: { preferences.loopsMovies },
                                           set: { preferences.set(loopsMovies: $0) }))
     } label: {
@@ -1569,22 +1932,50 @@ private struct CropOverlay: View {
 /// pans. AVKit's own zoom, a scroll view over the frame, zooms inside.
 final class MoviePlayerView: AVPlayerView {
   weak var media: MediaState? {
-    didSet { if media !== oldValue { reported = nil } }
+    didSet {
+      if media !== oldValue {
+        reported = nil
+        scrubTargetSeconds = nil
+        isSeeking = false
+      }
+    }
+  }
+  var ownsWindow = true
+  var interactionMode: MediaState.InteractionMode = .drag {
+    didSet {
+      guard interactionMode != oldValue else { return }
+      window?.invalidateCursorRects(for: self)
+    }
   }
   private weak var frameScroll: NSScrollView?
+  private var clipObserver: NSObjectProtocol?
   private var panStart: (point: NSPoint, origin: NSPoint)?
   private var reported: (scale: CGFloat, view: CGRect)?
+  private var lastIsZoomedIn = false
+  private var scrubTargetSeconds: Double?
+  private var isSeeking = false
+
+  deinit {
+    clipObserver.map(NotificationCenter.default.removeObserver)
+  }
 
   /// AVKit's scroll view over the frame, found again after AVKit rebuilds its views.
   private var zoomer: NSScrollView? {
     if let scroll = frameScroll, scroll.isDescendant(of: self) { return scroll }
+    clipObserver.map(NotificationCenter.default.removeObserver)
+    clipObserver = nil
     guard let scroll = Self.magnifier(in: self) else { return nil }
     frameScroll = scroll
     // Legacy scroll bars would take room from the frame and throw its zoom off.
     scroll.scrollerStyle = .overlay
+    scroll.minMagnification = 0.02
+    scroll.automaticallyAdjustsContentInsets = false
     scroll.contentView.postsBoundsChangedNotifications = true
-    NotificationCenter.default.addObserver(self, selector: #selector(scrolledClip),
-                                           name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+    clipObserver = NotificationCenter.default.addObserver(
+      forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main
+    ) { [weak self] _ in
+      self?.scrolledClip()
+    }
     return scroll
   }
 
@@ -1602,9 +1993,17 @@ final class MoviePlayerView: AVPlayerView {
     var v = view
     while let current = v, current !== self {
       if current is NSControl { return true }
-      let className = String(describing: type(of: current))
-      if className.contains("Button") || className.contains("Slider") || className.contains("Control") || className.contains("Scrubber") {
-        return true
+      // AVPlaybackControlsView covers the full player frame; skip full-bleed
+      // container layers so grabbing the video body still drags the window.
+      let rect = current.convert(current.bounds, to: self)
+      let coversPlayer = rect.width >= bounds.width * 0.72 && rect.height >= bounds.height * 0.55
+      if !coversPlayer {
+        let className = String(describing: type(of: current))
+        if className.contains("Button") || className.contains("Slider") || className.contains("Control")
+          || className.contains("Scrubber") || className.contains("Volume") || className.contains("RoutePicker")
+          || className.contains("Trim") {
+          return true
+        }
       }
       v = current.superview
     }
@@ -1619,15 +2018,31 @@ final class MoviePlayerView: AVPlayerView {
     return self
   }
 
+  private var shouldPan: Bool {
+    guard isZoomedIn, media?.cropping != true, !NSEvent.modifierFlags.contains(.command) else { return false }
+    return !ownsWindow || interactionMode == .pan
+  }
+
+  override func resetCursorRects() {
+    discardCursorRects()
+    addCursorRect(bounds, cursor: shouldPan ? .openHand : .arrow)
+  }
+
+  override func flagsChanged(with event: NSEvent) {
+    super.flagsChanged(with: event)
+    window?.invalidateCursorRects(for: self)
+  }
+
   /// A drag moves the window from the first click, as the title bar does.
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
   override func mouseDown(with event: NSEvent) {
     if event.clickCount == 2 {
-      media?.toggleActualSize()
+      media?.toggleActualSize(around: event.locationInWindow)
       return
     }
-    if isZoomedIn, let scroll = zoomer {
+    if shouldPan, let scroll = zoomer {
+      NSCursor.closedHand.push()
       panStart = (event.locationInWindow, scroll.contentView.bounds.origin)
     } else {
       window?.performDrag(with: event)
@@ -1642,21 +2057,37 @@ final class MoviePlayerView: AVPlayerView {
 
   override func mouseUp(with event: NSEvent) {
     guard panStart != nil else { return super.mouseUp(with: event) }
+    NSCursor.pop()
     panStart = nil
+    window?.invalidateCursorRects(for: self)
   }
 
   override func scrollWheel(with event: NSEvent) {
-    let rate = ViewerPreferences.shared.scrollZoom.rate
-    guard rate > 0, !event.modifierFlags.contains(.command), media?.cropping == false else {
-      // Without scroll zoom, or with ⌘, a scroll pans the zoomed frame.
+    let preferences = ViewerPreferences.shared
+    let isCommand = event.modifierFlags.contains(.command)
+    if preferences.scrollZoom == .off, !isCommand, media?.cropping != true {
+      if isZoomedIn, let scroll = zoomer { return scroll.scrollWheel(with: event) }
+      if event.phase == .ended || event.phase == .cancelled, let pending = scrubTargetSeconds {
+        let time = CMTime(seconds: pending, preferredTimescale: 600)
+        seekToScrubTarget(time: time, tolerance: .zero)
+        return
+      }
+      guard event.momentumPhase.isEmpty else { return }
+      scrubScrollWheel(event)
+      return
+    }
+    guard preferences.scrollZoom.rate > 0, !isCommand, media?.cropping == false else {
+      // With ⌘ (or when zooming is disabled while zoomed in), a scroll pans the frame.
       if isZoomedIn, let scroll = zoomer { return scroll.scrollWheel(with: event) }
       return super.scrollWheel(with: event)
     }
     guard event.momentumPhase.isEmpty else { return }
     let toward = event.isDirectionInvertedFromDevice ? event.scrollingDeltaY : -event.scrollingDeltaY
     guard toward != 0 else { return }
-    let precise = event.hasPreciseScrollingDeltas
-    let amount = precise ? toward * rate : (toward > 0 ? 1 : -1) * rate * ViewerPreferences.ScrollZoom.notch
+    let amount = preferences.scrollZoom.zoomAmount(delta: toward,
+                                                   precise: event.hasPreciseScrollingDeltas,
+                                                   shift: event.modifierFlags.contains(.shift))
+    guard amount != 0 else { return }
     zoom(to: shownScale * exp(amount), around: event.locationInWindow)
   }
 
@@ -1665,37 +2096,175 @@ final class MoviePlayerView: AVPlayerView {
     zoom(to: shownScale * (1 + event.magnification), around: event.locationInWindow)
   }
 
-  /// Zooms to `scale` of the frame's size. The window grows or shrinks to
-  /// the frame up to the screen; past that, the frame zooms inside it,
-  /// keeping the point under `anchor` (in the window; its middle when nil)
-  /// still. A movie sharing its window zooms inside its tile only.
+  /// Converts a scroll wheel / trackpad delta into seconds to scrub by.
+  func scrubDelta(for forward: CGFloat, precise: Bool, shift: Bool) -> Double {
+    guard forward != 0 else { return 0 }
+    let duration = player?.currentItem?.duration
+    let total = (duration?.isNumeric == true ? duration?.seconds : nil) ?? 10.0
+    let frameStep = 1.0 / max(media?.frameRate ?? 30, 1)
+    if !precise {
+      let step = shift ? frameStep : max(frameStep, min(1.0, total * 0.02))
+      return (forward > 0 ? 1 : -1) * step
+    }
+    let absDelta = abs(Double(forward))
+    let compressed = absDelta <= 8 ? absDelta : min(28, 8 + (absDelta - 8) * 0.45)
+    let signed = forward > 0 ? compressed : -compressed
+    let perPoint = shift ? frameStep * 0.25 : min(0.15, max(frameStep * 0.5, total / 800))
+    return signed * perPoint
+  }
+
+  /// Seeks smoothly by `delta` seconds, clamped to active trim bounds.
   @discardableResult
-  func zoom(to scale: CGFloat, around anchor: NSPoint? = nil) -> Bool {
+  func scrub(bySeconds delta: Double, exact: Bool = true) -> Double? {
+    guard let player, let item = player.currentItem else { return nil }
+    let duration = item.duration.isNumeric ? item.duration.seconds : 0
+    let minSeconds = item.reversePlaybackEndTime.isNumeric ? item.reversePlaybackEndTime.seconds : 0
+    let maxSeconds = item.forwardPlaybackEndTime.isNumeric ? item.forwardPlaybackEndTime.seconds : duration
+    guard maxSeconds > minSeconds else { return nil }
+    let base = scrubTargetSeconds ?? item.currentTime().seconds
+    let clamped = min(max((base.isFinite ? base : 0) + delta, minSeconds), maxSeconds)
+    scrubTargetSeconds = clamped
+    let timescale = item.duration.timescale > 0 ? item.duration.timescale : 600
+    let targetTime = CMTime(seconds: clamped, preferredTimescale: max(timescale, 600))
+    if exact {
+      seekToScrubTarget(time: targetTime, tolerance: .zero)
+    } else if !isSeeking {
+      seekToScrubTarget(time: targetTime, tolerance: CMTime(seconds: 0.05, preferredTimescale: 600))
+    }
+    return clamped
+  }
+
+  private func scrubScrollWheel(_ event: NSEvent) {
+    let useVertical = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+    let raw = useVertical ? event.scrollingDeltaY : event.scrollingDeltaX
+    let forward = event.isDirectionInvertedFromDevice ? -raw : raw
+    guard forward != 0 else { return }
+    let seconds = scrubDelta(for: forward,
+                             precise: event.hasPreciseScrollingDeltas,
+                             shift: event.modifierFlags.contains(.shift))
+    scrub(bySeconds: seconds, exact: !event.hasPreciseScrollingDeltas || event.phase == .ended)
+  }
+
+  private func seekToScrubTarget(time: CMTime, tolerance: CMTime) {
+    guard let player else { return }
+    isSeeking = true
+    let scheduledSeconds = time.seconds
+    player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak player] _ in
+      DispatchQueue.main.async {
+        guard let self, let player, self.player === player else {
+          self?.isSeeking = false
+          return
+        }
+        self.isSeeking = false
+        if let latest = self.scrubTargetSeconds, abs(latest - scheduledSeconds) > 0.001 {
+          let nextTime = CMTime(seconds: latest, preferredTimescale: 600)
+          self.seekToScrubTarget(time: nextTime, tolerance: .zero)
+        } else {
+          self.scrubTargetSeconds = nil
+        }
+      }
+    }
+  }
+
+  /// Zooms to `scale` of the frame's size, respecting `zoomOutMode` and
+  /// `resizeWindowOnZoom` without snapping abruptly back to `.fit`.
+  @discardableResult
+  func zoom(to scale: CGFloat, around anchor: NSPoint? = nil,
+            resizeWindow: Bool? = nil, zoomOutMode: ViewerPreferences.ZoomOutMode? = nil) -> Bool {
     guard let media, let size = media.size, size.width > 0, size.height > 0, let scroll = zoomer
     else { return false }
+    let preferences = ViewerPreferences.shared
+    let shouldResize = ownsWindow && (resizeWindow ?? preferences.resizeWindowOnZoom)
+    let mode = zoomOutMode ?? preferences.zoomOutMode
+    let effectiveMode: ViewerPreferences.ZoomOutMode = (mode == .shrink && !shouldResize) ? .fit : mode
     let visible = ViewerController.room(on: window?.screen ?? NSScreen.main)
-    let scale = min(max(scale, MediaState.steps[0]), MediaState.steps[MediaState.steps.count - 1])
-    // As big as the controller lets the window grow for this frame.
-    let fits = min(visible.width / size.width, visible.height * 0.95 / size.height)
-    media.zoom = .scale(scale)
-    media.resize?(.exact(CGSize(width: size.width * min(scale, fits), height: size.height * min(scale, fits))))
-    window?.contentView?.layoutSubtreeIfNeeded()
-    scroll.scrollerStyle = .overlay
-    let inner = min(scale / drawn(size, in: scroll).scale, scroll.maxMagnification)
-    if inner < 1.001 {
-      unzoom()
-    } else {
-      let clip = scroll.contentView
-      scroll.setMagnification(inner, centeredAt: anchor.map { clip.convert($0, from: nil) }
-                                ?? NSPoint(x: clip.bounds.midX, y: clip.bounds.midY))
+    let targetScale = min(max(scale, MediaState.steps[0]), MediaState.steps[MediaState.steps.count - 1])
+    let fits = min(visible.width / size.width, visible.height / size.height)
+    let currentScale = shownScale
+    if abs(targetScale - currentScale) < 0.0001 { return true }
+
+    let clip = scroll.contentView
+    let (oldFrame, oldDrawnScale) = drawn(size, in: scroll)
+    guard oldDrawnScale > 0 else { return false }
+
+    // Preserve the anchor fraction in case resizing the window shifts `oldFrame`.
+    let anchorFraction: CGPoint? = anchor.flatMap { point in
+      guard oldFrame.width > 0, oldFrame.height > 0 else { return nil }
+      let inClip = clip.convert(point, from: nil)
+      return CGPoint(x: (inClip.x - oldFrame.minX) / oldFrame.width,
+                     y: (inClip.y - oldFrame.minY) / oldFrame.height)
     }
+
+    var appliedScale = targetScale
+    if targetScale > currentScale {
+      if shouldResize && targetScale > oldDrawnScale + 0.0005 {
+        media.resize?(.exact(CGSize(width: size.width * min(targetScale, fits),
+                                    height: size.height * min(targetScale, fits))))
+        window?.contentView?.layoutSubtreeIfNeeded()
+      }
+    } else {
+      switch effectiveMode {
+      case .fit:
+        if currentScale <= oldDrawnScale + 0.0005 { return true }
+        appliedScale = max(targetScale, oldDrawnScale)
+      case .canvas:
+        break
+      case .shrink:
+        if targetScale < oldDrawnScale - 0.0005 {
+          let minSize = window?.minSize ?? .zero
+          let aspect = size.width / size.height
+          let minFitW = max(minSize.width, minSize.height * aspect)
+          let desiredW = max(minFitW, size.width * min(targetScale, fits))
+          let desiredH = desiredW / aspect
+          media.resize?(.exact(CGSize(width: desiredW, height: desiredH)))
+          window?.contentView?.layoutSubtreeIfNeeded()
+        }
+      }
+    }
+
+    scroll.scrollerStyle = .overlay
+    let (newFrame, drawnScale) = drawn(size, in: scroll)
+    guard drawnScale > 0 else { return false }
+    let minInner = max(scroll.minMagnification, MediaState.steps[0] / drawnScale)
+    var inner = min(max(appliedScale / drawnScale, minInner), scroll.maxMagnification)
+    if effectiveMode != .canvas {
+      inner = max(inner, 1.0)
+    }
+    appliedScale = drawnScale * inner
+
+    let centerInClip: NSPoint
+    if let anchor {
+      if oldFrame.size == newFrame.size {
+        centerInClip = clip.convert(anchor, from: nil)
+      } else if let anchorFraction {
+        centerInClip = NSPoint(x: newFrame.minX + anchorFraction.x * newFrame.width,
+                               y: newFrame.minY + anchorFraction.y * newFrame.height)
+      } else {
+        centerInClip = NSPoint(x: clip.bounds.midX, y: clip.bounds.midY)
+      }
+    } else {
+      centerInClip = NSPoint(x: clip.bounds.midX, y: clip.bounds.midY)
+    }
+
+    if inner < 1.0, let doc = scroll.documentView {
+      let padX = max(0, (scroll.bounds.width - doc.frame.width * inner) / 2)
+      let padY = max(0, (scroll.bounds.height - doc.frame.height * inner) / 2)
+      scroll.contentInsets = NSEdgeInsets(top: padY, left: padX, bottom: padY, right: padX)
+    } else {
+      scroll.contentInsets = NSEdgeInsetsZero
+    }
+    scroll.setMagnification(inner, centeredAt: centerInClip)
+    media.zoom = .scale(appliedScale)
     report()
     return true
   }
 
   /// The whole frame in the window again.
   func unzoom() {
-    guard let scroll = zoomer, isZoomedIn || scroll.contentView.bounds.origin != .zero else { return }
+    guard let scroll = zoomer,
+          abs(scroll.magnification - 1) > 0.001 || scroll.contentView.bounds.origin != .zero
+    else { return }
+    scroll.contentInsets = NSEdgeInsetsZero
     scroll.magnification = 1
     // Zooming out leaves the clip scrolled a few points off the frame.
     scroll.contentView.scroll(to: .zero)
@@ -1737,6 +2306,11 @@ final class MoviePlayerView: AVPlayerView {
 
   override func layout() {
     super.layout()
+    if let scroll = zoomer, scroll.magnification < 1.0, let doc = scroll.documentView {
+      let padX = max(0, (scroll.bounds.width - doc.frame.width * scroll.magnification) / 2)
+      let padY = max(0, (scroll.bounds.height - doc.frame.height * scroll.magnification) / 2)
+      scroll.contentInsets = NSEdgeInsets(top: padY, left: padX, bottom: padY, right: padX)
+    }
     report()
   }
 
@@ -1747,12 +2321,17 @@ final class MoviePlayerView: AVPlayerView {
   /// Tells the tile the frame's scale and the part in view, for the readout
   /// and the arrow keys. Layout can run inside a SwiftUI update.
   private func report() {
+    let zoomed = isZoomedIn
+    if zoomed != lastIsZoomedIn {
+      lastIsZoomedIn = zoomed
+      window?.invalidateCursorRects(for: self)
+    }
     guard let media, let size = media.size, size.width > 0, size.height > 0, let scroll = zoomer else { return }
     let (frame, fitted) = drawn(size, in: scroll)
     guard frame.width > 0, frame.height > 0 else { return }
     var view = MediaEdit.whole
     let shown = scroll.contentView.bounds.intersection(frame)
-    if isZoomedIn, !shown.isNull, shown.width > 0, shown.height > 0 {
+    if zoomed, !shown.isNull, shown.width > 0, shown.height > 0 {
       let top = scroll.contentView.isFlipped ? shown.minY - frame.minY : frame.maxY - shown.maxY
       view = CGRect(x: (shown.minX - frame.minX) / frame.width, y: top / frame.height,
                     width: shown.width / frame.width, height: shown.height / frame.height)
@@ -1772,19 +2351,33 @@ private struct VideoView: NSViewRepresentable {
   let player: AVPlayer
   let media: MediaState
   let zoom: MediaState.Zoom
+  let ownsWindow: Bool
   let fills: Bool
+  let interactionMode: MediaState.InteractionMode
 
   func makeNSView(context: Context) -> MoviePlayerView {
     let view = MoviePlayerView()
     view.media = media
+    view.ownsWindow = ownsWindow
+    view.interactionMode = interactionMode
     view.controlsStyle = .floating
     view.showsFullScreenToggleButton = true
     // AVKit's zoom is what zooms the frame inside the window. Live Text
     // can't take clicks on a frame that drags its window.
     view.allowsMagnification = true
     view.allowsVideoFrameAnalysis = false
+    view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    view.setContentHuggingPriority(.defaultLow, for: .vertical)
+    view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
     view.player = player
-    media.zoomWindow = { [weak view] scale in view?.zoom(to: scale) ?? false }
+    media.zoomWindow = { [weak view] scale, anchor in
+      guard let view, view.ownsWindow else { return false }
+      return view.zoom(to: scale, around: anchor)
+    }
+    media.zoomTile = { [weak view] scale, anchor in
+      view?.zoom(to: scale, around: anchor) ?? false
+    }
     media.pan = { [weak view] dx, dy in view?.pan(by: CGPoint(x: dx, y: dy)) }
     media.beginTrim = { [weak view, weak media] in
       guard let view, let media, view.canBeginTrimming else { return }
@@ -1801,6 +2394,8 @@ private struct VideoView: NSViewRepresentable {
 
   func updateNSView(_ view: MoviePlayerView, context: Context) {
     view.media = media
+    view.ownsWindow = ownsWindow
+    view.interactionMode = interactionMode
     if view.player !== player {
       view.player = player
       view.unzoom()
@@ -1812,6 +2407,11 @@ private struct VideoView: NSViewRepresentable {
     }
     // Fit, a crop starting, or a new file.
     if case .region = zoom { view.unzoom() }
+  }
+
+  static func dismantleNSView(_ view: MoviePlayerView, coordinator: ()) {
+    view.player = nil
+    view.media = nil
   }
 }
 
@@ -1825,48 +2425,69 @@ private struct ZoomableImage: NSViewRepresentable {
   let ownsWindow: Bool
   let frozen: Bool
   let fills: Bool
+  let interactionMode: MediaState.InteractionMode
   let media: MediaState
 
   func makeNSView(context: Context) -> ImageScrollView {
     let view = ImageScrollView()
-    media.zoomWindow = { [weak view] scale in view?.zoomWindow(to: scale) ?? false }
+    media.zoomWindow = { [weak view] scale, anchor in view?.zoomWindow(to: scale, around: anchor) ?? false }
+    media.zoomTile = { [weak view] scale, anchor in view?.zoomTile(to: scale, around: anchor) ?? false }
     media.pan = { [weak view] dx, dy in view?.pan(by: CGPoint(x: dx, y: dy)) }
-    view.onDoubleClick = { [weak media] in media?.toggleActualSize() }
+    view.onDoubleClick = { [weak media] point in media?.toggleActualSize(around: point) }
     view.onZoom = { [weak media] zoom in media?.zoom = zoom }
     // Reported from layout, which can run inside a SwiftUI update.
     view.onScale = { [weak media] scale, backing in DispatchQueue.main.async { media?.shown(at: scale, backing: backing) } }
     view.onView = { [weak media] rect in DispatchQueue.main.async { media?.viewed(rect) } }
+    if case .scale = zoom, media.viewIsPartial {
+      view.pendingInitialCenter = CGPoint(x: media.view.midX, y: media.view.midY)
+    }
     return view
   }
 
   func updateNSView(_ view: ImageScrollView, context: Context) {
     view.ownsWindow = ownsWindow
     view.frozen = frozen
+    view.interactionMode = interactionMode
     view.show(image, zoom: zoom, pixelated: pixelated, fills: fills)
+  }
+
+  static func dismantleNSView(_ view: ImageScrollView, coordinator: ()) {
+    view.clearForTeardown()
   }
 }
 
 final class ImageScrollView: NSScrollView {
-  var onDoubleClick: (() -> Void)?
+  var onDoubleClick: ((NSPoint) -> Void)?
   /// A zoom the view made itself: a pinch, a scroll, a pan, or a resize.
   var onZoom: ((MediaState.Zoom) -> Void)?
   var onScale: ((CGFloat, CGFloat) -> Void)?
   /// The part of the picture in view, in fractions, origin top left.
   var onView: ((CGRect) -> Void)?
+  /// Restores pan center when an image view is recreated after suspend/resume.
+  var pendingInitialCenter: CGPoint?
   /// The picture is alone in its window: zooms size the window around it,
-  /// and a live resize keeps it still and moves the window's edges over it.
+  /// and a live resize keeps it centered during view cropping.
   var ownsWindow = true
   /// Cropping: the picture stays fitted under the handles.
   var frozen = false
+  /// Explicit mode separating window-drag from frame panning.
+  var interactionMode: MediaState.InteractionMode = .drag {
+    didSet {
+      guard interactionMode != oldValue else { return }
+      window?.invalidateCursorRects(for: self)
+    }
+  }
   private let imageView = PixelImageView()
   private var zoom = MediaState.Zoom.fit
   /// A fitted region covers the view, cut at its edges, instead of showing whole.
   private var fills = false
   private var panStart: (point: NSPoint, origin: NSPoint)?
-  private var resizeStart: (frame: NSRect, origin: NSPoint)?
+  private var resizeCenter: NSPoint?
   /// Scrolling adds up to the next whole multiple for sharp pixels.
   private var scrolled: CGFloat = 0
   private var shown: CGRect?
+  private var lastFitsInside = true
+  private var observers: [NSObjectProtocol] = []
 
   /// Scroll bars float over the picture and fade, whatever the system's setting.
   override var scrollerStyle: NSScroller.Style {
@@ -1894,23 +2515,41 @@ final class ImageScrollView: NSScrollView {
     automaticallyAdjustsContentInsets = false
     contentInsets = NSEdgeInsetsZero
     contentView.postsBoundsChangedNotifications = true
-    NotificationCenter.default.addObserver(self, selector: #selector(pinched),
-                                           name: NSScrollView.didEndLiveMagnifyNotification, object: self)
-    NotificationCenter.default.addObserver(self, selector: #selector(scrolledClip),
-                                           name: NSView.boundsDidChangeNotification, object: contentView)
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: self, queue: .main) { [weak self] _ in
+        self?.pinched()
+      },
+      center.addObserver(forName: NSView.boundsDidChangeNotification, object: contentView, queue: .main) { [weak self] _ in
+        self?.scrolledClip()
+      },
+    ]
+  }
+
+  deinit {
+    observers.forEach(NotificationCenter.default.removeObserver)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  @objc private func pinched() {
+  func clearForTeardown() {
+    onDoubleClick = nil
+    onZoom = nil
+    onScale = nil
+    onView = nil
+    imageView.image = nil
+  }
+
+  private func pinched() {
     zoomed(.scale(magnification))
   }
 
-  @objc private func scrolledClip() {
+  private func scrolledClip() {
     report()
   }
 
   func show(_ image: NSImage, zoom: MediaState.Zoom, pixelated: Bool, fills: Bool) {
+    let initial = imageView.image == nil
     let resized = imageView.image?.size != image.size
     imageView.image = image
     imageView.frame = NSRect(origin: .zero, size: image.size)
@@ -1918,24 +2557,35 @@ final class ImageScrollView: NSScrollView {
     let changed = self.zoom != zoom || self.fills != fills
     self.zoom = zoom
     self.fills = fills
-    if changed || resized { applyZoom() }
+    if changed || resized {
+      applyZoom()
+    } else if initial, case .scale = zoom, let restore = pendingInitialCenter {
+      pendingInitialCenter = nil
+      center(on: restore, in: image.size)
+      report()
+    }
   }
 
   override func layout() {
     super.layout()
-    if let start = resizeStart, let window {
-      // The window's left and bottom edges moved; the picture stays put under them.
-      scroll(to: NSPoint(x: start.origin.x + (window.frame.minX - start.frame.minX) / magnification,
-                         y: start.origin.y + (window.frame.minY - start.frame.minY) / magnification))
+    if let center = resizeCenter {
+      // Shift with edge-cropping so the middle of the frame stays centered.
+      let boundsSize = contentView.bounds.size
+      scroll(to: NSPoint(x: center.x - boundsSize.width / 2,
+                         y: center.y - boundsSize.height / 2))
     } else if case .scale = zoom {
+      if let restore = pendingInitialCenter, let size = imageView.image?.size, contentSize.width > 0 {
+        pendingInitialCenter = nil
+        center(on: restore, in: size)
+      }
       report()
     } else {
       applyZoom()
     }
   }
 
-  /// The window's edges stop at the picture's, so a resize shows no black;
-  /// with ⌥ the part in view scales with the window and keeps its shape.
+  /// The window's edges stop at the picture's, keeping the visible middle
+  /// centered during view-cropping; with ⌥ the part in view scales evenly.
   override func viewWillStartLiveResize() {
     super.viewWillStartLiveResize()
     guard ownsWindow, !frozen, let window, let size = imageView.image?.size else { return }
@@ -1945,26 +2595,41 @@ final class ImageScrollView: NSScrollView {
       return
     }
     zoomed(.scale(magnification))
-    resizeStart = (window.frame, contentView.bounds.origin)
-    window.maxSize = NSSize(width: size.width * magnification, height: size.height * magnification)
+    resizeCenter = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    window.maxSize = NSSize(width: max(window.frame.width, size.width * magnification),
+                            height: max(window.frame.height, size.height * magnification))
   }
 
   override func viewDidEndLiveResize() {
     super.viewDidEndLiveResize()
-    resizeStart = nil
+    resizeCenter = nil
     guard ownsWindow, let window else { return }
     window.resizeIncrements = NSSize(width: 1, height: 1)
     window.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    window.invalidateCursorRects(for: self)
+  }
+
+  private var fittedTileScale: CGFloat {
+    guard let size = imageView.image?.size, size.width > 0, size.height > 0,
+          contentSize.width > 0, contentSize.height > 0 else { return minMagnification }
+    let across = contentSize.width / size.width
+    let down = contentSize.height / size.height
+    return fills ? max(across, down) : min(across, down)
   }
 
   override func magnify(with event: NSEvent) {
-    guard ownsWindow, !frozen else { return frozen ? () : super.magnify(with: event) }
-    zoomWindow(to: magnification * (1 + event.magnification), around: event.locationInWindow)
+    guard !frozen else { return }
+    let target = min(max(magnification * (1 + event.magnification), minMagnification), maxMagnification)
+    if ownsWindow {
+      zoomWindow(to: target, around: event.locationInWindow)
+      return
+    }
+    zoomTile(to: target, around: event.locationInWindow)
   }
 
   override func scrollWheel(with event: NSEvent) {
-    let rate = ViewerPreferences.shared.scrollZoom.rate
-    guard rate > 0, !frozen, !event.modifierFlags.contains(.command), imageView.image != nil else {
+    let scrollZoom = ViewerPreferences.shared.scrollZoom
+    guard scrollZoom.rate > 0, !frozen, !event.modifierFlags.contains(.command), imageView.image != nil else {
       return super.scrollWheel(with: event)
     }
     // Momentum would keep zooming after the fingers lift.
@@ -1972,61 +2637,163 @@ final class ImageScrollView: NSScrollView {
     // Pulling toward you zooms in, with natural scrolling or without.
     let toward = event.isDirectionInvertedFromDevice ? event.scrollingDeltaY : -event.scrollingDeltaY
     guard toward != 0 else { return }
-    // A wheel zooms one step per notch however fast it spins, as PictureView
-    // does: the system's wheel acceleration would jump several at once.
     let precise = event.hasPreciseScrollingDeltas
-    let amount = precise ? toward * rate : (toward > 0 ? 1 : -1) * rate * ViewerPreferences.ScrollZoom.notch
+    let amount = scrollZoom.zoomAmount(delta: toward, precise: precise, shift: event.modifierFlags.contains(.shift))
+    guard amount != 0 else { return }
     var target = magnification * exp(amount)
     if imageView.pixelated {
-      scrolled += precise ? amount : (amount > 0 ? 0.2 : -0.2)
-      guard abs(scrolled) >= 0.2 else { return }
+      scrolled += precise ? amount : (amount > 0 ? 0.06 : -0.06)
+      guard abs(scrolled) >= 0.06 else { return }
       let steps = MediaState.pixelSteps
       target = (scrolled > 0 ? steps.first { $0 > magnification + 0.01 } : steps.last { $0 < magnification - 0.01 })
         ?? magnification
       scrolled = 0
     }
-    if zoomWindow(to: target, around: event.locationInWindow) { return }
-    setMagnification(min(max(target, minMagnification), maxMagnification),
-                     centeredAt: imageView.convert(event.locationInWindow, from: nil))
-    zoomed(.scale(magnification))
+    let clamped = min(max(target, minMagnification), maxMagnification)
+    if ownsWindow {
+      zoomWindow(to: clamped, around: event.locationInWindow)
+      return
+    }
+    zoomTile(to: clamped, around: event.locationInWindow)
   }
 
-  /// Zooms to `scale` and sizes the window to the picture at that size,
-  /// keeping the point under `anchor` (in the window; its middle when nil)
-  /// still. Zooming in grows the window around it up to the screen; zooming
-  /// out shows more of the picture, then shrinks the window to its edges,
-  /// so no black shows. False when the picture shares its window.
+  /// Zooms inside a shared tile or gallery view without changing window size.
   @discardableResult
-  func zoomWindow(to scale: CGFloat, around anchor: NSPoint? = nil) -> Bool {
+  func zoomTile(to scale: CGFloat, around anchor: NSPoint? = nil,
+                zoomOutMode: ViewerPreferences.ZoomOutMode? = nil) -> Bool {
+    guard !ownsWindow, !frozen, let size = imageView.image?.size, size.width > 0, size.height > 0 else { return false }
+    let mode = zoomOutMode ?? ViewerPreferences.shared.zoomOutMode
+    var target = min(max(scale, minMagnification), maxMagnification)
+    if target < magnification, mode != .canvas {
+      let fitScale = fittedTileScale
+      if magnification <= fitScale + 0.0005 { return true }
+      target = max(target, fitScale)
+    }
+    let point = anchor.map { imageView.convert($0, from: nil) }
+      ?? NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    setMagnification(target, centeredAt: point)
+    zoomed(.scale(magnification))
+    return true
+  }
+
+  /// Zooms to `scale` and optionally sizes the window around the picture.
+  /// Zooming in grows the window up to the screen when `resizeWindow` is enabled,
+  /// then zooms inside. Zooming out follows `zoomOutMode` (`canvas` inside
+  /// the window, `fit` gently stopping at current window fill, or `shrink`
+  /// shrinking step-by-step preserving the current crop/aspect).
+  @discardableResult
+  func zoomWindow(to scale: CGFloat, around anchor: NSPoint? = nil,
+                  resizeWindow: Bool? = nil, zoomOutMode: ViewerPreferences.ZoomOutMode? = nil) -> Bool {
     guard ownsWindow, !frozen, let window, let size = imageView.image?.size, size.width > 0, size.height > 0
     else { return false }
-    var screen = ViewerController.room(on: window.screen ?? NSScreen.main)
-    let scale = min(max(scale, minMagnification), maxMagnification)
-    let old = magnification
+    let preferences = ViewerPreferences.shared
+    let shouldResize = resizeWindow ?? preferences.resizeWindowOnZoom
+    let mode = zoomOutMode ?? preferences.zoomOutMode
+    let effectiveMode: ViewerPreferences.ZoomOutMode = (mode == .shrink && !shouldResize) ? .fit : mode
+
     let view = window.convertToScreen(convert(bounds, to: nil))
+    guard view.width > 0, view.height > 0 else { return false }
+    let (left, bottom) = (view.minX - window.frame.minX, view.minY - window.frame.minY)
+    let (right, top) = (window.frame.maxX - view.maxX, window.frame.maxY - view.maxY)
+    var screen = ViewerController.room(on: window.screen ?? NSScreen.main)
+    screen = NSRect(x: screen.minX + left, y: screen.minY + bottom,
+                    width: max(1, screen.width - left - right),
+                    height: max(1, screen.height - bottom - top))
+
+    let scale = min(max(scale, minMagnification), maxMagnification)
+    let old = max(magnification, minMagnification)
+    let coverScale = max(view.width / size.width, view.height / size.height)
+    let isCroppedAspect = abs((view.width / max(view.height, 1)) - (size.width / size.height)) > 0.02
     let pointer = anchor.map { window.convertToScreen(NSRect(origin: $0, size: .zero)).origin }
       ?? NSPoint(x: view.midX, y: view.midY)
     let held = NSPoint(x: contentView.bounds.minX + (pointer.x - view.minX) / old,
                        y: contentView.bounds.minY + (pointer.y - view.minY) / old)
-    let ratio = scale / old
-    var frame = ratio > 1
-      ? NSRect(x: pointer.x + (view.minX - pointer.x) * ratio, y: pointer.y + (view.minY - pointer.y) * ratio,
-               width: view.width * ratio, height: view.height * ratio)
-      : view
-    var visible = NSRect(x: held.x - (pointer.x - frame.minX) / scale, y: held.y - (pointer.y - frame.minY) / scale,
-                         width: frame.width / scale, height: frame.height / scale)
-    let picture = visible.intersection(NSRect(origin: .zero, size: size))
-    guard !picture.isNull, picture.width > 0, picture.height > 0 else { return false }
-    frame = NSRect(x: frame.minX + (picture.minX - visible.minX) * scale,
-                   y: frame.minY + (picture.minY - visible.minY) * scale,
-                   width: picture.width * scale, height: picture.height * scale)
-    visible = picture
-    // The window may sit inset from the view's edges; the screen shrinks by as much.
-    let (left, bottom) = (view.minX - window.frame.minX, view.minY - window.frame.minY)
-    let (right, top) = (window.frame.maxX - view.maxX, window.frame.maxY - view.maxY)
-    screen = NSRect(x: screen.minX + left, y: screen.minY + bottom,
-                    width: screen.width - left - right, height: screen.height - bottom - top)
-    // Small enough to fit moves onto the screen; bigger is cut to it.
+    if abs(scale - old) < 0.0001 { return true }
+
+    if scale > old {
+      if !shouldResize || scale <= coverScale + 0.0005 {
+        let origin = NSPoint(x: held.x - (pointer.x - view.minX) / scale,
+                             y: held.y - (pointer.y - view.minY) / scale)
+        zoom = .scale(scale)
+        magnification = scale
+        scroll(to: origin)
+        zoomed(.scale(scale))
+        return true
+      }
+      let growFrom = max(old, coverScale)
+      let growRatio = scale / growFrom
+      let clampedHeld = NSPoint(x: min(max(held.x, 0), size.width),
+                                y: min(max(held.y, 0), size.height))
+      var frame = NSRect(x: pointer.x + (view.minX - pointer.x) * growRatio,
+                         y: pointer.y + (view.minY - pointer.y) * growRatio,
+                         width: view.width * growRatio, height: view.height * growRatio)
+      var visible = NSRect(x: clampedHeld.x - (pointer.x - frame.minX) / scale,
+                           y: clampedHeld.y - (pointer.y - frame.minY) / scale,
+                           width: frame.width / scale, height: frame.height / scale)
+      let picture = visible.intersection(NSRect(origin: .zero, size: size))
+      guard !picture.isNull, picture.width > 0, picture.height > 0 else { return false }
+      frame = NSRect(x: frame.minX + (picture.minX - visible.minX) * scale,
+                     y: frame.minY + (picture.minY - visible.minY) * scale,
+                     width: picture.width * scale, height: picture.height * scale)
+      visible = picture
+      return applyWindowZoomFrame(frame, visible: visible, scale: scale, screen: screen,
+                                  insets: (left, bottom, right, top), window: window)
+    }
+
+    // Zooming out:
+    if effectiveMode != .shrink || scale >= coverScale - 0.0005 {
+      let targetScale: CGFloat
+      if effectiveMode == .fit {
+        if old <= coverScale + 0.0005 { return true }
+        targetScale = max(scale, coverScale)
+      } else {
+        targetScale = scale
+      }
+      let origin = NSPoint(x: held.x - (pointer.x - view.minX) / targetScale,
+                           y: held.y - (pointer.y - view.minY) / targetScale)
+      let reachedFullFit = effectiveMode == .fit && !isCroppedAspect && abs(targetScale - coverScale) <= 0.0005
+      let nextZoom: MediaState.Zoom = reachedFullFit ? .fit : .scale(targetScale)
+      zoom = nextZoom
+      magnification = targetScale
+      scroll(to: origin)
+      zoomed(nextZoom)
+      return true
+    }
+
+    // `.shrink` below `coverScale`: shrink step-by-step preserving current crop aspect.
+    let factor = old >= coverScale ? (scale / coverScale) : (scale / old)
+    let desiredW = min(view.width * factor, size.width * scale)
+    let desiredH = min(view.height * factor, size.height * scale)
+    let minW = max(window.minSize.width - left - right, 16)
+    let minH = max(window.minSize.height - bottom - top, 16)
+    let upScale = max(1, minW / max(desiredW, 1), minH / max(desiredH, 1))
+    let targetW = min(desiredW * upScale, view.width)
+    let targetH = min(desiredH * upScale, view.height)
+    let clampedScale = max(scale, targetW / size.width, targetH / size.height)
+    let fracX = (pointer.x - view.minX) / view.width
+    let fracY = (pointer.y - view.minY) / view.height
+    let frame = NSRect(x: pointer.x - fracX * targetW,
+                       y: pointer.y - fracY * targetH,
+                       width: targetW, height: targetH)
+    let clampedHeld = NSPoint(x: min(max(held.x, 0), size.width),
+                              y: min(max(held.y, 0), size.height))
+    let visible = NSRect(x: clampedHeld.x - (pointer.x - frame.minX) / clampedScale,
+                         y: clampedHeld.y - (pointer.y - frame.minY) / clampedScale,
+                         width: frame.width / clampedScale, height: frame.height / clampedScale)
+    return applyWindowZoomFrame(frame, visible: visible, scale: clampedScale, screen: screen,
+                                insets: (left, bottom, right, top), window: window)
+  }
+
+  private func applyWindowZoomFrame(
+    _ proposedFrame: NSRect,
+    visible proposedVisible: NSRect,
+    scale: CGFloat,
+    screen: NSRect,
+    insets: (left: CGFloat, bottom: CGFloat, right: CGFloat, top: CGFloat),
+    window: NSWindow
+  ) -> Bool {
+    var frame = proposedFrame
+    var visible = proposedVisible
     if frame.width <= screen.width {
       frame.origin.x = min(max(frame.minX, screen.minX), screen.maxX - frame.width)
     } else {
@@ -2045,8 +2812,9 @@ final class ImageScrollView: NSScrollView {
     }
     zoom = .scale(scale)
     magnification = scale
-    window.setFrame(NSRect(x: frame.minX - left, y: frame.minY - bottom,
-                           width: frame.width + left + right, height: frame.height + bottom + top),
+    window.setFrame(NSRect(x: frame.minX - insets.left, y: frame.minY - insets.bottom,
+                           width: frame.width + insets.left + insets.right,
+                           height: frame.height + insets.bottom + insets.top),
                     display: true)
     window.contentView?.layoutSubtreeIfNeeded()
     scroll(to: visible.origin)
@@ -2054,14 +2822,30 @@ final class ImageScrollView: NSScrollView {
     return true
   }
 
+  private var shouldPan: Bool {
+    guard !fitsInside, !frozen, !NSEvent.modifierFlags.contains(.command) else { return false }
+    return !ownsWindow || interactionMode == .pan
+  }
+
+  override func resetCursorRects() {
+    discardCursorRects()
+    addCursorRect(bounds, cursor: shouldPan ? .openHand : .arrow)
+  }
+
+  override func flagsChanged(with event: NSEvent) {
+    super.flagsChanged(with: event)
+    window?.invalidateCursorRects(for: self)
+  }
+
   /// A drag moves the window from the first click, as the title bar does.
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
   override func mouseDown(with event: NSEvent) {
-    if event.clickCount == 2 { return onDoubleClick?() ?? () }
-    if fitsInside {
+    if event.clickCount == 2 { return onDoubleClick?(event.locationInWindow) ?? () }
+    if !shouldPan {
       window?.performDrag(with: event)
     } else {
+      NSCursor.closedHand.push()
       if case .scale = zoom {} else { zoomed(.scale(magnification)) }
       panStart = (event.locationInWindow, contentView.bounds.origin)
     }
@@ -2074,6 +2858,10 @@ final class ImageScrollView: NSScrollView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    if panStart != nil {
+      NSCursor.pop()
+      window?.invalidateCursorRects(for: self)
+    }
     panStart = nil
   }
 
@@ -2110,6 +2898,10 @@ final class ImageScrollView: NSScrollView {
     case .scale(let scale):
       magnification = scale
     }
+    if let restore = pendingInitialCenter, case .scale = zoom {
+      pendingInitialCenter = nil
+      center(on: restore, in: size)
+    }
     report()
   }
 
@@ -2126,6 +2918,11 @@ final class ImageScrollView: NSScrollView {
   }
 
   private func report() {
+    let inside = fitsInside
+    if inside != lastFitsInside {
+      lastFitsInside = inside
+      window?.invalidateCursorRects(for: self)
+    }
     onScale?(magnification, window?.backingScaleFactor ?? 2)
     guard let size = imageView.image?.size, size.width > 0, size.height > 0 else { return }
     let visible = contentView.documentVisibleRect.intersection(NSRect(origin: .zero, size: size))
@@ -2149,7 +2946,18 @@ private final class PixelImageView: NSImageView {
     }
   }
 
+  override func updateLayer() {
+    super.updateLayer()
+    layer?.magnificationFilter = pixelated ? .nearest : .linear
+  }
+
+  override func layout() {
+    super.layout()
+    layer?.magnificationFilter = pixelated ? .nearest : .linear
+  }
+
   override func draw(_ dirtyRect: NSRect) {
+    layer?.magnificationFilter = pixelated ? .nearest : .linear
     NSGraphicsContext.current?.imageInterpolation = pixelated ? .none : .high
     super.draw(dirtyRect)
   }

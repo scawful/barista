@@ -405,11 +405,14 @@ final class DockConfigTests: XCTestCase {
     let settings = try DockConfigFile.decode(Data(json.utf8)).settings.clamped
     XCTAssertEqual(settings.windowSizes, ["Ghostty": "medium"], "an unknown size is dropped")
 
-    let fresh = Yabai.sizeRuleChanges(["Ghostty": "medium", "barista-agent": "small"], existing: ["other-rule"])
+    let fresh = Yabai.sizeRuleChanges(["Ghostty": "medium", "barista-agent": "small", "Barista Files": "large"],
+                                      existing: ["other-rule"])
     XCTAssertEqual(fresh.remove, [], "rules Barista didn't make stay")
     XCTAssertEqual(fresh.add, [
       ["rule", "--add", "label=barista-size-barista-agent-small", "app=^barista-agent$",
        "title=- Barista Files$", "manage=off", "grid=4:4:1:1:2:2"],
+      ["rule", "--add", "label=barista-size-barista-files-large", "app=^Barista Files$",
+       "title=- Barista Files$", "manage=off", "grid=10:10:1:1:8:8"],
       ["rule", "--add", "label=barista-size-ghostty-medium", "app=^Ghostty$", "grid=6:6:1:1:4:4"],
     ])
 

@@ -323,20 +323,26 @@ final class MediaViewerTests: XCTestCase {
     let window = NSWindow(contentRect: NSRect(x: screen.minX + 100, y: screen.minY + 100, width: 200, height: 150),
                           styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
     window.isReleasedWhenClosed = false
-    defer { window.close() }
+    defer {
+      window.close()
+      ViewerPreferences.shared.apply(DockSettings())
+    }
     let view = ImageScrollView()
     window.contentView = view
     view.show(NSImage(size: NSSize(width: 400, height: 300)), zoom: .fit, pixelated: false, fills: false)
     window.contentView?.layoutSubtreeIfNeeded()
     XCTAssertEqual(view.magnification, 0.5, accuracy: 0.001)
 
-    XCTAssertTrue(view.zoomWindow(to: 1))
+    XCTAssertTrue(view.zoomWindow(to: 1, resizeWindow: true))
     XCTAssertEqual(window.frame.size, NSSize(width: 400, height: 300), "zooming in grows the window with the picture")
-    XCTAssertTrue(view.zoomWindow(to: 0.25))
-    XCTAssertEqual(window.frame.size, NSSize(width: 100, height: 75), "zooming out shrinks it to the picture's edges")
+    XCTAssertTrue(view.zoomWindow(to: 0.25, resizeWindow: true, zoomOutMode: .shrink))
+    XCTAssertEqual(window.frame.size, NSSize(width: 100, height: 75), "shrink mode shrinks it to the picture's edges")
+
+    XCTAssertTrue(view.zoomWindow(to: 0.5, resizeWindow: false))
+    XCTAssertEqual(window.frame.size, NSSize(width: 100, height: 75), "resizeWindow: false keeps the window size fixed")
 
     let huge = screen.width / 100
-    XCTAssertTrue(view.zoomWindow(to: huge))
+    XCTAssertTrue(view.zoomWindow(to: huge, resizeWindow: true))
     XCTAssertLessThanOrEqual(window.frame.width, screen.width + 1, "a big zoom stops at the screen")
     XCTAssertTrue(screen.insetBy(dx: -1, dy: -1).contains(window.frame))
 
@@ -345,26 +351,63 @@ final class MediaViewerTests: XCTestCase {
   }
 
   func testViewerSettingsLiveInDockJSON() throws {
-    let json = #"{"settings": {"viewer_scroll_zoom": "fine", "viewer_loops_movies": false}}"#
+    let legacyJSON = #"{"settings": {"viewer_scroll_zoom": "fine", "viewer_loops_movies": false}}"#
+    let legacy = try DockConfigFile.decode(Data(legacyJSON.utf8)).settings
+    XCTAssertEqual(legacy.viewerScrollZoom, "fine")
+    XCTAssertFalse(legacy.viewerLoopsMovies)
+    XCTAssertEqual(legacy.viewerZoomOutMode, "shrink")
+    XCTAssertTrue(legacy.viewerResizeWindowOnZoom)
+    XCTAssertEqual(legacy.viewerZoomStep, "subtle")
+
+    let defaults = DockSettings()
+    XCTAssertEqual(defaults.viewerScrollZoom, "normal")
+    XCTAssertTrue(defaults.viewerLoopsMovies)
+    XCTAssertEqual(defaults.viewerZoomOutMode, "shrink")
+    XCTAssertTrue(defaults.viewerResizeWindowOnZoom)
+    XCTAssertEqual(defaults.viewerZoomStep, "subtle")
+
+    let json = #"""
+    {"settings": {
+      "viewer_scroll_zoom": "fine",
+      "viewer_loops_movies": false,
+      "viewer_zoom_out_mode": "fit",
+      "viewer_resize_window_on_zoom": false,
+      "viewer_zoom_step": "large"
+    }}
+    """#
     let settings = try DockConfigFile.decode(Data(json.utf8)).settings
-    XCTAssertEqual(settings.viewerScrollZoom, "fine")
-    XCTAssertFalse(settings.viewerLoopsMovies)
-    XCTAssertEqual(DockSettings().viewerScrollZoom, "normal")
-    XCTAssertTrue(DockSettings().viewerLoopsMovies)
+    XCTAssertEqual(settings.viewerZoomOutMode, "fit")
+    XCTAssertFalse(settings.viewerResizeWindowOnZoom)
+    XCTAssertEqual(settings.viewerZoomStep, "large")
 
     let preferences = ViewerPreferences()
     preferences.apply(settings)
     XCTAssertEqual(preferences.scrollZoom, .fine)
     XCTAssertFalse(preferences.loopsMovies)
+    XCTAssertEqual(preferences.zoomOutMode, .fit)
+    XCTAssertFalse(preferences.resizeWindowOnZoom)
+    XCTAssertEqual(preferences.zoomStep, .large)
+
     var unknown = settings
     unknown.viewerScrollZoom = "turbo"
+    unknown.viewerZoomOutMode = "bounce"
+    unknown.viewerZoomStep = "huge"
     preferences.apply(unknown)
     XCTAssertEqual(preferences.scrollZoom, .normal)
-    var saved: (ViewerPreferences.ScrollZoom, Bool)?
-    preferences.persist = { saved = ($0, $1) }
+    XCTAssertEqual(preferences.zoomOutMode, .shrink)
+    XCTAssertEqual(preferences.zoomStep, .subtle)
+
+    var saved = DockSettings()
+    preferences.persist = { $0.write(to: &saved) }
     preferences.set(scrollZoom: .off)
-    XCTAssertEqual(saved?.0, .off)
-    XCTAssertEqual(saved?.1, false)
+    preferences.set(zoomOutMode: .shrink)
+    preferences.set(resizeWindowOnZoom: true)
+    preferences.set(zoomStep: .medium)
+    XCTAssertEqual(saved.viewerScrollZoom, "off")
+    XCTAssertEqual(saved.viewerLoopsMovies, false)
+    XCTAssertEqual(saved.viewerZoomOutMode, "shrink")
+    XCTAssertTrue(saved.viewerResizeWindowOnZoom)
+    XCTAssertEqual(saved.viewerZoomStep, "medium")
   }
 
   func testMoviesWaitToBePlayedThenLoop() async throws {
@@ -611,6 +654,317 @@ final class MediaViewerTests: XCTestCase {
     input.markAsFinished()
     await writer.finishWriting()
     XCTAssertEqual(writer.status, .completed)
+  }
+
+  func testFineScrollZoomRatesAreSmoothAndScaled() {
+    XCTAssertLessThan(ViewerPreferences.ScrollZoom.fine.rate, ViewerPreferences.ScrollZoom.normal.rate)
+    XCTAssertLessThan(ViewerPreferences.ScrollZoom.normal.rate, ViewerPreferences.ScrollZoom.fast.rate)
+    XCTAssertEqual(ViewerPreferences.ScrollZoom.off.rate, 0)
+    XCTAssertLessThanOrEqual(ViewerPreferences.ScrollZoom.normal.rate, 0.005)
+
+    let normal = ViewerPreferences.ScrollZoom.normal
+    let smallTrackpad = normal.zoomAmount(delta: 4, precise: true, shift: false)
+    let largeFlick = normal.zoomAmount(delta: 40, precise: true, shift: false)
+    let shiftTrackpad = normal.zoomAmount(delta: 4, precise: true, shift: true)
+    XCTAssertGreaterThan(smallTrackpad, 0)
+    XCTAssertLessThan(largeFlick, 40 * normal.rate, "large trackpad flicks are gently damped")
+    XCTAssertLessThan(shiftTrackpad, smallTrackpad, "shift multiplies in finer precision")
+  }
+
+  func testInteractionModeDelineatesDragAndPanCleanly() {
+    let url = folder.appendingPathComponent("pic.png")
+    let data = try? png([0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF], width: 2, height: 2)
+    if let data { try? data.write(to: url) }
+    let media = MediaState(url: url, kind: .image)
+    XCTAssertEqual(media.interactionMode, .drag)
+
+    media.viewed(CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5))
+    XCTAssertEqual(media.interactionMode, .pan, "zoomed-in views default to pan mode unless Move is locked")
+
+    media.setInteractionMode(.drag)
+    XCTAssertTrue(media.dragLocked)
+    media.viewed(CGRect(x: 0.25, y: 0.25, width: 0.4, height: 0.4))
+    XCTAssertEqual(media.interactionMode, .drag, "explicit Move lock stays in window-drag mode while zooming/panning")
+
+    media.viewed(MediaEdit.whole)
+    XCTAssertEqual(media.interactionMode, .drag)
+    XCTAssertFalse(media.dragLocked)
+  }
+
+  @MainActor
+  func testZoomOutModesNeverResetCroppedWindowAspectAndCenterResize() throws {
+    let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+    let window = NSWindow(contentRect: NSRect(x: screen.minX + 100, y: screen.minY + 100, width: 400, height: 300),
+                          styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer {
+      window.close()
+      ViewerPreferences.shared.apply(DockSettings())
+    }
+
+    let view = ImageScrollView()
+    window.contentView = view
+    view.show(NSImage(size: NSSize(width: 400, height: 300)), zoom: .fit, pixelated: false, fills: false)
+    window.contentView?.layoutSubtreeIfNeeded()
+
+    // `fit` mode stops gently at 100% edge-to-edge fit with ZERO black bars or window resize.
+    XCTAssertTrue(view.zoomWindow(to: 0.5, zoomOutMode: .fit))
+    XCTAssertEqual(window.frame.size, NSSize(width: 400, height: 300))
+    XCTAssertEqual(view.magnification, 1.0, accuracy: 0.01)
+
+    // Cropped portrait window (200x300 on 400x300) in `canvas` mode zooms inside without snapping to 4:3.
+    window.setFrame(NSRect(x: screen.minX + 100, y: screen.minY + 100, width: 200, height: 300), display: true)
+    view.show(NSImage(size: NSSize(width: 400, height: 300)), zoom: .focus(1.0, CGPoint(x: 0.5, y: 0.5)),
+              pixelated: false, fills: false)
+    window.contentView?.layoutSubtreeIfNeeded()
+    XCTAssertTrue(view.zoomWindow(to: 0.75, zoomOutMode: .canvas))
+    XCTAssertEqual(window.frame.size, NSSize(width: 200, height: 300), "canvas mode never resizes or snaps cropped window")
+    XCTAssertEqual(view.magnification, 0.75, accuracy: 0.01)
+
+    // Cropped window in `fit` mode zooming out from zoomed-in stops gently at coverScale (1.0) without snapping,
+    // keeping pointer-anchored coordinates continuous.
+    XCTAssertTrue(view.zoomWindow(to: 2.5, around: NSPoint(x: 100, y: 150), resizeWindow: false))
+    XCTAssertEqual(view.magnification, 2.5, accuracy: 0.01)
+    let anchor = NSPoint(x: 80, y: 140)
+    let beforeAnchorX = view.contentView.bounds.minX + anchor.x / view.magnification
+    let beforeAnchorY = view.contentView.bounds.minY + anchor.y / view.magnification
+    XCTAssertTrue(view.zoomWindow(to: 1.8, around: anchor, resizeWindow: false))
+    let afterAnchorX = view.contentView.bounds.minX + anchor.x / view.magnification
+    let afterAnchorY = view.contentView.bounds.minY + anchor.y / view.magnification
+    XCTAssertEqual(afterAnchorX, beforeAnchorX, accuracy: 0.5, "zoom-out anchors horizontally at pointer")
+    XCTAssertEqual(afterAnchorY, beforeAnchorY, accuracy: 0.5, "zoom-out anchors vertically at pointer")
+    XCTAssertTrue(view.zoomWindow(to: 0.75, zoomOutMode: .fit))
+    XCTAssertEqual(window.frame.size, NSSize(width: 200, height: 300))
+    XCTAssertEqual(view.magnification, 1.0, accuracy: 0.01)
+
+    // Cropped window in `shrink` mode shrinks step-by-step preserving its 2:3 crop aspect instead of snapping to 4:3.
+    XCTAssertTrue(view.zoomWindow(to: 0.75, resizeWindow: true, zoomOutMode: .shrink))
+    XCTAssertEqual(window.frame.width, 150, accuracy: 1)
+    XCTAssertEqual(window.frame.height, 225, accuracy: 1)
+    XCTAssertEqual(window.frame.width / window.frame.height, 200.0 / 300.0, accuracy: 0.01)
+
+    // Shrinking down to window.minSize never lets magnification drop below the frame cover scale (zero black bars).
+    XCTAssertTrue(view.zoomWindow(to: 0.05, resizeWindow: true, zoomOutMode: .shrink))
+    let minFillScale = max(window.frame.width / 400.0, window.frame.height / 300.0)
+    XCTAssertGreaterThanOrEqual(view.magnification, minFillScale - 0.005, "shrink never introduces black bars at minSize")
+
+    // Zooming in to 1.0 on a cropped view then live-resize edge cropping keeps center fixed.
+    window.setFrame(NSRect(x: screen.minX + 100, y: screen.minY + 100, width: 200, height: 150), display: true)
+    view.show(NSImage(size: NSSize(width: 400, height: 300)), zoom: .focus(1.0, CGPoint(x: 0.5, y: 0.5)),
+              pixelated: false, fills: false)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let beforeMid = CGPoint(x: view.contentView.bounds.midX, y: view.contentView.bounds.midY)
+    XCTAssertEqual(beforeMid.x, 200, accuracy: 2)
+    XCTAssertEqual(beforeMid.y, 150, accuracy: 2)
+
+    view.viewWillStartLiveResize()
+    window.setFrame(NSRect(x: screen.minX + 100, y: screen.minY + 100, width: 120, height: 100), display: true)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let afterMid = CGPoint(x: view.contentView.bounds.midX, y: view.contentView.bounds.midY)
+    view.viewDidEndLiveResize()
+    XCTAssertEqual(afterMid.x, beforeMid.x, accuracy: 2, "live crop keeps horizontal center fixed")
+    XCTAssertEqual(afterMid.y, beforeMid.y, accuracy: 2, "live crop keeps vertical center fixed")
+  }
+
+  func testZoomStepPreferenceScalesMediaSmoothlyAndPreservesPixelSteps() throws {
+    let photo = folder.appendingPathComponent("photo.jpg")
+    try write(CGSize(width: 800, height: 600), to: photo, type: "public.jpeg")
+    let sprite = folder.appendingPathComponent("sprite.png")
+    try write(CGSize(width: 16, height: 16), to: sprite, type: "public.png")
+    defer { ViewerPreferences.shared.apply(DockSettings()) }
+
+    let media = MediaState(url: photo, kind: .image)
+
+    ViewerPreferences.shared.set(zoomStep: .subtle)
+    media.magnify(by: 1)
+    if case .focus(let scale, _) = media.zoom {
+      XCTAssertEqual(scale, 1.10, accuracy: 0.001)
+    } else {
+      XCTFail("expected subtle 10% step")
+    }
+
+    ViewerPreferences.shared.set(zoomStep: .large)
+    media.shown(at: 1.0, backing: 2)
+    media.magnify(by: 1)
+    if case .focus(let scale, _) = media.zoom {
+      XCTAssertEqual(scale, 1.35, accuracy: 0.001)
+    } else {
+      XCTFail("expected large 35% step")
+    }
+
+    media.shown(at: 1.35, backing: 2)
+    media.magnify(by: -1)
+    if case .focus(let scale, _) = media.zoom {
+      XCTAssertEqual(scale, 1.0, accuracy: 0.001, "zooming in then out by one step returns to exact scale")
+    } else {
+      XCTFail("expected exact inverse step")
+    }
+
+    let pixelMedia = MediaState(url: sprite, kind: .image)
+    pixelMedia.magnify(by: 1)
+    XCTAssertEqual(pixelMedia.zoom, .focus(2, CGPoint(x: 0.5, y: 0.5)), "pixel art keeps whole-integer steps")
+  }
+
+  func testVideoZoomOutAndScrollScrubbingWorkSmoothlyWithoutSnapping() throws {
+    let url = folder.appendingPathComponent("scrub.mov")
+    let written = expectation(description: "movie written")
+    Task {
+      try await self.writeMovie(to: url, size: CGSize(width: 640, height: 360), seconds: 2)
+      written.fulfill()
+    }
+    wait(for: [written], timeout: 20)
+
+    let (window, model) = showViewer(url, size: CGSize(width: 640, height: 360))
+    defer {
+      window.close()
+      ViewerPreferences.shared.apply(DockSettings())
+    }
+    let media = try XCTUnwrap(model.media)
+    try spin { media.size != nil && window.contentView.flatMap(movieView(in:)) != nil }
+    window.contentView?.layoutSubtreeIfNeeded()
+    let view = try XCTUnwrap(window.contentView.flatMap(movieView(in:)))
+    try spin { self.subviews(of: view).contains { ($0 as? NSScrollView)?.allowsMagnification == true } }
+
+    // Canvas zoom-out goes below 1.0 smoothly without snapping to `.fit`, keeping frame centered.
+    XCTAssertTrue(view.zoom(to: 1.5, resizeWindow: false))
+    try spin { abs(media.scale - 1.5) < 0.02 }
+    XCTAssertTrue(view.zoom(to: 0.75, resizeWindow: false, zoomOutMode: .canvas))
+    try spin { abs(media.scale - 0.75) < 0.02 }
+    if case .scale(let s) = media.zoom {
+      XCTAssertEqual(s, 0.75, accuracy: 0.02)
+    } else {
+      XCTFail("expected continuous .scale zoom below 1.0, got \(media.zoom)")
+    }
+    if let scroll = self.subviews(of: view).compactMap({ $0 as? NSScrollView }).first(where: { $0.allowsMagnification }),
+       let doc = scroll.documentView {
+      XCTAssertEqual(scroll.contentView.bounds.midX, doc.frame.midX, accuracy: 4, "canvas zoom-out centers video horizontally")
+      XCTAssertEqual(scroll.contentView.bounds.midY, doc.frame.midY, accuracy: 4, "canvas zoom-out centers video vertically")
+    }
+
+    // Fit mode gently stops at 1.0 from zoomed-in without snapping or shrinking.
+    XCTAssertTrue(view.zoom(to: 1.4, resizeWindow: false))
+    try spin { abs(media.scale - 1.4) < 0.02 }
+    XCTAssertTrue(view.zoom(to: 0.6, resizeWindow: false, zoomOutMode: .fit))
+    try spin { abs(media.scale - 1.0) < 0.02 }
+    XCTAssertEqual(window.frame.size, NSSize(width: 640, height: 360))
+
+    // Shrink mode requests proportional window shrink on video without snapping back to `.fit`.
+    var videoResize: CGSize?
+    let oldResize = media.resize
+    media.resize = { if case .exact(let s) = $0 { videoResize = s } }
+    XCTAssertTrue(view.zoom(to: 0.8, resizeWindow: true, zoomOutMode: .shrink))
+    media.resize = oldResize
+    XCTAssertEqual(videoResize?.width ?? 0, 512, accuracy: 2)
+    XCTAssertEqual(videoResize?.height ?? 0, 288, accuracy: 2)
+    XCTAssertTrue(view.zoom(to: 1.0, resizeWindow: false))
+    try spin { abs(media.scale - 1.0) < 0.02 }
+
+    // Scroll wheel scrubs frames smoothly when scrollZoom == .off.
+    ViewerPreferences.shared.set(scrollZoom: .off)
+    let player = try XCTUnwrap(media.player)
+    let forward = view.scrubDelta(for: 20, precise: true, shift: false)
+    XCTAssertGreaterThan(forward, 0)
+    let fineForward = view.scrubDelta(for: 20, precise: true, shift: true)
+    XCTAssertGreaterThan(fineForward, 0)
+    XCTAssertLessThan(fineForward, forward)
+    let notched = view.scrubDelta(for: 1, precise: false, shift: true)
+    XCTAssertGreaterThan(notched, 0)
+
+    let target = view.scrub(bySeconds: 0.8, exact: true)
+    XCTAssertEqual(target ?? -1, 0.8, accuracy: 0.05)
+    try spin { abs(player.currentTime().seconds - 0.8) < 0.15 }
+    let clamped = view.scrub(bySeconds: -5.0, exact: true)
+    XCTAssertEqual(clamped ?? -1, 0.0, accuracy: 0.01)
+    try spin { player.currentTime().seconds < 0.15 }
+  }
+
+  func testLifecycleCleanupOnFileSwitchCropCancelAndStop() throws {
+    let movie = folder.appendingPathComponent("clip.mov")
+    let pic = folder.appendingPathComponent("pic.png")
+    try write(CGSize(width: 320, height: 240), to: pic)
+    let written = expectation(description: "movie written")
+    Task {
+      try await self.writeMovie(to: movie, size: CGSize(width: 320, height: 240), seconds: 1)
+      written.fulfill()
+    }
+    wait(for: [written], timeout: 20)
+
+    let media = MediaState(url: movie, kind: .video)
+    try spin { media.size != nil }
+    let player = try XCTUnwrap(media.player)
+    player.play()
+    media.zoom = .scale(0.75)
+    media.beginCrop()
+    XCTAssertEqual(media.zoom, .fit)
+    media.cancelCrop()
+    XCTAssertEqual(media.zoom, .scale(0.75), "canceling crop restores previous video zoom")
+
+    media.show(pic)
+    XCTAssertNil(media.player, "switching from video to picture clears player")
+    XCTAssertEqual(player.rate, 0, "old player is paused")
+    XCTAssertNil(player.currentItem, "old player item is released")
+
+    media.show(movie)
+    XCTAssertNotNil(media.player)
+    let menu = MediaMenu.make(model: ViewerModel(url: pic), media: media)
+    XCTAssertTrue(menu.items.contains { $0.title == "Zoom-out Mode" })
+    XCTAssertTrue(menu.items.contains { $0.title == "Zoom Step" })
+    XCTAssertTrue(menu.items.contains { $0.title == "Resize Window on Zoom" })
+    let nextPlayer = media.player
+    media.stop()
+    XCTAssertNil(media.player, "stop clears player reference")
+    XCTAssertNil(nextPlayer?.currentItem, "stop releases player item")
+  }
+
+  @MainActor
+  func testVideoPlayerViewIgnoresFullBleedControlContainerForDragging() {
+    let playerView = MoviePlayerView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+    let window = RecordingWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+                                 styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.contentView = playerView
+
+    final class AVPlaybackControlsView: NSView {}
+    let fullContainer = AVPlaybackControlsView(frame: playerView.bounds)
+    playerView.addSubview(fullContainer)
+    let compactButton = NSButton(frame: NSRect(x: 20, y: 12, width: 32, height: 24))
+    fullContainer.addSubview(compactButton)
+
+    // Hitting the middle of the video over the full-bleed AV container resolves to `playerView` so dragging works.
+    XCTAssertTrue(playerView.hitTest(NSPoint(x: 320, y: 180)) === playerView)
+    // Hitting an actual playback button still goes to the button.
+    XCTAssertTrue(playerView.hitTest(NSPoint(x: 30, y: 20)) === compactButton)
+
+    let event = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 320, y: 180),
+                                   modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    playerView.mouseDown(with: event)
+    XCTAssertEqual(window.drags, 1)
+  }
+
+  @MainActor
+  func testSuspendingAndResumingVideoPreservesPosterAndRestoresItem() throws {
+    let url = folder.appendingPathComponent("suspend.mov")
+    let written = expectation(description: "movie written")
+    Task {
+      try await self.writeMovie(to: url, size: CGSize(width: 320, height: 180), seconds: 2)
+      written.fulfill()
+    }
+    wait(for: [written], timeout: 20)
+
+    let media = MediaState(url: url, kind: .video)
+    defer { media.stop() }
+    try spin { media.player?.currentItem != nil }
+
+    media.suspend()
+    XCTAssertTrue(media.suspended)
+    XCTAssertNil(media.player?.currentItem, "suspend releases active decoder item")
+    try spin { media.image != nil }
+
+    media.resume()
+    XCTAssertFalse(media.suspended)
+    XCTAssertNotNil(media.player?.currentItem, "resume restores playback item cleanly")
   }
 }
 

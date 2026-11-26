@@ -4,6 +4,14 @@ import SwiftUI
 
 extension TileLayout: Codable {}
 
+/// Saved placement of a single item in a collection's Free Board mode.
+struct BoardPlacement: Codable, Equatable {
+  var x: Double
+  var y: Double
+  var width: Double
+  var zIndex: Int = 0
+}
+
 /// A named list of pictures and movies from any folders, in its own order,
 /// with how it was last shown. Paths keep a leading `~` so the file reads
 /// the same from another home folder.
@@ -16,6 +24,7 @@ struct MediaCollection: Codable, Equatable, Identifiable {
   var size = GalleryGrid.defaultSize
   var featured: [String] = []
   var share = FeatureShare.half
+  var board: [String: BoardPlacement] = [:]
 
   var id: String { name }
   var urls: [URL] { items.map(Self.url) }
@@ -30,7 +39,7 @@ struct MediaCollection: Codable, Equatable, Identifiable {
   static func url(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
 
   private enum CodingKeys: String, CodingKey {
-    case name, items, mode, layout, tileLayout, size, featured, share
+    case name, items, mode, layout, tileLayout, size, featured, share, board
   }
 
   /// Everything but the name has a default, so a hand-written entry needs
@@ -46,6 +55,7 @@ struct MediaCollection: Codable, Equatable, Identifiable {
     self.size = min(max(size, 0), GalleryGrid.sizes.count - 1)
     featured = (try? values.decodeIfPresent([String].self, forKey: .featured)) ?? []
     share = (try? values.decodeIfPresent(FeatureShare.self, forKey: .share)) ?? .half
+    board = (try? values.decodeIfPresent([String: BoardPlacement].self, forKey: .board)) ?? [:]
   }
 }
 
@@ -149,6 +159,7 @@ final class CollectionStore: ObservableObject {
     update(name) { collection in
       collection.items.removeAll(where: gone.contains)
       collection.featured.removeAll(where: gone.contains)
+      for path in gone { collection.board[path] = nil }
     }
   }
 
@@ -297,6 +308,7 @@ enum CollectionMenu {
   }
 
   static func add(_ urls: [URL], to name: String, store: CollectionStore) -> String {
+    store.refresh()
     let added = store.add(urls, to: name)
     if added == 0 { return "Already in \(name)" }
     return added == 1 ? "Added to \(name)" : "Added \(added) to \(name)"
@@ -317,6 +329,7 @@ struct AddToCollectionMenu: View {
       }
       Divider()
       Button("New Collection…") {
+        store.refresh()
         if let name = CollectionMenu.newName(store) { done(CollectionMenu.add(urls(), to: name, store: store)) }
       }
     }

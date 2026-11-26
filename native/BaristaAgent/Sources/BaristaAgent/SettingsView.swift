@@ -5,6 +5,7 @@ import SwiftUI
 enum SettingsTab: String, CaseIterable, Identifiable {
   case dock = "Dock"
   case files = "Files"
+  case agents = "Agents"
   case viewer = "Viewer"
   case advanced = "Advanced"
 
@@ -14,9 +15,20 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     switch self {
     case .dock: return "dock.rectangle"
     case .files: return "folder"
+    case .agents: return "bubble.left.and.bubble.right"
     case .viewer: return "eye"
     case .advanced: return "gearshape"
     }
+  }
+}
+
+/// Holds the active Settings tab so `SettingsWindowController.show(tab:)` can
+/// switch tabs on an already-open window as well as a newly created one.
+final class SettingsSelection: ObservableObject {
+  @Published var tab: SettingsTab
+
+  init(_ tab: SettingsTab = .dock) {
+    self.tab = tab
   }
 }
 
@@ -24,9 +36,18 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 /// default file browser, media viewer preferences, and integration settings.
 struct SettingsView: View {
   @ObservedObject var store: DockStore
+  @ObservedObject var selection: SettingsSelection
   @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
-  @State private var selectedTab: SettingsTab = .dock
   @State private var confirmingReset = false
+  @AppStorage(AgentChatKeys.idleDays, store: BaristaDefaults.shared) private var agentIdleDays = AgentChatKeys.defaultIdleDays
+  @AppStorage(AgentChatKeys.preferDirect, store: BaristaDefaults.shared) private var agentPreferDirect = true
+  @AppStorage(AgentChatKeys.showNotes, store: BaristaDefaults.shared) private var agentShowNotes = false
+  @AppStorage(AgentChatKeys.hiddenProviders, store: BaristaDefaults.shared) private var agentHiddenProviders = ""
+
+  init(store: DockStore, selection: SettingsSelection = SettingsSelection()) {
+    self.store = store
+    self.selection = selection
+  }
 
   private func binding<T>(_ keyPath: WritableKeyPath<DockSettings, T>) -> Binding<T> {
     Binding(
@@ -36,7 +57,7 @@ struct SettingsView: View {
   }
 
   var body: some View {
-    TabView(selection: $selectedTab) {
+    TabView(selection: $selection.tab) {
       dockTab
         .tabItem { Label("Dock", systemImage: SettingsTab.dock.systemImage) }
         .tag(SettingsTab.dock)
@@ -44,6 +65,10 @@ struct SettingsView: View {
       filesTab
         .tabItem { Label("Files", systemImage: SettingsTab.files.systemImage) }
         .tag(SettingsTab.files)
+
+      agentsTab
+        .tabItem { Label("Agents", systemImage: SettingsTab.agents.systemImage) }
+        .tag(SettingsTab.agents)
 
       viewerTab
         .tabItem { Label("Viewer", systemImage: SettingsTab.viewer.systemImage) }
@@ -53,7 +78,9 @@ struct SettingsView: View {
         .tabItem { Label("Advanced", systemImage: SettingsTab.advanced.systemImage) }
         .tag(SettingsTab.advanced)
     }
-    .frame(width: 520, height: 480)
+    .frame(width: 560, height: 540)
+    .tint(sidebarPrefs.resolvedTheme.accent)
+    .preferredColorScheme(sidebarPrefs.resolvedTheme.colorScheme)
   }
 
   // MARK: - Dock Tab
@@ -113,7 +140,7 @@ struct SettingsView: View {
         }
 
         HStack {
-          Slider(value: binding(\.revealPush), in: 0...50, step: 2) {
+          Slider(value: binding(\.revealPush), in: 0...100, step: 2) {
             Text("Reveal Push")
           }
           Text("\(Int(store.settings.revealPush)) pt")
@@ -134,10 +161,11 @@ struct SettingsView: View {
       }
 
       Section("Contents & Behavior") {
-        Toggle("Show indicator lights for open applications", isOn: binding(\.showRunning))
+        Toggle("Show unpinned running applications", isOn: binding(\.showRunning))
         Toggle("Show Trash in Dock", isOn: binding(\.showTrash))
         Toggle("Show minimized windows in Dock", isOn: binding(\.showMinimized))
         Toggle("Expand active group automatically", isOn: binding(\.expandActiveGroup))
+        Toggle("Show popup card when an agent asks a question", isOn: binding(\.showQuestionPopup))
       }
 
       Section("Appearance") {
@@ -160,25 +188,70 @@ struct SettingsView: View {
           Text("Barista Files").tag("barista")
           Text("macOS Finder").tag("finder")
         }
-
-        Text("When set to Barista Files, clicking folders or Finder in the dock opens Barista Files. Holding ⌥ (Option) while clicking opens native Finder instead.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        .help("Folder tiles in the dock open here; ⌥-click opens Finder. Finder's own tile always opens Finder.")
       }
 
-      Section("Sidebar Appearance & Text Size") {
+      Section("Theme & Colors") {
+        Picker("Appearance", selection: $sidebarPrefs.appearanceMode) {
+          ForEach(BaristaAppearanceMode.allCases) { mode in
+            Text(mode.title).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 146), spacing: 8)], spacing: 8) {
+          ForEach(BaristaThemePreset.allCases) { preset in
+            themePresetCard(preset)
+          }
+        }
+        .padding(.vertical, 4)
+
+        VStack(alignment: .leading, spacing: 8) {
+          Text("Accent Color")
+            .font(.subheadline.weight(.medium))
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 6)], spacing: 6) {
+            ForEach(BaristaAccentChoice.allCases) { choice in
+              accentChoiceButton(choice)
+            }
+          }
+          if sidebarPrefs.accentChoice == .custom {
+            HStack(spacing: 8) {
+              Circle()
+                .fill(Color(baristaHex: sidebarPrefs.customAccentHex) ?? sidebarPrefs.resolvedTheme.accent)
+                .frame(width: 16, height: 16)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.2)))
+              TextField("#B4BEFE", text: $sidebarPrefs.customAccentHex)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+              if Color(baristaHex: sidebarPrefs.customAccentHex) == nil {
+                Text("Invalid hex")
+                  .font(.caption)
+                  .foregroundStyle(.orange)
+              }
+            }
+            .padding(.top, 2)
+          }
+        }
+        .padding(.vertical, 2)
+      }
+
+      Section("Per-Element Text Sizes") {
         HStack {
           Slider(value: $sidebarPrefs.fontSize, in: 9...22, step: 1) {
-            Text("Sidebar Text Size")
+            Text("Sidebar")
           }
           Text("\(Int(sidebarPrefs.fontSize)) pt")
             .monospacedDigit()
             .foregroundStyle(.secondary)
             .frame(width: 44, alignment: .trailing)
+          Button("Reset") { sidebarPrefs.fontSize = 12 }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(sidebarPrefs.fontSize == 12)
         }
 
         HStack(spacing: 8) {
-          Text("Presets:")
+          Text("Sidebar Presets:")
             .font(.caption)
             .foregroundStyle(.secondary)
           Button("Small (11 pt)") { sidebarPrefs.fontSize = 11 }.buttonStyle(.bordered).controlSize(.small)
@@ -187,12 +260,24 @@ struct SettingsView: View {
           Spacer()
         }
 
+        HStack {
+          Slider(value: $sidebarPrefs.listFontSize, in: SidebarPreferences.listFontSizeRange, step: 1) {
+            Text("File List")
+          }
+          Text("\(Int(sidebarPrefs.listFontSize)) pt")
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .frame(width: 44, alignment: .trailing)
+          Button("Reset") { sidebarPrefs.resetListFontSize() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(sidebarPrefs.listFontSize == SidebarPreferences.defaultListFontSize)
+        }
+
         VStack(alignment: .leading, spacing: 6) {
           Label("Custom Sidebar Icons", systemImage: "paintbrush")
             .font(.subheadline.bold())
-          Text("Right-click any folder or location in the Barista Files sidebar to choose a custom icon from categorized presets or enter any SF Symbol name.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .help("Right-click a folder or location in the Barista Files sidebar to pick an icon or enter an SF Symbol name")
 
           if !sidebarPrefs.customIcons.isEmpty {
             HStack {
@@ -212,14 +297,18 @@ struct SettingsView: View {
         .padding(.vertical, 4)
       }
 
+      Section("Filter & Actions Bar") {
+        Toggle("Kind Filters (All / Images / Video / Code / Docs / Folders)", isOn: $sidebarPrefs.viewBarShowKindFilters)
+        Toggle("Git Branch, Star, Terminal & Editor Actions", isOn: $sidebarPrefs.viewBarShowGitActions)
+        Toggle("Quick Toggles (Hidden, Sizes, Preview, Sort)", isOn: $sidebarPrefs.viewBarShowQuickToggles)
+        Toggle("Icon Grid Sizing Controls", isOn: $sidebarPrefs.viewBarShowIconSizing)
+      }
+
       Section("Window Management & Tiling") {
         VStack(alignment: .leading, spacing: 8) {
           Label("yabai Space Coordination", systemImage: "macwindow.on.rectangle")
             .font(.subheadline.bold())
-
-          Text("Barista integrates with yabai. Barista Files browser windows tile alongside active editors and terminals. Barista View media windows float on the below layer so you can click any tiled window to take focus over it without floating clutter.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .help("Barista Files windows tile with editors and terminals; viewer windows float on the below layer, so a click on any tiled window focuses it")
 
           HStack {
             Button("Balance Space Windows") {
@@ -238,21 +327,224 @@ struct SettingsView: View {
     .padding(12)
   }
 
+  private func themePresetCard(_ preset: BaristaThemePreset) -> some View {
+    let selected = sidebarPrefs.themePreset == preset
+    let accent = sidebarPrefs.resolvedTheme.accent
+    return Button {
+      sidebarPrefs.themePreset = preset
+    } label: {
+      HStack(spacing: 8) {
+        HStack(spacing: 2) {
+          ForEach(Array(preset.swatchColors.enumerated()), id: \.offset) { _, color in
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+              .fill(color)
+              .frame(width: 8, height: 18)
+          }
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+        Text(preset.title)
+          .font(.caption.weight(selected ? .semibold : .regular))
+          .lineLimit(1)
+        Spacer(minLength: 0)
+        if selected {
+          Image(systemName: "checkmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(accent)
+        }
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .background(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(selected ? accent.opacity(0.14) : Color.primary.opacity(0.04))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .strokeBorder(selected ? accent : Color.primary.opacity(0.10), lineWidth: selected ? 1.5 : 1)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func accentChoiceButton(_ choice: BaristaAccentChoice) -> some View {
+    let selected = sidebarPrefs.accentChoice == choice
+    let previewColor = choice.color(for: sidebarPrefs.themePreset, customHex: sidebarPrefs.customAccentHex)
+    return Button {
+      sidebarPrefs.accentChoice = choice
+    } label: {
+      HStack(spacing: 6) {
+        Circle()
+          .fill(previewColor)
+          .frame(width: 11, height: 11)
+          .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.75))
+        Text(choice.title)
+          .font(.caption.weight(selected ? .semibold : .regular))
+          .lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 7)
+      .padding(.vertical, 5)
+      .background(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(selected ? previewColor.opacity(0.18) : Color.primary.opacity(0.04))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .strokeBorder(selected ? previewColor : Color.primary.opacity(0.08), lineWidth: selected ? 1.25 : 0.75)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  // MARK: - Agents Tab
+
+  /// Agent Chat. Zoom and sidebar text are Barista Files' own, so they show
+  /// here as shared rather than as a second copy.
+  private var agentsTab: some View {
+    Form {
+      Section("Agent Chat") {
+        Picker("Idle Sessions", selection: $agentIdleDays) {
+          ForEach(AgentChatKeys.idleChoices, id: \.self) { days in
+            Text(days == 0 ? "All" : days == 1 ? "Last day" : "Last \(days) days").tag(days)
+          }
+        }
+        .help("Idle sessions older than this stay out of the lists")
+        Toggle("Message agy Sessions Directly", isOn: $agentPreferDirect)
+          .help("On: a message resumes the agy conversation (agy -r). Off: it goes to the AFS bus.")
+        Toggle("Show System Notes in Transcripts", isOn: $agentShowNotes)
+          .help("Tool notices and harness reminders between messages")
+        Button("Open Agent Chat") { AgentChatController.shared.show() }
+          .help("⌥⌘J in Barista Files")
+      }
+
+      Section("Providers") {
+        ForEach(Self.agentProviders, id: \.self) { key in
+          Toggle(isOn: providerShown(key)) {
+            Label {
+              Text(AgentProviderStyle.of(key).name)
+            } icon: {
+              ProviderAvatar(app: key, size: 16)
+            }
+          }
+        }
+      }
+
+      Section("Shared with Barista Files") {
+        LabeledContent("UI Zoom") {
+          HStack(spacing: 6) {
+            Button { sidebarPrefs.stepUIScale(-1) } label: { Image(systemName: "minus") }
+              .disabled(!sidebarPrefs.canZoomOutUI)
+            Text("\(sidebarPrefs.uiScalePercent)%").monospacedDigit().frame(width: 44)
+            Button { sidebarPrefs.stepUIScale(1) } label: { Image(systemName: "plus") }
+              .disabled(!sidebarPrefs.canZoomInUI)
+          }
+          .controlSize(.small)
+        }
+        .help("⌘+ and ⌘- in Barista Files and Agent Chat; ⌘0 resets")
+        LabeledContent("Sidebar Text") {
+          Stepper("\(Int(sidebarPrefs.fontSize)) pt", value: $sidebarPrefs.fontSize, in: 9...22, step: 1)
+            .monospacedDigit()
+        }
+      }
+
+      Section("Pocket Hub") {
+        LabeledContent("Address") {
+          Text("127.0.0.1:\(AgentChatConnection.port())").monospaced().textSelection(.enabled)
+        }
+        LabeledContent("Pairing Token") {
+          Text(AgentChatConnection.config().isConfigured ? "Present" : "Missing")
+            .foregroundStyle(AgentChatConnection.config().isConfigured ? Color.secondary : Color.orange)
+        }
+        .help("~/.local/state/barista/pocket_hub.token")
+        Button("Start Pocket Hub") { AgentChatController.shared.model.startHub() }
+          .help("launchctl kickstart dev.barista.pocket-hub")
+      }
+    }
+    .formStyle(.grouped)
+  }
+
+  private static let agentProviders = ["claude", "codex", "agy", "gemini", "cursor", "local"]
+
+  private func providerShown(_ key: String) -> Binding<Bool> {
+    Binding {
+      !agentHiddenProviders.split(separator: "\n").contains(Substring(key))
+    } set: { shown in
+      var hidden = Set(agentHiddenProviders.split(separator: "\n").map(String.init))
+      if shown { hidden.remove(key) } else { hidden.insert(key) }
+      agentHiddenProviders = hidden.sorted().joined(separator: "\n")
+    }
+  }
+
   // MARK: - Viewer Tab
 
   private var viewerTab: some View {
     Form {
-      Section("Scroll Wheel Navigation") {
-        Picker("Scroll Wheel Action", selection: binding(\.viewerScrollZoom)) {
-          Text("Normal Zoom (12% per notch)").tag("normal")
-          Text("Fine Zoom (5% per notch)").tag("fine")
-          Text("Fast Zoom (35% per notch)").tag("fast")
-          Text("Scrub / Scroll (Zoom Off)").tag("off")
+      Section("Reader & Code Text Sizes") {
+        HStack {
+          Slider(value: $sidebarPrefs.markdownFontSize, in: SidebarPreferences.markdownFontSizeRange, step: 1) {
+            Text("Markdown Viewer")
+          }
+          Text("\(Int(sidebarPrefs.markdownFontSize)) pt")
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .frame(width: 44, alignment: .trailing)
+          Button("Reset") { sidebarPrefs.resetMarkdownFontSize() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(sidebarPrefs.markdownFontSize == SidebarPreferences.defaultMarkdownFontSize)
         }
 
-        Text("Turning the mouse scroll wheel or swiping the trackpad over pictures or videos zooms into the media at the pointer. In Scrub mode, scrolling navigates video frames instead.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        HStack {
+          Slider(value: $sidebarPrefs.codeFontSize, in: SidebarPreferences.codeFontSizeRange, step: 1) {
+            Text("Code Preview")
+          }
+          Text("\(Int(sidebarPrefs.codeFontSize)) pt")
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .frame(width: 44, alignment: .trailing)
+          Button("Reset") { sidebarPrefs.resetCodeFontSize() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(sidebarPrefs.codeFontSize == SidebarPreferences.defaultCodeFontSize)
+        }
+
+        Toggle("Wrap long lines in code preview", isOn: $sidebarPrefs.codeWrapLines)
+      }
+
+      Section("Scroll Wheel Navigation") {
+        Picker("Scroll Wheel Action", selection: binding(\.viewerScrollZoom)) {
+          Text("Normal Zoom (4% per notch)").tag("normal")
+          Text("Fine Zoom (2% per notch)").tag("fine")
+          Text("Fast Zoom (10% per notch)").tag("fast")
+          Text("Scrub / Scroll (Zoom Off)").tag("off")
+        }
+        .help("Scroll or pinch over a picture or movie to zoom at the pointer; Scrub steps through movie frames")
+      }
+
+      Section("Zoom Behavior") {
+        Picker("Zoom-out Behavior", selection: binding(\.viewerZoomOutMode)) {
+          Text("Zoom Inside Window").tag("canvas")
+          Text("Stop at Window Fit").tag("fit")
+          Text("Shrink Window").tag("shrink")
+        }
+
+        Picker("Key & Button Step", selection: binding(\.viewerZoomStep)) {
+          Text("Subtle (10%)").tag("subtle")
+          Text("Medium (20%)").tag("medium")
+          Text("Large (35%)").tag("large")
+        }
+
+        Toggle("Resize window while zooming", isOn: binding(\.viewerResizeWindowOnZoom))
+
+        if store.settings.viewerZoomOutMode == "shrink" && !store.settings.viewerResizeWindowOnZoom {
+          Text("Window shrinking applies only when window resizing on zoom is enabled.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
 
       Section("Media Playback") {
@@ -263,10 +555,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 6) {
           Label("Title Bar Double-Tap", systemImage: "arrow.up.left.and.arrow.down.right")
             .font(.subheadline.bold())
-
-          Text("Double-tapping or double-clicking the top bar of a preview window maximizes it to fit the screen, or restores its previous dimensions.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .help("Double-click a viewer window's top bar to fill the screen, again to restore its size")
         }
         .padding(.vertical, 4)
       }
@@ -289,24 +578,22 @@ struct SettingsView: View {
               .foregroundStyle(.secondary)
           }
         }
-
-        Text("Dropped files and snippets in the dock shelf expire and are cleaned up after this period.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        .help("Dropped files and snippets in the dock shelf are removed after this long")
       }
 
       Section("Shortcuts Automation") {
         TextField("Focus Shortcut Name", text: binding(\.focusShortcut))
-        Text("Shortcuts workflow run when toggling Focus mode in the dock Control Center callout. Leave empty to open System Settings.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          .help("The shortcut the dock's Focus toggle runs; empty opens System Settings")
       }
 
       Section("Configuration File") {
         VStack(alignment: .leading, spacing: 8) {
-          Text("Settings are saved automatically to ~/.config/barista/dock.json.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          LabeledContent("Saved To") {
+            Text("~/.config/barista/dock.json")
+              .font(.system(.body, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .textSelection(.enabled)
+          }
 
           HStack(spacing: 12) {
             Button("Open in Editor…") {
@@ -340,17 +627,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
   /// Also what `Yabai.ensureSettingsRule` matches.
   static let title = "Barista Settings"
 
+  private let selection = SettingsSelection()
   private var closeObserver: NSObjectProtocol?
 
   func show(tab: SettingsTab? = nil) {
     Yabai.ensureSettingsRule()
+    if let tab { selection.tab = tab }
 
     if let existingWindow = window {
       AgentWindows.bringForward(existingWindow)
       return
     }
 
-    let newWindow = Self.makeWindow(store: AgentDelegate.shared?.store ?? DockStore())
+    let store = AgentDelegate.shared?.store ?? FilesAppDelegate.shared?.dockSettingsStore ?? DockStore(passive: true)
+    let newWindow = Self.makeWindow(store: store, selection: selection)
     newWindow.delegate = self
     newWindow.center()
 
@@ -371,8 +661,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     AgentWindows.bringForward(newWindow)
   }
 
-  private static func makeWindow(store: DockStore) -> NSWindow {
-    let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store)))
+  private static func makeWindow(store: DockStore, selection: SettingsSelection) -> NSWindow {
+    let view = SettingsView(store: store, selection: selection)
+    let window = NSWindow(contentViewController: NSHostingController(rootView: view))
     window.title = title
     window.styleMask = [.titled, .closable, .miniaturizable]
     window.tabbingMode = .disallowed

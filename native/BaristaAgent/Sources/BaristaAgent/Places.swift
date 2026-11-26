@@ -10,6 +10,57 @@ struct Place: Equatable {
 /// Finder's sidebar Favorites, in Finder's order, from the shared file list
 /// Finder keeps them in. Finder draws them as template symbols, and so does
 /// the sidebar: no icon is read from disk, which matters on a network mount.
+enum ICloudSupport {
+  static let driveURL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").standardizedFileURL
+  static let containersURL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Mobile Documents").standardizedFileURL
+
+  static func isUbiquitous(_ url: URL) -> Bool {
+    let path = url.standardizedFileURL.path
+    return path == containersURL.path || path.hasPrefix(containersURL.path + "/")
+  }
+
+  /// Extracts original filename from an evicted placeholder `.originalname.icloud`.
+  static func evictedName(for filename: String) -> String? {
+    guard filename.hasPrefix("."), filename.hasSuffix(".icloud"), filename.count > 8 else { return nil }
+    return String(filename.dropFirst().dropLast(7))
+  }
+
+  static func resolvedURL(forEvictedPlaceholder url: URL) -> URL {
+    guard let name = evictedName(for: url.lastPathComponent) else { return url }
+    return url.deletingLastPathComponent().appendingPathComponent(name)
+  }
+
+  /// Exposes native iCloud Drive plus Desktop, Documents, and Downloads resolved
+  /// to their real filesystem paths (skipping iconless third-party app containers).
+  static func places(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [Place] {
+    let fm = FileManager.default
+    let drive = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").standardizedFileURL
+    guard fm.fileExists(atPath: drive.path) else { return [] }
+    var out: [Place] = [
+      Place(name: "iCloud Drive", url: drive, symbol: "icloud"),
+    ]
+    let candidates: [(folder: String, label: String, symbol: String)] = [
+      ("Desktop", "Desktop", "menubar.dock.rectangle"),
+      ("Documents", "Documents", "doc"),
+      ("Downloads", "Downloads", "arrow.down.circle"),
+    ]
+    var seen = Set<String>([drive.path])
+    for entry in candidates {
+      let candidate = drive.appendingPathComponent(entry.folder)
+      var isDir: ObjCBool = false
+      // Resolve symlinks (e.g. Desktop/Documents synced with CloudDocs -> real ~/Desktop, ~/Documents).
+      let real = candidate.resolvingSymlinksInPath().standardizedFileURL
+      guard fm.fileExists(atPath: real.path, isDirectory: &isDir), isDir.boolValue, seen.insert(real.path).inserted else {
+        continue
+      }
+      out.append(Place(name: entry.label, url: real, symbol: entry.symbol))
+    }
+    return out
+  }
+}
+
 enum FinderFavorites {
   static let folder = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/com.apple.sharedfilelist")
@@ -63,6 +114,15 @@ enum FinderFavorites {
   static func symbol(for url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL) -> String {
     let path = url.path
     if path == home.path { return "house" }
+    if path == ICloudSupport.driveURL.path { return "icloud" }
+    if path.hasPrefix(ICloudSupport.driveURL.path + "/") {
+      switch url.lastPathComponent {
+      case "Desktop": return "menubar.dock.rectangle"
+      case "Documents": return "doc"
+      case "Downloads": return "arrow.down.circle"
+      default: return "icloud"
+      }
+    }
     if path.contains("/Library/Mobile Documents/") { return "icloud" }
     if url.lastPathComponent == "Applications" { return "square.grid.3x3" }
     guard url.deletingLastPathComponent().path == home.path else { return "folder" }
@@ -95,7 +155,9 @@ final class PlacesMonitor: ObservableObject {
   static let shared = PlacesMonitor()
 
   @Published private(set) var favorites: [Place] = FinderFavorites.standard
+  @Published private(set) var iCloudPlaces: [Place] = []
   private var loadedStamp: Date?
+  private var iCloudLoaded = false
   private var loading = false
 
   /// A stat when nothing changed; called as browsers load folders.
@@ -103,16 +165,19 @@ final class PlacesMonitor: ObservableObject {
     guard !loading else { return }
     let list = FinderFavorites.list
     let stamp = list.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-    guard stamp != loadedStamp else { return }
+    guard stamp != loadedStamp || !iCloudLoaded else { return }
     loading = true
     DispatchQueue.global(qos: .userInitiated).async {
       let favorites = FinderFavorites.load(from: list)
+      let iCloud = ICloudSupport.places()
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.loading = false
         self.loadedStamp = stamp
+        self.iCloudLoaded = true
         let places = favorites?.isEmpty == false ? favorites! : FinderFavorites.standard
         if places != self.favorites { self.favorites = places }
+        if iCloud != self.iCloudPlaces { self.iCloudPlaces = iCloud }
       }
     }
   }

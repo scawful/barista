@@ -1,6 +1,109 @@
 import Foundation
 import UniformTypeIdentifiers
 
+/// Smart virtual views backed by `FileMetadataStore`.
+enum BrowserSmartView: String, CaseIterable, Identifiable, Equatable, Codable {
+  case starred
+  case recent
+  case annotated
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .starred: return "Starred"
+    case .recent: return "Recent"
+    case .annotated: return "Annotated"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .starred: return "star.fill"
+    case .recent: return "clock.arrow.circlepath"
+    case .annotated: return "note.text"
+    }
+  }
+}
+
+/// What a browser tab shows: a filesystem folder or a built-in virtual surface.
+enum TabDestination: Equatable, Hashable {
+  case folder(URL)
+  case hub
+  case infra
+  case afs
+  case smart(BrowserSmartView)
+
+  var folderURL: URL? {
+    if case .folder(let url) = self { return url }
+    return nil
+  }
+
+  var symbol: String {
+    switch self {
+    case .folder(let url): return FinderFavorites.symbol(for: url)
+    case .hub: return "sparkles"
+    case .infra: return "cpu"
+    case .afs: return "square.stack.3d.up"
+    case .smart(let view): return view.symbol
+    }
+  }
+
+  var defaultTitle: String {
+    switch self {
+    case .folder(let url): return DisplayNames.name(of: url)
+    case .hub: return "Agent Hub"
+    case .infra: return "Infra & Trainings"
+    case .afs: return "AFS Explorer"
+    case .smart(let view): return view.title
+    }
+  }
+
+  var isVirtual: Bool {
+    switch self {
+    case .folder: return false
+    case .hub, .infra, .afs, .smart: return true
+    }
+  }
+
+  fileprivate var normalized: TabDestination {
+    switch self {
+    case .folder(let url): return .folder(url.standardizedFileURL)
+    case .hub, .infra, .afs, .smart: return self
+    }
+  }
+
+  static func == (lhs: TabDestination, rhs: TabDestination) -> Bool {
+    switch (lhs, rhs) {
+    case (.folder(let a), .folder(let b)):
+      return a.standardizedFileURL.path == b.standardizedFileURL.path
+    case (.hub, .hub), (.infra, .infra), (.afs, .afs):
+      return true
+    case (.smart(let a), .smart(let b)):
+      return a == b
+    default:
+      return false
+    }
+  }
+
+  func hash(into hasher: inout Hasher) {
+    switch self {
+    case .folder(let url):
+      hasher.combine(0)
+      hasher.combine(url.standardizedFileURL.path)
+    case .hub:
+      hasher.combine(1)
+    case .infra:
+      hasher.combine(2)
+    case .smart(let view):
+      hasher.combine(3)
+      hasher.combine(view)
+    case .afs:
+      hasher.combine(4)
+    }
+  }
+}
+
 /// One tab's place and its back/forward history.
 struct BrowserTab: Identifiable, Equatable {
   static let historyLimit = 100
@@ -8,43 +111,136 @@ struct BrowserTab: Identifiable, Equatable {
   let id: UUID
   private(set) var history: [URL]
   private(set) var position = 0
+  private(set) var destinationHistory: [TabDestination]
+  private(set) var destinationPosition = 0
+  var isPinned = false
+  var customTitle: String?
+  var savedSelection: Set<URL> = []
+  var savedKindFilter: BrowserKindFilter = .all
+  private let fallbackFolder: URL
 
-  init(_ location: URL, id: UUID = UUID()) {
+  init(_ location: URL, id: UUID = UUID(), isPinned: Bool = false, customTitle: String? = nil) {
+    let standardized = location.standardizedFileURL
     self.id = id
-    history = [location.standardizedFileURL]
+    self.fallbackFolder = standardized
+    self.history = [standardized]
+    self.position = 0
+    self.destinationHistory = [.folder(standardized)]
+    self.destinationPosition = 0
+    self.isPinned = isPinned
+    self.customTitle = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
   }
 
+  init(
+    destination: TabDestination,
+    fallbackFolder: URL = FileManager.default.homeDirectoryForCurrentUser,
+    id: UUID = UUID(),
+    isPinned: Bool = false,
+    customTitle: String? = nil
+  ) {
+    let normalizedDestination = destination.normalized
+    let baseFolder = (normalizedDestination.folderURL ?? fallbackFolder).standardizedFileURL
+    self.id = id
+    self.fallbackFolder = baseFolder
+    self.history = [baseFolder]
+    self.position = 0
+    self.destinationHistory = [normalizedDestination]
+    self.destinationPosition = 0
+    self.isPinned = isPinned
+    self.customTitle = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+  }
+
+  var destination: TabDestination { destinationHistory[destinationPosition] }
   var location: URL { history[position] }
-  var canGoBack: Bool { position > 0 }
-  var canGoForward: Bool { position < history.count - 1 }
-  /// The enclosing folder, nil at the root.
-  var parent: URL? { location.path == "/" ? nil : location.deletingLastPathComponent() }
+  var canNavigateBack: Bool { destinationPosition > 0 }
+  var canNavigateForward: Bool { destinationPosition < destinationHistory.count - 1 }
+  var canGoBack: Bool { canNavigateBack }
+  var canGoForward: Bool { canNavigateForward }
+  /// The enclosing folder, nil at the root or on virtual destinations.
+  var parent: URL? {
+    guard let folder = destination.folderURL else { return nil }
+    return folder.path == "/" ? nil : folder.deletingLastPathComponent()
+  }
 
   /// Going somewhere new drops the forward history, as in a browser.
   mutating func go(to url: URL) {
-    let url = url.standardizedFileURL
-    // Paths, not URLs: one built from a folder's path ends in `/`.
-    guard url.path != location.path else { return }
-    history = Array(history.prefix(position + 1)) + [url]
-    if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
-    position = history.count - 1
+    navigate(to: .folder(url.standardizedFileURL))
   }
 
-  mutating func back() { if canGoBack { position -= 1 } }
-  mutating func forward() { if canGoForward { position += 1 } }
+  mutating func back() { navigateBack() }
+  mutating func forward() { navigateForward() }
+
+  mutating func navigate(to dest: TabDestination) {
+    let normalized = dest.normalized
+    guard normalized != destination else { return }
+    destinationHistory = Array(destinationHistory.prefix(destinationPosition + 1)) + [normalized]
+    if destinationHistory.count > Self.historyLimit {
+      destinationHistory.removeFirst(destinationHistory.count - Self.historyLimit)
+    }
+    destinationPosition = destinationHistory.count - 1
+    syncFolderHistory()
+  }
+
+  mutating func navigateBack() {
+    guard canNavigateBack else { return }
+    destinationPosition -= 1
+    syncFolderHistory()
+  }
+
+  mutating func navigateForward() {
+    guard canNavigateForward else { return }
+    destinationPosition += 1
+    syncFolderHistory()
+  }
+
+  private mutating func syncFolderHistory() {
+    let folders = destinationHistory.compactMap(\.folderURL)
+    if folders.isEmpty {
+      history = [fallbackFolder]
+      position = 0
+    } else {
+      history = folders
+      let countUpToPosition = destinationHistory[...destinationPosition].reduce(0) { count, entry in
+        count + (entry.folderURL != nil ? 1 : 0)
+      }
+      position = max(0, countUpToPosition - 1)
+    }
+  }
 }
 
 /// A browser window's tabs. They live inside the one window, so the tiling
 /// window manager sees a single window however many tabs are open; native
 /// macOS tabs are separate windows to yabai, which is what breaks Finder.
 struct BrowserTabs: Equatable {
+  static let recentlyClosedLimit = 20
+
   private(set) var tabs: [BrowserTab]
   private(set) var selectedID: UUID
+  private(set) var recentlyClosed: [BrowserTab] = []
 
   init(_ location: URL) {
     let tab = BrowserTab(location)
     tabs = [tab]
     selectedID = tab.id
+  }
+
+  init(destination: TabDestination, fallbackFolder: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    let tab = BrowserTab(destination: destination, fallbackFolder: fallbackFolder)
+    tabs = [tab]
+    selectedID = tab.id
+  }
+
+  init(tabs initialTabs: [BrowserTab], selectedID: UUID? = nil) {
+    let source = initialTabs.isEmpty ? [BrowserTab(FileManager.default.homeDirectoryForCurrentUser)] : initialTabs
+    let pinned = source.filter(\.isPinned)
+    let unpinned = source.filter { !$0.isPinned }
+    let ordered = pinned + unpinned
+    self.tabs = ordered
+    if let selectedID, ordered.contains(where: { $0.id == selectedID }) {
+      self.selectedID = selectedID
+    } else {
+      self.selectedID = ordered[0].id
+    }
   }
 
   var selected: BrowserTab {
@@ -55,22 +251,86 @@ struct BrowserTabs: Equatable {
     }
   }
 
-  /// Opens a tab right after the selected one.
+  private var firstUnpinnedIndex: Int {
+    tabs.firstIndex(where: { !$0.isPinned }) ?? tabs.count
+  }
+
+  /// Opens a folder tab right after the selected one (never before pinned tabs).
   @discardableResult
   mutating func open(_ location: URL, select: Bool = true) -> UUID {
-    let tab = BrowserTab(location)
-    let index = (tabs.firstIndex { $0.id == selectedID } ?? tabs.count - 1) + 1
-    tabs.insert(tab, at: index)
+    open(.folder(location), select: select)
+  }
+
+  /// Opens a destination tab: virtual tabs insert right after pinned tabs;
+  /// unpinned folder tabs insert right after the selected tab (after all pinned tabs).
+  @discardableResult
+  mutating func open(_ destination: TabDestination, select: Bool = true) -> UUID {
+    let tab = BrowserTab(destination: destination, fallbackFolder: selected.location)
+    let insertAt: Int
+    if destination.isVirtual {
+      insertAt = firstUnpinnedIndex
+    } else {
+      let afterSelected = (tabs.firstIndex { $0.id == selectedID } ?? tabs.count - 1) + 1
+      insertAt = max(afterSelected, firstUnpinnedIndex)
+    }
+    tabs.insert(tab, at: min(insertAt, tabs.count))
     if select { selectedID = tab.id }
     return tab.id
   }
 
-  /// Returns false for the last tab: closing it closes the window instead.
-  mutating func close(_ id: UUID) -> Bool {
+  /// Returns false for the last tab or for a pinned tab unless `force` is true.
+  mutating func close(_ id: UUID, force: Bool = false) -> Bool {
     guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return false }
+    let tab = tabs[index]
+    if tab.isPinned && !force { return false }
     tabs.remove(at: index)
+    recordClosed(tab)
     if selectedID == id { selectedID = tabs[min(index, tabs.count - 1)].id }
     return true
+  }
+
+  @discardableResult
+  mutating func reopenClosedTab() -> UUID? {
+    guard !recentlyClosed.isEmpty else { return nil }
+    return reopenClosedTab(at: recentlyClosed.count - 1)
+  }
+
+  @discardableResult
+  mutating func reopenClosedTab(at index: Int) -> UUID? {
+    guard recentlyClosed.indices.contains(index) else { return nil }
+    var tab = recentlyClosed.remove(at: index)
+    if tabs.contains(where: { $0.id == tab.id }) {
+      tab = BrowserTab(
+        destination: tab.destination,
+        fallbackFolder: tab.location,
+        isPinned: tab.isPinned,
+        customTitle: tab.customTitle
+      )
+    }
+    let insertAt: Int
+    if tab.isPinned {
+      insertAt = firstUnpinnedIndex
+    } else {
+      let afterSelected = (tabs.firstIndex { $0.id == selectedID } ?? tabs.count - 1) + 1
+      insertAt = max(afterSelected, firstUnpinnedIndex)
+    }
+    tabs.insert(tab, at: min(insertAt, tabs.count))
+    selectedID = tab.id
+    return tab.id
+  }
+
+  mutating func togglePin(_ id: UUID) {
+    guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+    var tab = tabs.remove(at: index)
+    tab.isPinned.toggle()
+    let target = firstUnpinnedIndex
+    tabs.insert(tab, at: target)
+  }
+
+  mutating func rename(_ id: UUID, title: String?) {
+    guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+    let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+    tabs[index].customTitle = (trimmed?.isEmpty == false) ? trimmed : nil
   }
 
   mutating func select(_ id: UUID) {
@@ -86,12 +346,115 @@ struct BrowserTabs: Equatable {
   mutating func move(_ id: UUID, to destination: Int) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     let tab = tabs.remove(at: index)
-    tabs.insert(tab, at: max(0, min(destination, tabs.count)))
+    let lowerBound = tab.isPinned ? 0 : firstUnpinnedIndex
+    let upperBound = tab.isPinned ? firstUnpinnedIndex : tabs.count
+    tabs.insert(tab, at: max(lowerBound, min(destination, upperBound)))
+  }
+
+  /// Moves one tab next to `target` without changing selection.
+  mutating func move(_ id: UUID, before targetID: UUID) {
+    guard id != targetID,
+          let from = tabs.firstIndex(where: { $0.id == id }),
+          let target = tabs.firstIndex(where: { $0.id == targetID })
+    else { return }
+    let tab = tabs[from]
+    guard tab.isPinned == tabs[target].isPinned else { return }
+    tabs.remove(at: from)
+    tabs.insert(tab, at: min(target, tabs.count))
+  }
+
+  /// Duplicates `id` right after it and returns the new tab's ID.
+  @discardableResult
+  mutating func duplicate(_ id: UUID) -> UUID {
+    let source = tabs.first { $0.id == id } ?? selected
+    let copy = BrowserTab(
+      destination: source.destination,
+      fallbackFolder: source.location,
+      isPinned: false,
+      customTitle: source.customTitle
+    )
+    let afterSource = (tabs.firstIndex { $0.id == source.id } ?? tabs.count - 1) + 1
+    let insertAt = max(afterSource, firstUnpinnedIndex)
+    tabs.insert(copy, at: min(insertAt, tabs.count))
+    selectedID = copy.id
+    return copy.id
+  }
+
+  mutating func closeOthers(keeping id: UUID) -> Bool {
+    guard tabs.count > 1, tabs.contains(where: { $0.id == id }) else { return false }
+    let removed = tabs.filter { $0.id != id && !$0.isPinned }
+    guard !removed.isEmpty else { return false }
+    removed.forEach { recordClosed($0) }
+    tabs.removeAll { $0.id != id && !$0.isPinned }
+    if !tabs.contains(where: { $0.id == selectedID }) {
+      selectedID = id
+    }
+    return true
+  }
+
+  mutating func closeRight(of id: UUID) -> Bool {
+    guard tabs.count > 1,
+          let index = tabs.firstIndex(where: { $0.id == id }),
+          index + 1 < tabs.count
+    else { return false }
+    let removed = tabs[(index + 1)...].filter { !$0.isPinned }
+    guard !removed.isEmpty else { return false }
+    removed.forEach { recordClosed($0) }
+    var kept = Array(tabs[...index])
+    kept.append(contentsOf: tabs[(index + 1)...].filter(\.isPinned))
+    tabs = kept
+    if !tabs.contains(where: { $0.id == selectedID }) {
+      selectedID = id
+    }
+    return true
+  }
+
+  func displayTitle(for tab: BrowserTab) -> String {
+    if let custom = tab.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+      return custom
+    }
+    switch tab.destination {
+    case .hub, .infra, .afs, .smart:
+      return tab.destination.defaultTitle
+    case .folder(let url):
+      let base = DisplayNames.name(of: url)
+      let key = base.lowercased()
+      var matchingCount = 0
+      for openTab in tabs {
+        if let custom = openTab.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+          continue
+        }
+        if case .folder(let otherURL) = openTab.destination,
+           DisplayNames.name(of: otherURL).lowercased() == key {
+          matchingCount += 1
+          if matchingCount >= 2 { break }
+        }
+      }
+      if matchingCount >= 2 && url.path != "/" {
+        let parentName = DisplayNames.name(of: url.deletingLastPathComponent())
+        return "\(base) — \(parentName)"
+      }
+      return base
+    }
+  }
+
+  private mutating func recordClosed(_ tab: BrowserTab) {
+    recentlyClosed.append(tab)
+    if recentlyClosed.count > Self.recentlyClosedLimit {
+      recentlyClosed.removeFirst(recentlyClosed.count - Self.recentlyClosedLimit)
+    }
   }
 
   mutating func go(to url: URL) { selected.go(to: url) }
   mutating func back() { selected.back() }
   mutating func forward() { selected.forward() }
+  mutating func navigate(to destination: TabDestination) { selected.navigate(to: destination) }
+  mutating func navigateBack() { selected.navigateBack() }
+  mutating func navigateForward() { selected.navigateForward() }
+}
+
+private extension String {
+  var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 struct FileEntry: Identifiable, Equatable {
@@ -113,6 +476,8 @@ struct FileEntry: Identifiable, Equatable {
   /// Its place in Finder's name order among the rows it was listed with.
   var nameOrder: Int?
   var tags: [FinderTag] = []
+  var isEvictedICloud = false
+  var isInICloud = false
   var id: URL { url }
 }
 
@@ -138,7 +503,7 @@ enum FileSortKey: String, CaseIterable, Identifiable, Codable {
 
 /// How a browser draws its folder, as Finder's View menu offers.
 enum BrowserLayout: String, CaseIterable, Identifiable, Codable {
-  case list, icons, columns
+  case list, icons, columns, gallery
 
   /// The layout picked last before folders had views of their own; the
   /// default until View → Use as Defaults sets one.
@@ -151,6 +516,7 @@ enum BrowserLayout: String, CaseIterable, Identifiable, Codable {
     case .list: return "as List"
     case .icons: return "as Icons"
     case .columns: return "as Columns"
+    case .gallery: return "as Gallery"
     }
   }
 
@@ -159,7 +525,17 @@ enum BrowserLayout: String, CaseIterable, Identifiable, Codable {
     case .list: return "list.bullet"
     case .icons: return "square.grid.2x2"
     case .columns: return "rectangle.split.3x1"
+    case .gallery: return "squares.below.rectangle"
     }
+  }
+
+  /// Whether the icon size (slider, ⌥⌘- and ⌥⌘+, pinch) applies.
+  var showsIcons: Bool { self == .icons }
+
+  /// The view picker's tooltip; a workspace's board takes ⌥⌘0, ahead of the
+  /// layouts as its segment is.
+  static func pickerHelp(board: Bool) -> String {
+    (board ? "Board (⌥⌘0), list" : "List") + ", icons, columns, or gallery (⌥⌘1, ⌥⌘2, ⌥⌘3, ⌥⌘4)"
   }
 
   /// The folders drawn as columns before `location`'s own: its enclosing
@@ -196,6 +572,119 @@ enum BrowserLayout: String, CaseIterable, Identifiable, Codable {
   }
 }
 
+/// Instant in-memory filter pills shown in the View/Browse Bar.
+enum BrowserKindFilter: String, CaseIterable, Identifiable, Codable {
+  case all, images, video, code, docs, folders
+
+  var id: Self { self }
+
+  var title: String {
+    switch self {
+    case .all: return "All"
+    case .images: return "Images"
+    case .video: return "Video"
+    case .code: return "Code"
+    case .docs: return "Docs"
+    case .folders: return "Folders"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .all: return "square.grid.2x2"
+    case .images: return "photo"
+    case .video: return "film"
+    case .code: return "chevron.left.forwardslash.chevron.right"
+    case .docs: return "doc.text"
+    case .folders: return "folder"
+    }
+  }
+
+  func matches(_ entry: FileEntry) -> Bool {
+    switch self {
+    case .all:
+      return true
+    case .folders:
+      return entry.isFolder
+    case .images:
+      guard !entry.isFolder else { return false }
+      return Self.isImage(Self.effectiveURL(for: entry))
+    case .video:
+      guard !entry.isFolder else { return false }
+      return Self.isVideo(Self.effectiveURL(for: entry))
+    case .code:
+      guard !entry.isFolder else { return false }
+      return Self.isCode(Self.effectiveURL(for: entry))
+    case .docs:
+      guard !entry.isFolder else { return false }
+      return Self.isDoc(Self.effectiveURL(for: entry))
+    }
+  }
+
+  private static func effectiveURL(for entry: FileEntry) -> URL {
+    entry.isEvictedICloud ? ICloudSupport.resolvedURL(forEvictedPlaceholder: entry.url) : entry.url
+  }
+
+  private static let imageExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg",
+    "ico", "icns", "raw", "dng", "cr2", "nef", "arw", "avif", "jxl", "psd", "tga",
+  ]
+  private static let videoExtensions: Set<String> = [
+    "mp4", "mov", "m4v", "mkv", "webm", "avi", "flv", "wmv", "mpg", "mpeg", "ts", "3gp", "ogv",
+  ]
+  private static let codeExtensions: Set<String> = [
+    "html", "htm", "xml", "xhtml", "sql", "php", "dart", "scala", "ex", "exs", "erl", "hrl",
+    "hs", "lhs", "ml", "mli", "fs", "fsx", "jl", "nix", "tf", "hcl", "proto", "graphql", "gql",
+    "vue", "svelte", "astro", "gradle", "groovy", "kts", "podspec", "plist", "xcconfig",
+    "entitlements", "diff", "patch", "ini", "cfg", "v", "sv", "vhd", "vhdl", "glsl", "metal",
+    "wgsl", "sol", "nim", "cr", "hx", "cljs", "edn", "rkt", "awk", "sed", "ps1", "bat", "cmd",
+  ]
+  private static let docExtensions: Set<String> = [
+    "md", "markdown", "mdown", "mkd", "org", "txt", "text", "rtf", "rtfd", "pdf", "doc", "docx",
+    "pages", "odt", "ott", "epub", "tex", "latex", "rst", "adoc", "asciidoc", "csv", "tsv",
+    "xls", "xlsx", "numbers", "ods", "ppt", "pptx", "key", "odp", "log", "man", "nfo",
+  ]
+  private static let docFilenames: Set<String> = [
+    "readme", "license", "copying", "authors", "contributors", "changelog", "history", "todo", "notes", "notice",
+  ]
+
+  private static func isImage(_ url: URL) -> Bool {
+    let ext = url.pathExtension.lowercased()
+    guard !ext.isEmpty else { return false }
+    if imageExtensions.contains(ext) { return true }
+    return UTType(filenameExtension: ext)?.conforms(to: .image) == true
+  }
+
+  private static func isVideo(_ url: URL) -> Bool {
+    let ext = url.pathExtension.lowercased()
+    guard !ext.isEmpty else { return false }
+    if videoExtensions.contains(ext) { return true }
+    guard let type = UTType(filenameExtension: ext) else { return false }
+    return type.conforms(to: .movie) || type.conforms(to: .video)
+  }
+
+  private static func isCode(_ url: URL) -> Bool {
+    if Syntax.of(url) != nil { return true }
+    let ext = url.pathExtension.lowercased()
+    guard !ext.isEmpty else { return false }
+    if codeExtensions.contains(ext) { return true }
+    return UTType(filenameExtension: ext)?.conforms(to: .sourceCode) == true
+  }
+
+  private static func isDoc(_ url: URL) -> Bool {
+    guard !isImage(url), !isVideo(url), !isCode(url) else { return false }
+    let ext = url.pathExtension.lowercased()
+    if ext.isEmpty {
+      return docFilenames.contains(url.lastPathComponent.lowercased())
+    }
+    if docExtensions.contains(ext) { return true }
+    guard let type = UTType(filenameExtension: ext) else { return false }
+    return type.conforms(to: .pdf) || type.conforms(to: .rtf) || type.conforms(to: .rtfd)
+      || type.conforms(to: .spreadsheet) || type.conforms(to: .presentation)
+      || type.conforms(to: .plainText)
+  }
+}
+
 enum FileListing {
   /// Not the localized type description: asked per file, it costs more than
   /// every other key together, and files with one extension share it.
@@ -217,10 +706,20 @@ enum FileListing {
   }
 
   /// Nil when the folder cannot be read (missing, or privacy access denied).
+  /// Surface evicted `.icloud` placeholders inside iCloud folders even when
+  /// hidden files are off so remote files remain discoverable & downloadable.
   static func load(_ folder: URL, hidden: Bool = false) -> [FileEntry]? {
-    guard let urls = try? FileManager.default.contentsOfDirectory(
-      at: folder, includingPropertiesForKeys: keys, options: hidden ? [] : [.skipsHiddenFiles])
+    let iCloud = ICloudSupport.isUbiquitous(folder)
+    let options: FileManager.DirectoryEnumerationOptions = (hidden || iCloud) ? [] : [.skipsHiddenFiles]
+    guard var urls = try? FileManager.default.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: keys, options: options)
     else { return nil }
+    if !hidden && iCloud {
+      urls = urls.filter { url in
+        let name = url.lastPathComponent
+        return !name.hasPrefix(".") || ICloudSupport.evictedName(for: name) != nil
+      }
+    }
     return ranked(urls.map { entry($0) })
   }
 
@@ -236,19 +735,25 @@ enum FileListing {
 
   /// `url` as a row, under its localized name unless `name` is given.
   static func entry(_ url: URL, name: String? = nil) -> FileEntry {
-    let values = try? url.resourceValues(forKeys: Set(keys))
+    let evicted = ICloudSupport.evictedName(for: url.lastPathComponent)
+    let values = try? url.resourceValues(forKeys: Set(keys + [.ubiquitousItemDownloadingStatusKey]))
     // Resource values describe a symlink itself; its target decides whether it browses.
     let target = values?.isSymbolicLink == true
       ? try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
       : values
-    let isFolder = target?.isDirectory == true && target?.isPackage != true
-    return FileEntry(url: url, name: name ?? values?.localizedName ?? url.lastPathComponent, isFolder: isFolder,
+    let isFolder = evicted == nil && target?.isDirectory == true && target?.isPackage != true
+    let typeURL = evicted != nil ? ICloudSupport.resolvedURL(forEvictedPlaceholder: url) : url
+    let notDownloaded = evicted != nil || values?.ubiquitousItemDownloadingStatus == .notDownloaded
+    return FileEntry(url: url, name: name ?? evicted ?? values?.localizedName ?? url.lastPathComponent,
+                     isFolder: isFolder,
                      modified: values?.contentModificationDate ?? .distantPast,
                      created: values?.creationDate ?? .distantPast,
                      added: values?.addedToDirectoryDate ?? .distantPast,
                      size: isFolder ? nil : values?.fileSize.map(Int64.init),
-                     kind: kind(of: url, isFolder: isFolder, isExecutable: values?.isExecutable == true),
-                     tags: FinderTags.read(url))
+                     kind: kind(of: typeURL, isFolder: isFolder, isExecutable: values?.isExecutable == true),
+                     tags: FinderTags.read(url),
+                     isEvictedICloud: notDownloaded,
+                     isInICloud: ICloudSupport.isUbiquitous(url))
   }
 
   /// Folders come first for a name sort, as in Finder; ties fall back to name.
@@ -278,10 +783,11 @@ enum FileListing {
     return order.map { entries[$0] }
   }
 
-  static func filtered(_ entries: [FileEntry], query: String) -> [FileEntry] {
+  static func filtered(_ entries: [FileEntry], query: String, kind: BrowserKindFilter = .all) -> [FileEntry] {
+    let byKind = kind == .all ? entries : entries.filter { kind.matches($0) }
     let query = query.trimmingCharacters(in: .whitespaces)
-    guard !query.isEmpty else { return entries }
-    return entries.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    guard !query.isEmpty else { return byKind }
+    return byKind.filter { $0.name.localizedCaseInsensitiveContains(query) }
   }
 }
 
@@ -386,6 +892,18 @@ enum FileOperations {
     let values = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
     guard values?.isAliasFile == true, values?.isSymbolicLink != true else { return nil }
     return try? URL(resolvingAliasFileAt: url, options: [.withoutUI])
+  }
+
+  static func downloadICloud(_ urls: [URL]) throws {
+    for url in urls {
+      try FileManager.default.startDownloadingUbiquitousItem(at: url)
+    }
+  }
+
+  static func evictICloud(_ urls: [URL]) throws {
+    for url in urls {
+      try FileManager.default.evictUbiquitousItem(at: url)
+    }
   }
 
   /// Copies or moves `url` into `folder`, keeping both when the name is taken.

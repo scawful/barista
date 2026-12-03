@@ -88,6 +88,34 @@ class OracleBindingSyncTests(unittest.TestCase):
         found = self.module.list_devbuilds(self.devbuilds)
         self.assertEqual(found[0][0], 67)
 
+    def test_editor_refresh_follows_publication_and_invalidates_stale_status(self):
+        self.prepare_pin()
+        binding = {"main_test_pin": {"beta": "72"}}
+        self.binding_path.write_text(json.dumps(binding))
+        output = self.base / "project workspace" / "oracle-beta-context.json"
+        self.make_devbuild(71, b"old")
+        published = self.make_devbuild(72, b"current")
+        draft = self.make_devbuild(74, b"private")
+        next_manifest = next(draft.glob("*.manifest.json"))
+        pending = next_manifest.with_suffix(".pending")
+        next_manifest.rename(pending)
+        with mock.patch.dict(os.environ, {"OOS_GAMEPLAY_SELECTION": str(self.base / "missing")}):
+            self.assertEqual(self.module.editor_context(output), 0)
+            context = json.loads(output.read_text())
+            self.assertEqual(context, dict(label="b72", **self.module.published_rom(72, published)))
+            pending.rename(next_manifest)
+            self.assertEqual(self.module.editor_context(output), 0)
+            self.assertEqual(json.loads(output.read_text())["label"], "b74")
+            next_manifest.rename(pending)
+            next(published.glob("*.bps")).write_bytes(b"damaged")
+            self.assertNotEqual(self.module.editor_context(output), 0)
+            error = json.loads(output.read_text())
+            self.assertEqual(set(error), {"error"})
+            self.assertIn("refusing downgrade", error["error"])
+            self.binding_path.unlink()
+            self.assertNotEqual(self.module.editor_context(output), 0)
+            self.assertIn("No Oracle binding", json.loads(output.read_text())["error"])
+
     def test_audit_flags_stale_main_test(self):
         old = self.make_devbuild(66, b"old-rom")
         self.make_devbuild(67, b"new-rom")

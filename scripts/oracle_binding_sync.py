@@ -10,6 +10,10 @@ Commands:
       package. Without --apply, print the candidate JSON. With --apply, write
       oracle.json (and optionally dock.json Main-test title) after a rollback copy.
 
+  oracle_binding_sync.py editor-context --output PATH
+      Write the publisher-verified Yaze status. An unavailable publication clears
+      the descriptor and returns 4. The optional private lane is checked separately.
+
   oracle_binding_sync.py install-watch
       Register a background launchd directory watcher and 30-minute reconciliation.
   oracle_binding_sync.py launch-beta
@@ -432,6 +436,28 @@ def verified_pin(binding):
         raise ValueError(
             "Mesen launcher changed; review its pinned SHA-256 before launching."
         )
+    beta, rom = latest_publication(previous)
+    label = f"OoS-b{beta}"
+    instance = f"user-oos-b{beta}-{rom['rom_hash'][:16]}"
+    profile = BINDING.parent / "mesen-beta-profiles" / instance
+    seed = Path(old.get("seed_home") or DEFAULT_PROFILE_HOME)
+    old_home = expand(old.get("home"))
+    if old_home and old_home != profile and (old_home / "settings.json").is_file():
+        seed = old_home
+    return dict(
+        rom,
+        beta=str(beta),
+        title=label,
+        instance=instance,
+        home=str(profile),
+        seed_home=str(seed),
+        socket=f"/tmp/mesen2-{instance}.sock",
+        launcher_path=str(launcher),
+        launcher_hash=launcher_hash,
+    )
+
+
+def latest_publication(previous):
     for beta, folder in list_devbuilds():
         rom = published_rom(beta, folder)
         if not rom:
@@ -440,35 +466,57 @@ def verified_pin(binding):
             raise ValueError(
                 f"Published pin b{previous['beta']} unavailable; refusing downgrade"
             )
-        label = f"OoS-b{beta}"
-        instance = f"user-oos-b{beta}-{rom['rom_hash'][:16]}"
-        profile = BINDING.parent / "mesen-beta-profiles" / instance
-        seed = Path(old.get("seed_home") or DEFAULT_PROFILE_HOME)
-        old_home = expand(old.get("home"))
-        if old_home and old_home != profile and (old_home / "settings.json").is_file():
-            seed = old_home
-        return dict(
-            rom,
-            beta=str(beta),
-            title=label,
-            instance=instance,
-            home=str(profile),
-            seed_home=str(seed),
-            socket=f"/tmp/mesen2-{instance}.sock",
-            launcher_path=str(launcher),
-            launcher_hash=launcher_hash,
-        )
+        return beta, rom
     raise ValueError(
         f"No complete published beta with a verified ROM and patch in {DEVBUILDS}"
     )
 
 
+def editor_candidate(binding):
+    lane = "beta2-current-cumulative"
+    registry = Path(os.environ.get("OOS_GAMEPLAY_SELECTION") or
+                    HOME / ".context/projects/oracle-of-secrets/scratchpad/operations/gameplay_cartridge.json")
+    repo = expand(binding.get("repo")) or HOME / "src/hobby/oracle-of-secrets"
+    try:
+        row = json.loads(registry.read_text())["lanes"][lane]
+        check = subprocess.run(
+            [sys.executable, str(repo / "Scripts/Agents/rom_guard.py"), "current"],
+            env={**os.environ, "OOS_GAMEPLAY_LANE": lane, "OOS_GAMEPLAY_SELECTION": str(registry)},
+            capture_output=True, text=True, check=True, timeout=10,
+        )
+        path = Path(check.stdout.strip())
+        if path.is_absolute() and str(path) == row["playable"] and sha256(path) == row["playable_sha256"]:
+            return {"label": lane, "rom_path": str(path), "rom_hash": row["playable_sha256"]}
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def editor_context(output):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            binding = load_binding(BINDING)
+            beta, rom = latest_publication(binding.get("main_test_pin") or {})
+            context = {"label": f"b{beta}", **rom}
+            candidate = editor_candidate(binding)
+            if candidate:
+                context["candidate"] = candidate
+        except (OSError, ValueError, KeyError, TypeError, SystemExit) as error:
+            atomic_json(output, {"error": str(error)})
+            print(f"Oracle beta unavailable: {error}", file=sys.stderr)
+            return 4
+        atomic_json(output, context)
+        return 0
+
+
 def atomic_json(path, value):
-    old = path.stat()
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
         tmp = Path(stream.name)
         try:
-            os.fchmod(stream.fileno(), stat.S_IMODE(old.st_mode))
+            os.fchmod(stream.fileno(), mode)
             json.dump(value, stream, indent=2, ensure_ascii=False)
             stream.write("\n")
             stream.flush()
@@ -717,10 +765,14 @@ def main(argv):
     pin = sub.add_parser("pin-latest")
     pin.add_argument("--apply", action="store_true")
     pin.add_argument("--dock", action="store_true")
+    editor = sub.add_parser("editor-context")
+    editor.add_argument("--output", type=Path, required=True)
     sub.add_parser("launch-beta")
     sub.add_parser("install-watch")
     args = parser.parse_args(argv)
     try:
+        if args.command == "editor-context":
+            return editor_context(args.output)
         if args.command == "install-watch":
             return install_watch()
         if args.command == "launch-beta":

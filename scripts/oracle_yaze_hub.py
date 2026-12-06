@@ -9,6 +9,8 @@ Commands:
                                   open the real Oracle project (launcher default: Daily);
                                   focuses the editor already holding the ROM lock
   oracle_yaze_hub.py open-yaze-dev  open the real Oracle project in Yaze Dev
+  oracle_yaze_hub.py open-path PATH...
+                                  open .yazeproj bundles (Finder double-click via Open Oracle.app)
   oracle_yaze_hub.py lock-label     print the project-ROM editor-lock state
 
 Sources for "pending design proposals" (read-only):
@@ -222,21 +224,59 @@ def open_yaze(launcher: Path = LAUNCHER, editor_mode: str | None = None, label: 
         # One editor owns the project ROM; a second click brings it forward.
         subprocess.run(["/usr/bin/open", "-a", str(running)], check=False)
         return 0
-    LOG.parent.mkdir(parents=True, exist_ok=True)
     if LOCK_TOOL.is_file():
         # The lock tool holds rom.editor-lock for the life of the yaze process.
         command = [sys.executable, str(LOCK_TOOL), "hold", "--owner", "scawful", "--", "/bin/zsh", str(launcher)]
     else:
         command = ["/bin/zsh", str(launcher)]
-    env = {**os.environ, "ORACLE_BUNDLE": str(PROJECT), "OOS_PROJECT_BUNDLE": str(PROJECT),
-           "HUB_LOG": str(LOG), "HUB_LABEL": label}
-    env.pop("ORACLE_EDITOR", None)
+    env = {"ORACLE_BUNDLE": str(PROJECT), "OOS_PROJECT_BUNDLE": str(PROJECT)}
     if editor_mode:
         env["ORACLE_EDITOR"] = editor_mode
+    spawn(command, env, label)
+    return 0
+
+
+def spawn(command: list[str], extra_env: dict[str, str], label: str) -> None:
+    """Start command detached, logging to LOG and notifying if it exits non-zero."""
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "HUB_LOG": str(LOG), "HUB_LABEL": label}
+    env.pop("ORACLE_EDITOR", None)
+    env.update(extra_env)
     with LOG.open("w") as out:
         subprocess.Popen(["/bin/zsh", "-c", NOTIFY_ON_FAILURE, "oracle-yaze-hub", *command],
                          stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True, env=env)
+
+
+def open_path(target: Path) -> int:
+    """Open a .yazeproj the way Finder double-click should (Open Oracle.app calls this).
+
+    The saved Oracle project goes through open_yaze (Daily, ROM lock, focus).
+    Another Oracle-complete bundle (has compiler-source) uses Open Oracle.command
+    with ORACLE_BUNDLE, like open-prototype-lab.sh. Anything else opens in the
+    editor that launcher verifies, without the Oracle render/hash steps it needs.
+    """
+    target = target.expanduser().resolve()
+    if target == PROJECT.expanduser().resolve():
+        return open_yaze()
+    label = f"Open {target.name}"
+    if not target.exists():
+        notify("Yaze did not open", f"Not found: {target}")
+        return 1
+    if not LAUNCHER.is_file():
+        notify("Yaze did not open", f"Launcher missing: {LAUNCHER}")
+        return 1
+    if (target / "compiler-source").is_dir():
+        spawn(["/bin/zsh", str(LAUNCHER)], {"ORACLE_BUNDLE": str(target)}, label)
+        return 0
+    probe = subprocess.run(["/bin/zsh", str(LAUNCHER)], capture_output=True, text=True, check=False,
+                           env={**{k: v for k, v in os.environ.items() if k != "ORACLE_EDITOR"},
+                                "ORACLE_DRY_RUN": "1"})
+    editor = probe.stdout.strip().splitlines()[-1] if probe.stdout.strip() else ""
+    if probe.returncode != 0 or not os.access(editor, os.X_OK):
+        notify("Yaze did not open", (probe.stderr.strip() or "Open Oracle.command found no editor")[-200:])
+        return 1
+    spawn([editor, f"--rom_file={target}", "--startup_welcome=hide"], {}, label)
     return 0
 
 
@@ -261,6 +301,8 @@ def main(argv: list[str]) -> int:
         return open_yaze(editor_mode=mode, label=f"Yaze OoS ({mode})" if mode else "Yaze OoS")
     if command == "open-yaze-dev":
         return open_yaze(DEV_LAUNCHER, label="Yaze Dev")
+    if command == "open-path" and len(argv) > 2:
+        return max(open_path(Path(p)) for p in argv[2:])
     if command == "lock-label":
         print(lock_state()[0])
         return 0

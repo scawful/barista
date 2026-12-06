@@ -5,7 +5,9 @@ Commands:
   oracle_yaze_hub.py count [--long]  print "<n> pending" for the bar popup row
   oracle_yaze_hub.py index [--open]
                                   write the pending-proposals page and open it
-  oracle_yaze_hub.py open-yaze      open the real Oracle project in the pinned yaze
+  oracle_yaze_hub.py open-yaze [pinned|daily]
+                                  open the real Oracle project (launcher default: Daily);
+                                  focuses the editor already holding the ROM lock
   oracle_yaze_hub.py open-yaze-dev  open the real Oracle project in Yaze Dev
   oracle_yaze_hub.py lock-label     print the project-ROM editor-lock state
 
@@ -173,21 +175,68 @@ def lock_state() -> tuple[str, int]:
     return (result.stdout.strip() or result.stderr.strip() or "ROM lock: unknown"), result.returncode
 
 
-def open_yaze(launcher: Path = LAUNCHER, editor_mode: str = "pinned") -> int:
+LOCK_FILE = Path(os.environ.get("OOS_ROM_LOCK", str(PROJECT.parent / ".rom-editor.lock"))).expanduser()
+
+# Runs the launcher, then posts a notification when it exits non-zero, so a
+# failed dock/bar click is visible instead of only landing in LOG.
+NOTIFY_ON_FAILURE = r'''
+"$@"
+rc=$?
+if (( rc != 0 )); then
+  msg=$(/usr/bin/grep -v '^[[:space:]]*$' "$HUB_LOG" 2>/dev/null | /usr/bin/tail -n 1)
+  /usr/bin/osascript -e 'on run argv' \
+    -e 'display notification (item 1 of argv) with title "Yaze did not open" subtitle (item 2 of argv)' \
+    -e 'end run' "${msg:-exit code $rc}" "$HUB_LABEL (exit $rc) - log: $HUB_LOG" >/dev/null 2>&1
+fi
+exit $rc
+'''
+
+
+def notify(title: str, message: str) -> None:
+    subprocess.run(["/usr/bin/osascript", "-e", "on run argv",
+                    "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+                    "-e", "end run", title, message], capture_output=True, check=False)
+
+
+def running_editor_app() -> Path | None:
+    """The .app of the live yaze holding the project ROM lock, if any."""
+    try:
+        pid = int(json.loads(LOCK_FILE.read_text()).get("pid"))
+        os.kill(pid, 0)
+    except (OSError, ValueError, TypeError):
+        return None
+    exe = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)],
+                         capture_output=True, text=True, check=False).stdout.strip()
+    marker = ".app/Contents/MacOS/"
+    return Path(exe.split(marker)[0] + ".app") if marker in exe else None
+
+
+def open_yaze(launcher: Path = LAUNCHER, editor_mode: str | None = None, label: str = "Yaze OoS") -> int:
+    """Open the Oracle project. editor_mode None keeps the launcher's own default (Daily)."""
     if not launcher.is_file():
         print(f"Oracle launcher missing: {launcher}", file=sys.stderr)
+        notify("Yaze did not open", f"Launcher missing: {launcher}")
         return 1
+    running = running_editor_app()
+    if running is not None:
+        # One editor owns the project ROM; a second click brings it forward.
+        subprocess.run(["/usr/bin/open", "-a", str(running)], check=False)
+        return 0
     LOG.parent.mkdir(parents=True, exist_ok=True)
     if LOCK_TOOL.is_file():
         # The lock tool holds rom.editor-lock for the life of the yaze process.
         command = [sys.executable, str(LOCK_TOOL), "hold", "--owner", "scawful", "--", "/bin/zsh", str(launcher)]
     else:
         command = ["/bin/zsh", str(launcher)]
+    env = {**os.environ, "ORACLE_BUNDLE": str(PROJECT), "OOS_PROJECT_BUNDLE": str(PROJECT),
+           "HUB_LOG": str(LOG), "HUB_LABEL": label}
+    env.pop("ORACLE_EDITOR", None)
+    if editor_mode:
+        env["ORACLE_EDITOR"] = editor_mode
     with LOG.open("w") as out:
-        subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True,
-                         env={**os.environ, "ORACLE_EDITOR": editor_mode, "ORACLE_BUNDLE": str(PROJECT),
-                              "OOS_PROJECT_BUNDLE": str(PROJECT)})
+        subprocess.Popen(["/bin/zsh", "-c", NOTIFY_ON_FAILURE, "oracle-yaze-hub", *command],
+                         stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         start_new_session=True, env=env)
     return 0
 
 
@@ -207,9 +256,11 @@ def main(argv: list[str]) -> int:
             subprocess.run(["open", str(path)], check=False)
         return 0
     if command == "open-yaze":
-        return open_yaze()
+        # Optional channel: `open-yaze pinned` reopens the qualified c3281ef0e fallback.
+        mode = argv[2] if len(argv) > 2 else None
+        return open_yaze(editor_mode=mode, label=f"Yaze OoS ({mode})" if mode else "Yaze OoS")
     if command == "open-yaze-dev":
-        return open_yaze(DEV_LAUNCHER, editor_mode="dev")
+        return open_yaze(DEV_LAUNCHER, label="Yaze Dev")
     if command == "lock-label":
         print(lock_state()[0])
         return 0

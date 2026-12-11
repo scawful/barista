@@ -53,7 +53,7 @@ class OracleBindingSyncTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def make_devbuild(self, beta: int, payload: bytes) -> Path:
+    def make_devbuild(self, beta, payload: bytes) -> Path:
         folder = self.devbuilds / f"oracle-beta-b{beta}-20261118"
         folder.mkdir()
         rom = folder / "oos168x.sfc"
@@ -87,6 +87,40 @@ class OracleBindingSyncTests(unittest.TestCase):
         self.make_devbuild(67, b"b67")
         found = self.module.list_devbuilds(self.devbuilds)
         self.assertEqual(found[0][0], 67)
+
+    def test_fix_release_survives_editor_refresh_and_prevents_downgrade(self):
+        self.prepare_pin()
+        self.make_devbuild(101, b"original")
+        fixed = self.make_devbuild("101-fix1", b"corrected")
+        output = self.base / "beta.json"
+        with mock.patch.object(self.module, "editor_candidate", return_value=None):
+            self.assertEqual(self.module.editor_context(output), 0)
+        self.assertEqual(json.loads(output.read_text()), dict(
+            label="b101-fix1", **self.module.published_rom("101-fix1", fixed)
+        ))
+        self.module.pin_latest({}, True, True)
+        saved = json.loads(self.binding_path.read_text())
+        self.assertEqual(saved["main_test_label"], "OoS-b101-fix1")
+        next(fixed.glob("*.bps")).write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "refusing downgrade"):
+            self.module.latest_publication(saved["main_test_pin"])
+        self.assertEqual(self.module.latest_publication(None)[0], 101)
+
+    def test_numbered_fixes_sort_within_their_release(self):
+        versions = [102, "101.1", "101-fix10", "101-fix2", 101, "99-fix8"]
+        for beta in reversed(versions):
+            self.make_devbuild(beta, str(beta).encode())
+        self.assertEqual([b for b, _ in self.module.list_devbuilds()], versions)
+        parsed = self.module.parse_main_test("--title 'v0.9.0-b101-fix10'")
+        self.assertEqual(parsed["beta"], "101-fix10")
+
+    def test_fix_directory_does_not_credit_a_base_manifest(self):
+        self.make_devbuild(95, b"published")
+        base = self.make_devbuild(101, b"unpatched")
+        base.rename(self.devbuilds / "oracle-beta-b101-fix1-20261211")
+        self.assertEqual(self.module.latest_publication(None)[0], 95)
+        for suffix in ("fix", "fix0", "fix1invalid"):
+            self.assertIsNone(self.module.BETA_DIR_RE.match(f"oracle-beta-b101-{suffix}"))
 
     def test_editor_refresh_follows_publication_and_invalidates_stale_status(self):
         self.prepare_pin()

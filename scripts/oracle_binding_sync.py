@@ -52,8 +52,9 @@ DEFAULT_MESEN = Path("/Applications/Mesen2 OOS.app")
 DEFAULT_PROFILE_HOME = HOME / "Zelda/DevBuilds/oracle-beta-experimental-20261105/profiles/experimental"
 DEFAULT_INSTANCE = "user-oos-beta-experimental-20261105"
 ORACLE_SYMLINK = HOME / ".yaze/oracle/yaze.app"
-BETA_DIR_RE = re.compile(r"^oracle-beta-b(\d+(?:\.\d+)*)(?:-|$)")
-TITLE_RE = re.compile(r"v0\.9\.0-b(\d+)")
+BETA_VERSION = r"\d+(?:\.\d+)*(?:-fix[1-9]\d*)?"
+BETA_DIR_RE = re.compile(rf"^oracle-beta-b({BETA_VERSION})(?:-(?!fix)|$)")
+TITLE_RE = re.compile(rf"v0\.9\.0-b({BETA_VERSION})(?![\d.]|-fix)")
 
 
 @dataclass
@@ -134,7 +135,9 @@ def parse_main_test(command: str) -> dict:
 
 
 def version_key(beta):
-    return tuple(int(n) for n in str(beta).split("."))
+    # Order fixes numerically within a release, before the next decimal beta.
+    release, _, fix = str(beta).partition("-fix")
+    return tuple(int(n) for n in release.split(".")), int(fix or 0)
 
 
 def list_devbuilds(root=None):
@@ -146,7 +149,7 @@ def list_devbuilds(root=None):
         match = BETA_DIR_RE.match(path.name)
         if match and path.is_dir():
             label = match.group(1)
-            found.append((int(label) if "." not in label else label, path))
+            found.append((int(label) if label.isdecimal() else label, path))
     return sorted(found, key=lambda item: (version_key(item[0]), item[1].name), reverse=True)
 
 

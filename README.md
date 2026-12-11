@@ -216,7 +216,7 @@ The Triforce and the Dock’s **Oracle of Secrets** group distinguish the editin
 | --- | --- |
 | Yaze OoS | The qualified Oracle editor with the bound project and its ROM lock. |
 | Yaze x.y.z | The separately installed public release with its own settings. |
-| OoS-bNN | The packaged beta ROM associated with that number. The launch command checks its recorded hash. |
+| OoS-bNN | The packaged beta ROM, including numbered fixes such as OoS-b101-fix1. Each fix needs its own matching manifest, patch and ROM. The launch command checks its recorded hash. |
 | Mesen2-OOS | The Oracle emulator. |
 | ROM Library | The main ROM, staged builds, private candidates, available previews and proposal records. |
 | Oracle Atlas | The project's local map dashboard. |

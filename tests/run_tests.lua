@@ -1,7 +1,7 @@
 #!/usr/bin/env lua
 -- Lightweight Lua test runner for Barista
--- Usage: lua tests/run_tests.sh
---        lua tests/run_tests.sh tests/test_state.lua
+-- Usage: lua tests/run_tests.lua
+--        lua tests/run_tests.lua tests/test_state.lua
 
 -- Ensure modules can be found
 local HOME = os.getenv("HOME") or ""
@@ -90,8 +90,8 @@ else
 end
 
 if #test_files == 0 then
-  print(YELLOW .. "No test files found." .. RESET)
-  os.exit(0)
+  io.stderr:write(RED .. "No test files found in " .. SCRIPT_DIR .. "." .. RESET .. "\n")
+  os.exit(1)
 end
 
 print("\n" .. YELLOW .. "Running Barista tests..." .. RESET .. "\n")
@@ -99,20 +99,22 @@ print("\n" .. YELLOW .. "Running Barista tests..." .. RESET .. "\n")
 for _, file in ipairs(test_files) do
   local basename = file:match("([^/]+)$") or file
   print(YELLOW .. "━━ " .. basename .. " ━━" .. RESET)
-  local chunk, load_err = loadfile(file)
+  local before = total
+  local chunk, detail = loadfile(file)
+  local stage = "parse"
   if chunk then
     local ok, exec_err = pcall(chunk)
     if not ok then
-      total = total + 1
-      failed = failed + 1
-      table.insert(errors, { name = basename .. " (load)", err = tostring(exec_err) })
-      io.write(RED .. "  ✗ " .. RESET .. "failed to execute: " .. tostring(exec_err) .. "\n")
+      stage, detail = "load", tostring(exec_err)
+    elseif total == before then
+      stage, detail = "registration", "No tests registered."
     end
-  else
+  end
+  if detail then
     total = total + 1
     failed = failed + 1
-    table.insert(errors, { name = basename .. " (parse)", err = tostring(load_err) })
-    io.write(RED .. "  ✗ " .. RESET .. "failed to parse: " .. tostring(load_err) .. "\n")
+    table.insert(errors, { name = basename .. " (" .. stage .. ")", err = detail })
+    io.write(RED .. "  ✗ " .. RESET .. detail .. "\n")
   end
 end
 

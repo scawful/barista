@@ -20,13 +20,35 @@ Quick reference: which file defines each bar item, which plugin script runs for 
 | `shortcut_mode` | — | direct `skhd` mode hooks | Hidden by default. The personal leader map shows `LEADER` or `AGENT` here and hides it on return to default mode, leaving the Control Center's layout label untouched. |
 | `front_app` | `plugins/front_app.sh` | `front_app_switched` | With `spaces.merge_front_app` (default on), the active space chip stands in for it: `front_app` draws nothing at zero width and only owns its popup. A left click on the already-active space moves `front_app` in front of that chip and opens the popup there; a focus change only renames `front_app.header`. `merge_front_app=false` restores the chip. Click opens popup (app/window controls). Compiled popup refreshes call `bin/runtime_context_helper fresh-front-app` directly with an absolute yabai path, while helper-missing, failed, and Lua-only paths retain the portable wrapper/context fallback. |
 | `oracle.triforce.*` (popup) | `modules/integrations/oracle.lua` and the shared Oracle binding | on click | **Yaze OoS** opens the qualified editor and project. **Yaze x.y.z** opens the separate stable release. **OoS-bNN** plays the pinned beta. **Mesen2-OOS** opens the Oracle emulator. **ROM Library** collects project and candidate ROMs, and **Oracle Atlas** opens the project dashboard. |
-| `music.studio.*` (popup) | (hover script) | — | The fully populated root stays shallow: `yams`, Logic Pro, and **sp-xcx** (`YamsSP1.app` / `SP-XCX.app`) stay direct when installed; stock SP-1 Utility remains under More Apps. Workflow shortcuts stay direct, and `music.studio.more_apps` / `music.studio.kits` open the secondary apps and Kits/Folders on click. Nested launcher actions close the child and `music_studio` together. |
+| `music.studio.*` (popup) | (hover script) | — | The root keeps `yams`, Logic Pro, and **sp-xcx** direct when installed. **Emacs Workspaces** opens the editor tabs. **Instruments + Audio** (`music.studio.devices`) contains TP-7, OP-Z, Open‑XY, Hydrasynth Patch Browser, the MOTU 828 status and CueMix 5 launchers, and Audio MIDI Setup. **More Apps** and **Kits + Folders** keep their own popups. Nested launcher actions close the child and `music_studio` together. |
 | `cc.*` (popup) | `plugins/control_center.sh` | — | The root shows live space identity and Manual/Tile/Stack selection. `cc.more` owns arrangement operations; `cc.settings` owns global integration visibility and shortcuts. `cc.feedback` appears on failure. `cc.barista` (control panel) and `cc.reload` are the Apple menu's former Controls rows. Space actions use `scripts/space_menu_action.sh` and remain visible after success or failure. Disabled/no-Yabai models retain settings for re-enabling controls. |
 | `front_app.*` (popup) | `plugins/front_app.sh` | — | Root shows app, live window state/location, and immediate window controls. Barista Files and Barista View show their window name in the header, while window actions and saved defaults target the `barista-agent` process. `front_app.move` groups moves, `front_app.defaults` owns saved app rules, and `front_app.more` groups advanced window/app actions. `scripts/window_menu_action.sh` binds mutations to the shown identity and retains visible errors. Disabled/no-Yabai paths retain app actions and Desk extensions. |
 | `space.1` … `space.N` | `plugins/space.sh` | `mouse.entered`, `mouse.exited` | Dynamic; created by `plugins/refresh_spaces.sh` → `plugins/simple_spaces.sh`. With yabai unavailable, Barista falls back to `spaces.count` / macOS Spaces preferences / a 5-space default so non-yabai profiles still show a space strip. |
 | `space_creator*` | `plugins/space_creator.sh` | `mouse.entered`, `mouse.exited` | Dynamic add-space affordance. Per-display creators use their target display plus that display's current space-index list with `ignore_association=off`, producing one visible `+` on each monitor rather than duplicating every creator across every bar. |
 
 Legacy note: the standalone `yabai_status` widget path was removed. Window-manager controls now belong to `control_center` and `front_app` popup rows.
+
+**Music → YAMS Takes** appears when Barista finds the YAMS app. **YAMS Quick Record**
+opens the session without recording. Each row calls the app's `Contents/Resources/yams-jam` helper.
+
+| Action | Helper verb | Result |
+|---|---|---|
+| YAMS Quick Record | `show` | Open the session. |
+| Start take / Stop & save | `start` / `stop` | Record a normal take and save it. |
+| Mark favorite | `mark` | Mark the current timestamp during a take or rolling capture. |
+| Reveal takes | `reveal` | Open the takes folder. |
+| Arm rolling capture | `arm` | Start the rolling buffer. |
+| Save last 30 seconds / 2 minutes / 5 minutes | `last30` / `last120` / `last300` | Save recent audio while rolling continues. |
+| Disarm rolling capture | `disarm` | End rolling capture only. Save wanted clips first. |
+
+Opening the submenu reads `~/Library/Caches/yams/jam-status` once. Reopen it to
+refresh **Recording**, **Armed** or **Idle**. A plain **YAMS Takes** header means
+the status is unavailable. If the helper is missing, install the YAMS build that includes it.
+
+The Music launchers call [emacs_workbench.sh](../../scripts/emacs_workbench.sh)
+to open an existing Emacs frame. The patch catalog and mixer status load on
+click, with no polling from the menu. The operator guide lives in
+`~/Music/Studio/Reference/docs/DESKTOP-STUDIO.md`.
 
 ---
 

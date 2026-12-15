@@ -398,7 +398,7 @@ enum TileGrid {
   }
 }
 
-/// Coordinates active `AVPlayer`s across large tile or board batches so
+/// Coordinates active `AVPlayer`s across viewer windows and tile batches so
 /// opening dozens of movies keeps decoder & memory overhead bounded.
 final class MediaPlayerPool {
   static let shared = MediaPlayerPool()
@@ -560,6 +560,8 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   private var sized = false
   private var saving = false
   @Published private(set) var suspended = false
+  private var stopped = false
+  private var started = false
   private var playerDeferred = false
   private var resumeAt: CMTime?
   /// Its window is out of sight or minimized; a loop starting over waits.
@@ -570,6 +572,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   private var beforeCrop: Zoom?
   private var watcher: FileWatcher?
   private var endObserver: NSObjectProtocol?
+  private var posterGenerator: AVAssetImageGenerator?
 
   var isVideo: Bool { kind == .video }
   var hasEdits: Bool { rotation != 0 || trim != nil || applied != nil }
@@ -579,13 +582,15 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   }
 
   /// `tiles` is how many share the window as it opens.
-  init(url: URL, kind: ViewerKind, tiles: Int = 1) {
+  init(url: URL, kind: ViewerKind, tiles: Int = 1, deferred: Bool = false,
+       order: (() -> [URL]?)? = nil) {
     self.url = url
     self.kind = kind
+    self.order = order
     self.tileCount = max(tiles, 1)
     let raw = Self.screenPixels / Double(max(tiles, 1)).squareRoot().rounded(.up)
     baseLimit = tiles > 4 ? min(raw, 1280) : raw
-    load(fresh: true)
+    if deferred { suspended = true } else { load(fresh: true) }
   }
 
   deinit {
@@ -612,6 +617,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   private func load(fresh: Bool) {
     guard fresh || !suspended else { return }
+    started = true
+    posterGenerator?.cancelAllCGImageGeneration()
+    posterGenerator = nil
     generation += 1
     if fresh {
       zoom = .fit
@@ -649,7 +657,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     order?() ?? ViewerKind.siblings(of: url)
   }
 
-  private func updatePosition() {
+  func updatePosition() {
     let siblings = stepOrder()
     position = siblings.firstIndex(of: url).map { ($0 + 1, siblings.count) }
   }
@@ -679,6 +687,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       player.actionAtItemEnd = .pause
       self.player = player
       watchEnd(of: player.currentItem)
+      MediaPlayerPool.shared.activate(self)
     }
     loadVideo(url, generation: generation, fresh: fresh)
   }
@@ -700,9 +709,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     if let resumeAt { player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) }
   }
 
-  /// Called by `MediaPlayerPool` when more than 4 pooled tile movies are active.
+  /// All viewer windows share four decoder slots; evicted movies keep a poster.
   func releasePlayerForPool() {
-    guard isVideo, tileCount > 4, let player else { return }
+    guard isVideo, let player else { return }
     resumeAt = player.currentTime()
     playsWhenShown = false
     player.pause()
@@ -714,7 +723,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   }
 
   private func loadVideoPoster(_ url: URL, at time: CMTime = .zero, generation: Int, allowWhileSuspended: Bool = false) {
+    posterGenerator?.cancelAllCGImageGeneration()
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    posterGenerator = generator
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: 960, height: 960)
     let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
@@ -762,6 +773,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   /// Pauses and releases the player, for a closed window or tile.
   func stop() {
+    stopped = true
+    posterGenerator?.cancelAllCGImageGeneration()
+    posterGenerator = nil
     generation += 1
     MediaPlayerPool.shared.deactivate(self)
     player?.pause()
@@ -783,8 +797,10 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   /// Lets go of the pixels and the movie's decoder until `resume`, for a
   /// minimized window or one out of sight under memory pressure.
-  func suspend() {
-    guard !suspended else { return }
+  func suspend(keepingPoster: Bool = true) {
+    guard !suspended, !stopped else { return }
+    posterGenerator?.cancelAllCGImageGeneration()
+    posterGenerator = nil
     suspended = true
     outOfSight = true
     generation += 1
@@ -796,7 +812,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
         let current = player.currentTime()
         if current.isValid && !current.isIndefinite { resumeAt = current }
       }
-      if isVideo {
+      if isVideo && keepingPoster {
         loadVideoPoster(url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
       }
       player.pause()
@@ -806,10 +822,10 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
         self.player = nil
         playerDeferred = true
       }
-    } else if isVideo && image == nil {
+    } else if isVideo && image == nil && keepingPoster {
       loadVideoPoster(url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
     }
-    if !isVideo {
+    if !isVideo || !keepingPoster {
       original = nil
       image = nil
       decoded = 0
@@ -820,14 +836,20 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   /// The window shows again: back from `suspend`, and a movie `pause` or
   /// `suspend` stopped plays again.
   func resume() {
+    guard !stopped else { return }
     outOfSight = false
     let shouldPlay = playsWhenShown
     playsWhenShown = false
+    if !started {
+      load(fresh: true)
+      return
+    }
     if suspended {
       suspended = false
       if isVideo {
+        if size == nil { loadVideo(url, generation: generation, fresh: false) }
         if let player {
-          if tileCount > 4 { MediaPlayerPool.shared.activate(self) }
+          MediaPlayerPool.shared.activate(self)
           let item = AVPlayerItem(url: url)
           if let trim {
             item.reversePlaybackEndTime = trim.start
@@ -836,14 +858,17 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
           player.replaceCurrentItem(with: item)
           watchEnd(of: item)
           if let resumeAt, resumeAt.isValid, !resumeAt.isIndefinite, resumeAt.seconds > 0.01 {
-            player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) { [weak player] finished in
-              if finished && shouldPlay {
-                DispatchQueue.main.async { player?.play() }
+            player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+              guard finished && shouldPlay else { return }
+              DispatchQueue.main.async {
+                guard let self, !self.suspended, !self.outOfSight, !self.stopped,
+                      let player, self.player === player, player.currentItem === item else { return }
+                player.play()
               }
             }
             return
           }
-        } else if playerDeferred {
+        } else if playerDeferred, image == nil {
           loadVideoPoster(url, at: resumeAt ?? .zero, generation: generation)
         }
       } else {
@@ -1441,6 +1466,7 @@ struct MediaView: View {
                             fills: tiled && model.fills)
                 .frame(width: frames[index].width, height: frames[index].height)
                 .offset(x: frames[index].minX, y: frames[index].minY)
+                .onAppear { model.tileAppeared(tile) }
             }
           }
         }
@@ -1450,12 +1476,16 @@ struct MediaView: View {
       if let media = model.media { MediaChrome(model: model, media: media) }
     }
     .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-      for provider in providers {
+      let dropped = DroppedURLs()
+      let group = DispatchGroup()
+      for (index, provider) in providers.enumerated() {
+        group.enter()
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
-          guard let url else { return }
-          DispatchQueue.main.async { model.add([url]) }
+          if let url { dropped.set(index, url) }
+          group.leave()
         }
       }
+      group.notify(queue: .main) { model.add(dropped.urls) }
       return true
     }
     .ignoresSafeArea()
@@ -1467,19 +1497,57 @@ struct MediaView: View {
     let columns = max(1, Int((size.width / minWidth).rounded(.down)))
     let cellWidth = max(120, (size.width - CGFloat(columns + 1) * 4) / CGFloat(columns))
     let cellHeight = (cellWidth * 0.75).rounded()
-    ScrollView(.vertical) {
-      LazyVGrid(columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 4), count: columns), spacing: 4) {
-        ForEach(model.tiles) { tile in
-          MediaTileView(media: tile, tiled: true, active: tile === model.media, fills: model.fills)
-            .frame(width: cellWidth, height: cellHeight)
-            .clipped()
-            .onTapGesture { model.focus(tile) }
+    ScrollViewReader { proxy in
+      ScrollView(.vertical) {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 4), count: columns), spacing: 4) {
+          ForEach(model.tiles) { tile in
+            MediaTileView(media: tile, tiled: true, active: tile === model.media, fills: model.fills)
+              .frame(width: cellWidth, height: cellHeight)
+              .clipped()
+              .background(MediaTileTarget(media: tile))
+              .id(tile.id)
+              .onAppear { model.tileAppeared(tile) }
+              .onDisappear { model.tileDisappeared(tile) }
+          }
         }
+        .padding(4)
+        .padding(.top, 38)
       }
-      .padding(4)
-      .padding(.top, 38)
+      .background(Color.black)
+      .onChange(of: model.media?.id) { _, id in
+        if let id { proxy.scrollTo(id) }
+      }
     }
-    .background(Color.black)
+  }
+}
+
+/// Uses the actual scrolled tile bounds for mouse targeting, including
+/// clipping by the scroll view. A grid's logical layout is not its screen frame.
+struct MediaTileTarget: NSViewRepresentable {
+  let media: MediaState
+
+  final class TargetView: NSView {
+    weak var media: MediaState?
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  func makeNSView(context: Context) -> TargetView {
+    let view = TargetView()
+    view.media = media
+    return view
+  }
+
+  func updateNSView(_ view: TargetView, context: Context) { view.media = media }
+
+  static func tile(at windowPoint: NSPoint, in root: NSView) -> MediaState? {
+    if let target = root as? TargetView, !target.isHiddenOrHasHiddenAncestor,
+       target.visibleRect.intersection(target.bounds).contains(target.convert(windowPoint, from: nil)) {
+      return target.media
+    }
+    for child in root.subviews {
+      if let media = tile(at: windowPoint, in: child) { return media }
+    }
+    return nil
   }
 }
 

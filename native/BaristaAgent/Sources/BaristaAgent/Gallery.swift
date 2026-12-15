@@ -1310,7 +1310,7 @@ private struct GalleryOffset: PreferenceKey {
 }
 
 /// Files dropped together arrive one by one on other threads.
-private final class DroppedURLs: @unchecked Sendable {
+final class DroppedURLs: @unchecked Sendable {
   private let lock = NSLock()
   private var found: [Int: URL] = [:]
 

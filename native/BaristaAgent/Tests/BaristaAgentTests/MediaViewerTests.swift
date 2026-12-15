@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import SwiftUI
 import XCTest
 @testable import barista_agent
 
@@ -13,6 +14,100 @@ final class MediaViewerTests: XCTestCase {
 
   override func tearDownWithError() throws {
     try? FileManager.default.removeItem(at: folder)
+  }
+
+  @MainActor
+  func testLargeBatchLoadsOnlyAppearingTilesAndKeepsBatchOrder() throws {
+    let urls = (0..<100).map { folder.appendingPathComponent("shot\($0).png") }
+    try write(CGSize(width: 64, height: 32), to: urls[0])
+    let model = ViewerModel(urls: urls + [urls[0]])
+    defer { model.stop() }
+    XCTAssertEqual(model.tiles.count, 100, "duplicate input is one tile")
+    XCTAssertTrue(model.tiles.allSatisfy { $0.suspended && $0.image == nil && $0.error == nil })
+    let first = model.tiles[0]
+    model.tileAppeared(first)
+    try spin { first.image != nil }
+    XCTAssertEqual(first.position?.count, 100, "navigation uses the batch, not the folder listing")
+    XCTAssertTrue(model.tiles.dropFirst().allSatisfy(\.suspended))
+    model.tileDisappeared(first)
+    XCTAssertNil(first.image)
+    model.resumeVisibleTiles()
+    XCTAssertTrue(first.suspended, "returning to a Space must not revive offscreen tiles")
+    model.tileAppeared(first)
+    try spin { first.image != nil }
+    model.stop()
+    model.tileAppeared(first)
+    XCTAssertNil(first.image, "late view callbacks cannot restart a closed model")
+  }
+
+  @MainActor
+  func testHostedLargeGridKeepsOffscreenMediaUnloaded() throws {
+    let urls = (0..<100).map { folder.appendingPathComponent("grid\($0).png") }
+    let data = try png([0x326EAF, 0xEEB04A], width: 2, height: 1)
+    for url in urls { try data.write(to: url) }
+    let model = ViewerModel(urls: urls)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { model.stop(); window.close() }
+    let host = NSHostingView(rootView: MediaView(model: model))
+    host.sizingOptions = []
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try spin { model.tiles.contains { $0.image != nil } }
+    let loaded = model.tiles.filter { !$0.suspended }.count
+    XCTAssertGreaterThan(loaded, 0)
+    XCTAssertLessThan(loaded, 30, "a 100-file window must load only its viewport and lazy-grid prefetch")
+    let targets = subviews(of: host).compactMap { $0 as? MediaTileTarget.TargetView }
+    let target = try XCTUnwrap(targets.first {
+      let visible = $0.visibleRect.intersection($0.bounds)
+      return !visible.isEmpty && !visible.isNull
+    })
+    let visible = target.visibleRect.intersection(target.bounds)
+    let point = target.convert(NSPoint(x: visible.midX, y: visible.midY), to: nil)
+    XCTAssertTrue(MediaTileTarget.tile(at: point, in: host) === target.media,
+                  "the rendered SwiftUI grid must expose the tile under the native pointer")
+    print("100-file native grid: \(loaded) media cells loaded")
+    if let path = ProcessInfo.processInfo.environment["BARISTA_VIEWER_TEST_SNAPSHOT"] {
+      let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      host.cacheDisplay(in: host.bounds, to: bitmap)
+      try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+  }
+
+  @MainActor
+  func testScrolledTileTargetUsesClippedNativeBounds() throws {
+    let media = MediaState(url: folder.appendingPathComponent("not-loaded.png"), kind: .image, deferred: true)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close(); media.stop() }
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+    let document = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 1000))
+    let tile = MediaTileTarget.TargetView(frame: NSRect(x: 0, y: 500, width: 300, height: 200))
+    tile.media = media
+    document.addSubview(tile)
+    scroll.documentView = document
+    window.contentView = scroll
+    scroll.contentView.scroll(to: .zero)
+    XCTAssertNil(MediaTileTarget.tile(at: NSPoint(x: 50, y: 50), in: scroll))
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: 500))
+    XCTAssertTrue(MediaTileTarget.tile(at: NSPoint(x: 50, y: 50), in: scroll) === media)
+    tile.isHidden = true
+    XCTAssertNil(MediaTileTarget.tile(at: NSPoint(x: 50, y: 50), in: scroll))
+  }
+
+  @MainActor
+  func testSeparateMovieWindowsShareTheDecoderLimit() {
+    let movies = (0..<9).map {
+      MediaState(url: folder.appendingPathComponent("movie\($0).mov"), kind: .video)
+    }
+    defer { movies.forEach { $0.stop() } }
+    XCTAssertEqual(movies.filter { $0.player?.currentItem != nil }.count, 4)
+    XCTAssertNil(movies[0].player)
+    movies[0].ensurePlayer()
+    XCTAssertNotNil(movies[0].player?.currentItem)
+    XCTAssertEqual(movies.filter { $0.player?.currentItem != nil }.count, 4)
   }
 
   func testMoviesTheSystemPlaysOpenInTheViewerAndStepWithPictures() throws {

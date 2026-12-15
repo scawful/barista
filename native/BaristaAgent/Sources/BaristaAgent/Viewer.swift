@@ -85,8 +85,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
       models[ObjectIdentifier(window)]?.focus(urls[0])
       return present(window)
     }
-    let model = ViewerModel(url: urls[0])
-    model.add(Array(urls.dropFirst()))
+    let model = ViewerModel(urls: urls)
     makeWindow(for: model)
   }
 
@@ -221,7 +220,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
     let id = ObjectIdentifier(window)
     let resumeWindow = { [weak self] (win: NSWindow, mdl: ViewerModel) in
       self?.suspendTimers.removeValue(forKey: ObjectIdentifier(win))?.cancel()
-      mdl.tiles.forEach { $0.resume() }
+      mdl.resumeVisibleTiles()
     }
     observers[id] = [
       watch(NSWindow.willCloseNotification) { [weak self] window, _ in self?.closed(window) },
@@ -237,10 +236,10 @@ final class ViewerController: NSObject, NSWindowDelegate {
         if window.occlusionState.contains(.visible) {
           resumeWindow(window, model)
         } else {
-          model.tiles.forEach {
-            $0.pause()
-            $0.shedPixels(to: 1600)
-          }
+          // Space animations can briefly occlude every window. Keep the
+          // decoded pixels until the grace period expires, avoiding a
+          // decode storm on each transition.
+          model.tiles.forEach { $0.pause() }
           self?.suspendTimers[id]?.cancel()
           let timer = DispatchWorkItem { [weak self, weak window, weak model] in
             guard let self, let window, let model else { return }
@@ -259,7 +258,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
       guard let self, let window, let model else { return }
       if window.isOnActiveSpace && (window.occlusionState.contains(.visible) || window.isKeyWindow) {
         self.suspendTimers.removeValue(forKey: ObjectIdentifier(window))?.cancel()
-        model.tiles.forEach { $0.resume() }
+        model.resumeVisibleTiles()
       }
     }
     watchMemory()
@@ -418,6 +417,11 @@ final class ViewerController: NSObject, NSWindowDelegate {
     let point = content.convert(event.locationInWindow, from: nil)
     let fromTop = content.isFlipped ? point.y : content.bounds.height - point.y
     guard !(model.showsChrome && fromTop < 38) else { return false }
+    if model.tiles.count > 12 {
+      guard let tile = MediaTileTarget.tile(at: event.locationInWindow, in: content) else { return false }
+      model.focus(tile)
+      return true
+    }
     let frames = model.frames(in: content.bounds.size)
     if model.tiles.count > 1, let index = frames.firstIndex(where: { $0.contains(CGPoint(x: point.x, y: fromTop)) }) {
       model.focus(model.tiles[index])
@@ -866,11 +870,34 @@ final class ViewerModel: ObservableObject {
   /// A tile's shape arriving or turning lays the tiles out again.
   private var shapes: [ObjectIdentifier: AnyCancellable] = [:]
 
-  init(url: URL) {
-    self.url = url
-    isMedia = ViewerKind.of(url)?.isMedia == true
+  convenience init(url: URL) { self.init(urls: [url]) }
+
+  init(urls: [URL]) {
+    precondition(!urls.isEmpty)
+    url = urls[0]
+    isMedia = ViewerKind.of(urls[0])?.isMedia == true
     gallery = nil
-    if isMedia { add([url]) } else { load() }
+    if isMedia { add(urls) } else { load() }
+  }
+
+  private var visibleTiles: Set<ObjectIdentifier> = []
+
+  func tileAppeared(_ tile: MediaState) {
+    visibleTiles.insert(ObjectIdentifier(tile))
+    tile.resume()
+  }
+
+  func tileDisappeared(_ tile: MediaState) {
+    visibleTiles.remove(ObjectIdentifier(tile))
+    // The grid can disappear because removing a tile switched to the
+    // small layout, whose remaining cells are all visible.
+    if tiles.count > 12 { tile.suspend(keepingPoster: false) }
+  }
+
+  func resumeVisibleTiles() {
+    for tile in tiles where tiles.count <= 12 || visibleTiles.contains(ObjectIdentifier(tile)) {
+      tile.resume()
+    }
   }
 
   /// A gallery window, opening the way `mode` shows it.
@@ -1004,6 +1031,7 @@ final class ViewerModel: ObservableObject {
     tiles.forEach { $0.stop() }
     shapes = [:]
     tiles = []
+    visibleTiles = []
     media = nil
   }
 
@@ -1025,10 +1053,14 @@ final class ViewerModel: ObservableObject {
   }
 
   private func place(_ urls: [URL]) {
-    let fresh = urls.filter { ViewerKind.of($0)?.isMedia == true && !shows($0) }
+    var known = Set(tiles.map(\.url))
+    let fresh = urls.map(\.standardizedFileURL).filter {
+      ViewerKind.of($0)?.isMedia == true && known.insert($0).inserted
+    }
     guard !fresh.isEmpty else { return urls.first.map(focus) ?? () }
     let count = tiles.count + fresh.count
     tiles += fresh.map { tile($0, sharing: count) }
+    if count > 1 { tiles.forEach { $0.updatePosition() } }
     focus(tiles[tiles.count - 1])
     onTilesChanged?()
   }
@@ -1036,6 +1068,7 @@ final class ViewerModel: ObservableObject {
   func remove(_ tile: MediaState) {
     guard let index = tiles.firstIndex(where: { $0 === tile }) else { return }
     tile.stop()
+    visibleTiles.remove(ObjectIdentifier(tile))
     shapes[ObjectIdentifier(tile)] = nil
     tiles.remove(at: index)
     guard !tiles.isEmpty else {
@@ -1122,8 +1155,14 @@ final class ViewerModel: ObservableObject {
   }
 
   private func tile(_ url: URL, sharing count: Int) -> MediaState {
-    let tile = MediaState(url: url, kind: ViewerKind.of(url) ?? .image, tiles: count)
-    if let gallery { tile.order = { [weak gallery] in gallery?.items } }
+    // A batch already supplies its order. Do not scan and sort the same
+    // folder once per tile (including tiles not yet on screen).
+    let order: (() -> [URL]?)? = gallery != nil || count > 1 ? { [weak self] in
+      guard let self else { return nil }
+      return self.gallery?.items ?? self.tiles.map(\.url)
+    } : nil
+    let tile = MediaState(url: url, kind: ViewerKind.of(url) ?? .image, tiles: count,
+                          deferred: count > 12, order: order)
     tile.onShow = { [weak self, weak tile] url in
       guard let self, let tile, self.media === tile else { return }
       self.url = url

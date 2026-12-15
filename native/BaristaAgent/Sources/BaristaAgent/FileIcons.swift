@@ -28,7 +28,7 @@ final class FileIcons: @unchecked Sendable {
   /// A thumbnail shows the file's contents, so its modification date is part
   /// of the key; a type icon does not change when the file does.
   private static func key(_ url: URL, _ points: CGFloat, _ modified: Date?) -> String {
-    "\(Int(points))|\(Int(modified?.timeIntervalSince1970 ?? 0))|\(url.path)"
+    "\(Int(points))|\(modified?.timeIntervalSince1970 ?? 0)|\(url.path)"
   }
 
   static func hasThumbnail(_ url: URL) -> Bool {
@@ -119,7 +119,9 @@ struct FileIcon: View {
     .clipped()
     // The icon at the old size stays, scaled, until the new one is drawn.
     .task(id: "\(Int(drawn))|\(modified?.timeIntervalSince1970 ?? 0)|\(url.path)") {
-      if let loaded = await FileIcons.shared.icon(for: url, points: drawn, modified: modified) { image = loaded }
+      if let loaded = await FileIcons.shared.icon(for: url, points: drawn, modified: modified), !Task.isCancelled {
+        image = loaded
+      }
     }
   }
 }

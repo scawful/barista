@@ -1195,9 +1195,17 @@ final class BrowserState: ObservableObject {
     }
   }
 
+  /// A reveal can still be waiting for a folder's first complete listing.
+  /// Preserve it when leaving a tab, including when that tab is being closed.
+  private func snapshotActiveTab() -> BrowserTabs {
+    var next = tabs
+    next.selected.savedSelection = pendingSelection ?? selection
+    next.selected.savedKindFilter = kindFilter
+    return next
+  }
+
   private func saveActiveTabState() {
-    tabs.selected.savedSelection = selection
-    tabs.selected.savedKindFilter = kindFilter
+    tabs = snapshotActiveTab()
   }
 
   private func restoreActiveTabState() {
@@ -1452,17 +1460,25 @@ final class BrowserState: ObservableObject {
     newTab(destination: destination, fallbackFolder: fallbackFolder, customTitle: customTitle)
   }
 
-  func removeTransferredTab(_ id: UUID) {
-    guard tabs.tabs.count > 1 else { return }
-    let shown = tabs.selectedID
-    guard tabs.close(id, force: true) else { return }
-    if tabs.selectedID != shown {
+  /// Only reload when the selected tab changes. Closing background tabs
+  /// should leave the active query, selection and scroll position alone.
+  private func closeTabs(_ close: (inout BrowserTabs) -> Bool) {
+    var next = snapshotActiveTab()
+    guard close(&next) else { return }
+    let switched = next.selectedID != tabs.selectedID
+    tabs = next
+    if switched {
+      notice = nil
       syncFromSelectedTab()
       restoreActiveTabState()
       query = ""
       reload()
     }
     persistTabsIfEnabled()
+  }
+
+  func removeTransferredTab(_ id: UUID) {
+    closeTabs { $0.close(id, force: true) }
   }
 
   /// The search filters one folder's listing, so it ends whenever the shown
@@ -1498,20 +1514,13 @@ final class BrowserState: ObservableObject {
       NSSound.beep()
       return
     }
-    let shown = tabs.selectedID
-    guard tabs.close(id) else { return }
-    if tabs.selectedID != shown {
-      syncFromSelectedTab()
-      restoreActiveTabState()
-      query = ""
-      reload()
-    }
-    persistTabsIfEnabled()
+    closeTabs { $0.close(id) }
   }
 
   func reopenClosedTab() {
     saveActiveTabState()
     guard tabs.reopenClosedTab() != nil else { return }
+    notice = nil
     syncFromSelectedTab()
     restoreActiveTabState()
     query = ""
@@ -1522,6 +1531,7 @@ final class BrowserState: ObservableObject {
   func reopenClosedTab(at index: Int) {
     saveActiveTabState()
     guard tabs.reopenClosedTab(at: index) != nil else { return }
+    notice = nil
     syncFromSelectedTab()
     restoreActiveTabState()
     query = ""
@@ -1553,24 +1563,11 @@ final class BrowserState: ObservableObject {
   }
 
   func closeOtherTabs(keeping id: UUID) {
-    guard tabs.closeOthers(keeping: id) else { return }
-    syncFromSelectedTab()
-    restoreActiveTabState()
-    query = ""
-    persistTabsIfEnabled()
-    reload()
+    closeTabs { $0.closeOthers(keeping: id) }
   }
 
   func closeTabsToRight(of id: UUID) {
-    let previous = tabs.selectedID
-    guard tabs.closeRight(of: id) else { return }
-    if tabs.selectedID != previous {
-      syncFromSelectedTab()
-      restoreActiveTabState()
-      query = ""
-      reload()
-    }
-    persistTabsIfEnabled()
+    closeTabs { $0.closeRight(of: id) }
   }
 
   func moveTab(_ id: UUID, before targetID: UUID) {
@@ -1618,7 +1615,9 @@ final class BrowserState: ObservableObject {
 
   /// A folder browses; an evicted iCloud file downloads first; otherwise opens
   /// in Barista's app, Viewer, or system default.
-  func open(_ entry: FileEntry) {
+  func open(_ entry: FileEntry) { open(entry, rules: OpenRules.load()) }
+
+  private func open(_ entry: FileEntry, rules: [OpenRule]) {
     if entry.isEvictedICloud {
       downloadICloud([entry.url])
       return
@@ -1628,7 +1627,7 @@ final class BrowserState: ObservableObject {
       go(to: entry.url)
     } else {
       FileMetadataStore.shared.recordVisit(entry.url)
-      if let app = OpenRules.app(for: entry.url) {
+      if let app = OpenRules.app(for: entry.url, in: rules) {
         NSWorkspace.shared.open([entry.url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
       } else if !ViewerController.shared.open(entry.url) {
         NSWorkspace.shared.open(entry.url)
@@ -1637,9 +1636,13 @@ final class BrowserState: ObservableObject {
   }
 
   func openSelection() {
-    let chosen = shown.filter { selection.contains($0.url) }.map(resolvingAlias)
+    let selected = shown.filter { selection.contains($0.url) }
+    let downloads = selected.filter(\.isEvictedICloud).map(\.url)
+    if !downloads.isEmpty { downloadICloud(downloads) }
+    let chosen = selected.filter { !$0.isEvictedICloud }.map(resolvingAlias)
+    let rules = OpenRules.load()
     if chosen.count == 1, let entry = chosen.first {
-      open(entry)
+      open(entry, rules: rules)
       return
     }
     // Each opens after the selected tab, so the last goes in first.
@@ -1651,13 +1654,14 @@ final class BrowserState: ObservableObject {
     if !folders.isEmpty { persistTabsIfEnabled() }
     let files = chosen.filter { !$0.isFolder }
     // Several pictures and movies share one viewer window as tiles.
-    let tiled = files.filter { OpenRules.app(for: $0.url) == nil && ViewerKind.of($0.url)?.isMedia == true }
+    let tiled = files.filter { OpenRules.app(for: $0.url, in: rules) == nil && ViewerKind.of($0.url)?.isMedia == true }
       .map(\.url)
     if tiled.count > 1, ViewerController.shared.open(tiled) {
-      files.filter { !tiled.contains($0.url) }.forEach(open)
+      let opened = Set(tiled)
+      files.filter { !opened.contains($0.url) }.forEach { open($0, rules: rules) }
       tiled.forEach { FileMetadataStore.shared.recordVisit($0) }
     } else {
-      files.forEach(open)
+      files.forEach { open($0, rules: rules) }
     }
   }
 
@@ -4391,18 +4395,15 @@ struct EntryMenu: View {
   @ObservedObject var state: BrowserState
   let urls: Set<URL>
 
-  private func entry(for url: URL) -> FileEntry? {
-    state.shown.first { $0.url == url }
-  }
-
   var body: some View {
     if urls.isEmpty {
       folderMenu
     } else {
-      let sorted = urls.sorted { $0.path < $1.path }
+      let entries = state.shown.filter { urls.contains($0.url) }
+      let sorted = entries.map(\.url)
       let single = urls.count == 1 ? urls.first : nil
       // As the listing decided: an app or other package opens, it isn't browsed.
-      let singleFolder = single.flatMap { url in state.shown.first { $0.url == url }?.isFolder == true ? url : nil }
+      let singleFolder = single.flatMap { url in entries.first?.isFolder == true ? url : nil }
       Button("Open") {
         state.selection = urls
         state.openSelection()
@@ -4413,9 +4414,9 @@ struct EntryMenu: View {
       } else if let single {
         OpenWithMenu(state: state, url: single)
       }
-      let mediaURLs = sorted.filter { ViewerKind.of($0)?.isMedia == true }
-      let evicted = sorted.filter { entry(for: $0)?.isEvictedICloud == true }
-      let inCloud = sorted.filter { ICloudSupport.isUbiquitous($0) && entry(for: $0)?.isEvictedICloud == false }
+      let mediaURLs = entries.filter { !$0.isEvictedICloud && ViewerKind.of($0.url)?.isMedia == true }.map(\.url)
+      let evicted = entries.filter(\.isEvictedICloud).map(\.url)
+      let inCloud = entries.filter { $0.isInICloud && !$0.isEvictedICloud }.map(\.url)
       if mediaURLs.count > 1 {
         Menu("Open Media Batch") {
           Button("Display Gallery (Mosaic Pattern)") {

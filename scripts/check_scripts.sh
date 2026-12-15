@@ -44,6 +44,11 @@ done
 
 cd "$REPO_ROOT"
 
+# Refuse before any suites write fixtures. Recheck at Swift dispatch too.
+if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
+  "$python_bin" -ISB scripts/check_barista_agent.py --check
+fi
+
 if command -v rg >/dev/null 2>&1; then
   mapfile -t shell_files < <(rg --files -g 'scripts/**' -g 'plugins/**' -g 'bin/**' | while read -r f; do
     [ -f "$f" ] || continue
@@ -234,8 +239,7 @@ if [ "$(uname -s)" = "Darwin" ] \
   bash tests/test_system_info_widget.sh >/dev/null
 fi
 if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
-  swift test --package-path native/BaristaAgent \
-    --scratch-path "${XDG_CACHE_HOME:-$HOME/.cache}/barista-agent-tests" >/dev/null
+  "$python_bin" -ISB scripts/check_barista_agent.py --all
 fi
 bash tests/test_restricted_config.sh >/dev/null
 bash tests/test_setup_machine_work_apps.sh >/dev/null

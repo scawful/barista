@@ -104,6 +104,63 @@ final class FinderParityTests: XCTestCase {
     wait { state.selection.map(\.lastPathComponent) == ["made.txt"] }
   }
 
+  func testReopenRestoresTheSelectionAndFilterAtClose() throws {
+    let state = BrowserState(location: folder)
+    listed(state)
+    let original = state.tabs.selectedID
+    state.kindFilter = .folders
+    state.selection = [try XCTUnwrap(state.shown.first { $0.name == "beta" }?.url)]
+    state.newTab(at: folder)
+    state.select(tab: original)
+    wait { state.selectedURLs.first?.lastPathComponent == "beta" }
+
+    state.kindFilter = .docs
+    let notes = try XCTUnwrap(state.shown.first { $0.name == "notes.md" }?.url)
+    state.selection = [notes]
+    state.notice = BrowserNotice(from: "Fixture", note: nil, url: notes)
+    state.closeTab(original)
+    XCTAssertNil(state.notice)
+    state.notice = BrowserNotice(from: "Fixture", note: nil, url: folder)
+    state.reopenClosedTab()
+
+    XCTAssertNil(state.notice)
+    XCTAssertEqual(state.tabs.selectedID, original)
+    XCTAssertEqual(state.kindFilter, .docs)
+    wait { state.selectedURLs == [notes] }
+  }
+
+  func testPendingRevealSurvivesClosingAndReopeningABackgroundTab() {
+    let state = BrowserState(location: folder.appendingPathComponent("alpha"))
+    let start = state.tabs.selectedID
+    let notes = folder.appendingPathComponent("notes.md")
+    state.newTab(at: folder, selecting: notes)
+    let requested = state.tabs.selectedID
+
+    // Do not give the folder listing a turn on the main queue yet.
+    state.select(tab: start)
+    state.closeTab(requested)
+    state.reopenClosedTab()
+
+    wait { state.selectedURLs.map(\.standardizedFileURL.path) == [notes.standardizedFileURL.path] }
+  }
+
+  func testClosingOtherTabsKeepsTheCurrentSearchAndSelection() throws {
+    let state = BrowserState(location: folder)
+    listed(state)
+    state.newTab(at: folder)
+    state.kindFilter = .docs
+    state.query = "notes"
+    let notes = try XCTUnwrap(state.shown.first { $0.name == "notes.md" }?.url)
+    state.selection = [notes]
+
+    state.closeOtherTabs(keeping: state.tabs.selectedID)
+
+    XCTAssertEqual(state.tabs.tabs.count, 1)
+    XCTAssertEqual(state.query, "notes")
+    XCTAssertEqual(state.kindFilter, .docs)
+    XCTAssertEqual(state.selectedURLs, [notes])
+  }
+
   func testComingBackShowsTheRememberedRowsAtOnce() {
     let state = BrowserState(location: folder)
     listed(state)

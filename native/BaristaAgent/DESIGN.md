@@ -263,15 +263,14 @@ cutoff, shown providers, direct agy messages, system notes.
 
 ## Extending
 
-Each recipe names the files to change and the tests that cover them. Run
-the tests with:
+Each recipe names the files to change and their tests. Use the disposable
+login described in [Build, run, test](README.md#build-run-test):
 
 ```sh
-swift test --package-path native/BaristaAgent --scratch-path ~/.cache/barista-agent-tests
+python3 -ISB scripts/check_barista_agent.py --all
 ```
 
-Then `scripts/barista_agent.sh restart` to see the change in the running
-agent.
+Restarting the running agent is a separate deployment step, not a test.
 
 ### Add a toolbar button
 

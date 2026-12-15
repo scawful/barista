@@ -571,8 +571,9 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   members with their own art stay in the icon grid while plain folders (no
   `icon`, not a package) list below it as rows with their path; clicking one
   browses it in place, and Back returns to the group.
-- Requires macOS 14. Unit tests: `swift test --package-path native/BaristaAgent
-  --scratch-path ~/.cache/barista-agent-tests` (run by `scripts/check_scripts.sh` on macOS). Code layout, the per-frame
+- Requires macOS 14. In a disposable test login only, run
+  `python3 -ISB scripts/check_barista_agent.py --all` (also run by
+  `scripts/check_scripts.sh` on macOS with Swift). Setup, code layout, the per-frame
   motion model, and coordinate spaces are in
   [`native/BaristaAgent/README.md`](../../native/BaristaAgent/README.md).
 

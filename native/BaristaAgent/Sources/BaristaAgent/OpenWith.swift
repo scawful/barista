@@ -43,7 +43,11 @@ enum OpenRules {
 
   /// The app Barista opens `file` with, when a rule names one still installed.
   static func app(for file: URL, from url: URL = url) -> URL? {
-    guard let app = rule(for: file, in: load(from: url))?.appURL,
+    app(for: file, in: load(from: url))
+  }
+
+  static func app(for file: URL, in rules: [OpenRule]) -> URL? {
+    guard let app = rule(for: file, in: rules)?.appURL,
           FileManager.default.fileExists(atPath: app.path) else { return nil }
     return app
   }

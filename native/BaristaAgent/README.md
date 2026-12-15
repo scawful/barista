@@ -16,13 +16,25 @@ preferences are in [DESIGN.md](DESIGN.md).
 
 | Task | Command |
 | --- | --- |
-| Unit tests | `swift test --package-path native/BaristaAgent --scratch-path ~/.cache/barista-agent-tests` |
+| Unit tests | `python3 -ISB scripts/check_barista_agent.py --all` |
 | Release build into `~/.cache/barista-agent` | `scripts/barista_agent.sh build` |
 | Rebuild and restart the LaunchAgent | `scripts/barista_agent.sh restart` |
 | Switch docks | `scripts/barista_agent.sh dock {barista\|native\|toggle\|status}` |
 | Everything, including these tests | `scripts/check_scripts.sh` |
 
-Pass `--scratch-path` (or use the script) so no `.build/` lands in the repo.
+Use a fresh disposable macOS login named `baristatests` with home
+`/Users/baristatests`, ideally in a throwaway VM with no shared profiles.
+Run `python3 -ISB scripts/check_barista_agent.py --check` first. Use
+`--finder` for FinderParityTests or `--all` for the suite. On a Mac with Swift,
+`scripts/check_scripts.sh` requires the same login before running any tests.
+
+SwiftPM scratch paths move build products, not the `dev.barista.shared`
+preferences domain. The launcher gives SQLite, zoxide and temporary files
+fresh paths, but tests can still change the disposable user's preferences.
+Do not run raw XCTest binaries, reuse an old build, override HOME, or run
+the build/restart commands above as part of verification. Discard the
+disposable profile after the run; never reset a live preferences suite.
+
 The agent runs as `dev.barista.agent` and logs to
 `~/Library/Logs/sketchybar-barista/barista-agent.log`.
 
@@ -144,6 +156,24 @@ copies the files. Delete removes the selection from the gallery and never
 touches the files; `.` (Show Removed Items) brings them back, and ⌘Z undoes
 a move or removal. Only ⌘⌫ (Move to Trash) deletes. A folder's order and
 removed items last while its window is open; ⌘R reloads the folder.
+
+Large tile groups (more than 12 items) load pictures, movie metadata, and
+posters as their cells appear, and release them when cells leave the grid.
+Tab brings the active tile into view. Right-click targets the actual scrolled
+cell. Batch navigation and context-menu actions keep the browser's displayed
+order; dropping files adds one ordered batch, and duplicate paths appear once.
+`scripts/barista_agent.sh view A B …` forwards the entire batch.
+
+Viewer windows share at most four video players per process. Additional
+movies show posters and acquire a player when played. Brief occlusion during
+Space changes pauses playback without re-decoding every image; prolonged
+occlusion still releases resources. Returning restores visible cells, and a
+late seek cannot restart playback after the window has been hidden again.
+
+Barista Files reads Open With rules once per multi-selection. Undownloaded
+iCloud items request a download instead of entering a media batch; open them
+again once downloaded. Batch context menus use listing metadata and order,
+and thumbnails refresh even for edits within the same second.
 
 Collections are named lists of pictures and movies from any folder, kept in
 `data/barista_collections.local.json` under the config folder

@@ -706,6 +706,7 @@ final class BrowserState: ObservableObject {
   }
   /// The shown folder as a board, when it has a tasks file at its top.
   @Published private(set) var workspace: Workspace?
+  let workspaceDrafts = WorkspaceDrafts()
   /// The board in place of the listing; on again in each workspace you enter.
   @Published var showBoard = true
   /// The task or page the board's preview shows.
@@ -1740,33 +1741,34 @@ final class BrowserState: ObservableObject {
 
   func move(_ tasks: [WorkspaceTask], to target: TaskState) {
     do {
-      for task in tasks where task.state != target { try TaskFile.set(task, to: target) }
+      try TaskFile.set(tasks.filter { $0.state != target }, to: target)
     } catch {
       problem = error.localizedDescription
     }
     reload()
   }
 
-  func capture(task title: String) {
-    do {
-      try workspace?.capture(task: title)
-    } catch {
-      problem = error.localizedDescription
+  /// The previous board can remain visible during an asynchronous folder switch.
+  func capture(_ title: String, in shelf: Workspace.Shelf, for tasksFile: URL) -> Bool {
+    guard let workspace, workspace.root == location, workspace.tasksFile == tasksFile,
+          Workspace.tasksFile(in: location) == tasksFile else {
+      problem = "Return to the original board to save this draft."
+      return false
     }
-    reload()
-  }
-
-  /// Starts a page and opens it for writing below its title.
-  func capture(page title: String, in shelf: Workspace.Shelf) {
-    guard let workspace else { return }
     do {
-      let url = try workspace.capture(page: title, in: shelf)
-      pick(url)
-      Editor.edit(url, line: 3)
+      if shelf == .tasks {
+        try workspace.capture(task: title)
+      } else {
+        let url = try workspace.capture(page: title, in: shelf)
+        pick(url)
+        Editor.edit(url, line: 3)
+      }
+      reload()
+      return true
     } catch {
-      problem = error.localizedDescription
+      problem = "\(error.localizedDescription)\n\nYour draft is still here. Click + or press Return to retry."
+      return false
     }
-    reload()
   }
 
   func makeWorkspace() {
@@ -3644,7 +3646,7 @@ struct BrowserView: View {
         .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if state.boardShown, let workspace = state.workspace {
-      WorkspaceBoard(state: state, workspace: workspace)
+      WorkspaceBoard(state: state, workspace: workspace, drafts: state.workspaceDrafts)
     } else {
       switch state.layout {
       case .list: FileTable(state: state).overlay { emptyNote }

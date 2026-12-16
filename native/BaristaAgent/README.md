@@ -187,6 +187,19 @@ them again when the download finishes. The selection bar and context menu
 both offer local media in listing order. Thumbnails refresh even for edits
 within the same second.
 
+In a folder with `tasks.org` or `tasks.md`, the board keeps a separate
+draft for Tasks, Notes and Ideas in each Files window. Switch shelves or
+folders and come back to resume typing. Drafts last until the window closes.
+Press **Return** or click **+** to save. If the task file is busy, wait for
+the other save to finish and try again. A successful save clears the title.
+Fix unreadable text or shorten a file over the 2 MB limit before retrying.
+
+Windows line endings and UTF-8 byte order marks survive task edits. Moving
+several tasks in one file saves the group together. If a row changed,
+review the reloaded board before repeating the move. Files checks for
+changes before replacing the file and coordinates with other Barista windows.
+Other editors may ignore that lock, so let them finish saving first.
+
 Collections are named lists of pictures and movies from any folder, kept in
 `data/barista_collections.local.json` under the config folder
 (`BARISTA_CONFIG_DIR`, else `~/.config/sketchybar`). Each entry has `name`

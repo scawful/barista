@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import barista_agent
@@ -86,6 +87,78 @@ final class WorkspaceTests: XCTestCase {
     try TaskFile.set(second, to: .done)
     XCTAssertEqual(try String(contentsOf: file), "New line\n- [ ] First\n- [x] Second\n")
     XCTAssertThrowsError(try TaskFile.set(second, to: .blocked), "the line no longer reads as it did")
+  }
+
+  func testBusyBoardKeepsDraftUntilRetryAndOtherShelvesRemainSeparate() throws {
+    try Workspace.make(in: folder)
+    let board = try XCTUnwrap(Workspace.load(folder))
+    let file = board.tasksFile
+    let notes = folder.appendingPathComponent("notes", isDirectory: true)
+    let state = BrowserState(location: folder)
+    state.reload()
+    wait { state.boardShown }
+    let drafts = state.workspaceDrafts
+    drafts[file] = "  Teach the team  "
+    drafts[notes] = "Review notes"
+    let other = try FileHandle(forUpdating: file)
+    defer { try? other.close() }
+    XCTAssertEqual(flock(other.fileDescriptor, LOCK_EX | LOCK_NB), 0)
+    let submit = { drafts.submit(file) { state.capture($0, in: .tasks, for: file) } }
+    submit()
+    XCTAssertNotNil(state.problem)
+    XCTAssertEqual(drafts[file], "  Teach the team  ")
+    XCTAssertEqual(Workspace.load(folder)?.tasks.count, 0)
+    XCTAssertEqual(flock(other.fileDescriptor, LOCK_UN), 0)
+    state.problem = nil
+    submit()
+    submit()
+    XCTAssertNil(state.problem)
+    XCTAssertEqual(drafts[file], "")
+    XCTAssertEqual(drafts[notes], "Review notes")
+    XCTAssertEqual(Workspace.load(folder)?.tasks.map(\.title), ["Teach the team"])
+  }
+
+  func testMissingUnreadableAndOversizeFilesAreNeverReplaced() throws {
+    let file = folder.appendingPathComponent("tasks.md")
+    let board = Workspace(root: folder, tasksFile: file)
+    XCTAssertThrowsError(try board.capture(task: "Draft"))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    for bytes in [Data([0xFF]), Data(repeating: 0x20, count: 1_999_999), Data(repeating: 0x20, count: 2_000_001)] {
+      try bytes.write(to: file)
+      if bytes.first == 0xFF || bytes.count > 2_000_000 {
+        XCTAssertEqual(Workspace.load(folder)?.taskFileReadable, false)
+      }
+      XCTAssertThrowsError(try board.capture(task: "Draft"))
+      XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+  }
+
+  func testTaskCaptureAndGroupMoveKeepWindowsLineEndingsAndBOM() throws {
+    let file = folder.appendingPathComponent("tasks.md")
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    try (bom + Data("- [ ] One\r\n- [ ] Two".utf8)).write(to: file)
+    let board = try XCTUnwrap(Workspace.load(folder))
+    XCTAssertEqual(board.tasks.map(\.title), ["One", "Two"])
+    try board.capture(task: "Three")
+    try TaskFile.set(board.tasks, to: .done)
+    XCTAssertEqual(try Data(contentsOf: file), bom + Data("- [x] One\r\n- [x] Two\r\n- [ ] Three\r\n".utf8))
+  }
+
+  func testMovingRelatedTasksStopsBeforeSavingIfOneChangedOrTheBoardIsBusy() throws {
+    let file = folder.appendingPathComponent("tasks.org")
+    let original = Data("* TODO One\n* TODO Two\n".utf8)
+    try original.write(to: file)
+    let board = try XCTUnwrap(Workspace.load(folder))
+    let other = try FileHandle(forUpdating: file)
+    defer { try? other.close() }
+    XCTAssertEqual(flock(other.fileDescriptor, LOCK_EX | LOCK_NB), 0)
+    XCTAssertThrowsError(try TaskFile.set(board.tasks, to: .done))
+    XCTAssertEqual(try Data(contentsOf: file), original)
+    XCTAssertEqual(flock(other.fileDescriptor, LOCK_UN), 0)
+    let changed = Data("* TODO One\n* TODO Reviewed\n".utf8)
+    try changed.write(to: file)
+    XCTAssertThrowsError(try TaskFile.set(board.tasks, to: .done))
+    XCTAssertEqual(try Data(contentsOf: file), changed)
   }
 
   func testMakeLoadAndCapture() throws {

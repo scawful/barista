@@ -114,4 +114,10 @@ if BAR_NAME="barista-system-info-missing-$$" BARISTA_SYSTEM_INFO_ROWS=uptime \
   exit 1
 fi
 
+# Rapid popup refreshes must not turn cached aggregate ticks into placeholders.
+for _ in {1..6}; do
+  BARISTA_SYSTEM_INFO_ROWS=cpu "$TMP_DIR/system_info_popup_helper" popup_refresh --dump0 \
+    | tr '\0' '\n' | grep -Eq '^label=CPU Usage: [0-9]{1,3}%'
+done
+
 printf 'test_system_info_widget.sh: ok\n'

@@ -176,6 +176,17 @@ static void test_placeholders_and_routine(void) {
     assert(strcmp(token_at(&payload, 0), "--set") == 0);
     assert(strcmp(token_at(&payload, 1), "system_info") == 0);
     assert(payload_has_token(&payload, "label=67% 11/32G"));
+    info.cpu_available = false;
+    payload_init(&payload);
+    assert(build_routine_payload(&info, &payload));
+    assert(payload_finish(&payload));
+    assert(payload_has_token(&payload, "label=--% 11/32G"));
+    info = fixture_info();
+    info.memory_available = false;
+    payload_init(&payload);
+    assert(build_routine_payload(&info, &payload));
+    assert(payload_finish(&payload));
+    assert(payload_has_token(&payload, "label=67% --/--"));
 }
 
 static void test_sanitizer_and_bounds(void) {

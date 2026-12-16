@@ -412,9 +412,22 @@ static bool cpu_delta(const host_cpu_load_info_data_t *start,
 }
 
 static bool read_cpu_ticks(mach_port_t host, host_cpu_load_info_data_t *ticks) {
-    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
-    return host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)ticks, &count)
-               == KERN_SUCCESS && count == HOST_CPU_LOAD_INFO_COUNT;
+    // macOS can return the same cached HOST_CPU_LOAD_INFO sample to two
+    // successive readers. Sum the individual CPUs before computing the delta.
+    natural_t cores = 0;
+    processor_info_array_t raw = NULL;
+    mach_msg_type_number_t count = 0;
+    if (host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cores, &raw, &count)
+        != KERN_SUCCESS || !raw) return false;
+    const bool valid = cores > 0 && (uint64_t)cores * CPU_STATE_MAX == count;
+    if (valid) {
+        memset(ticks, 0, sizeof(*ticks));
+        for (unsigned i = 0; i < count; ++i) {
+            ticks->cpu_ticks[i % CPU_STATE_MAX] += (natural_t)raw[i];
+        }
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)raw, count * sizeof(*raw));
+    return valid;
 }
 
 static void get_cpu_info(SystemInfo *info) {
@@ -989,6 +1002,12 @@ static bool build_routine_payload(const SystemInfo *info, Payload *payload) {
                  info->cpu_percent,
                  (unsigned long long)floor_gibibytes(info->memory_used_bytes),
                  (unsigned long long)floor_gibibytes(info->memory_total_bytes));
+    } else if (info->memory_available) {
+        snprintf(label, sizeof(label), "--%% %llu/%lluG",
+                 (unsigned long long)floor_gibibytes(info->memory_used_bytes),
+                 (unsigned long long)floor_gibibytes(info->memory_total_bytes));
+    } else if (info->cpu_available) {
+        snprintf(label, sizeof(label), "%d%% --/--", info->cpu_percent);
     } else {
         snprintf(label, sizeof(label), "--%% --/--");
     }

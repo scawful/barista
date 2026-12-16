@@ -218,12 +218,17 @@ case "$workflow" in
     terminal_session "cd $(printf '%q' "$AFS_ROOT") && (afs context overview || AFS_ROOT=$(printf '%q' "$AFS_ROOT") PYTHONPATH=$(printf '%q' "$AFS_ROOT/src") python3 -m afs context overview); printf '\\n'; exec /bin/zsh -l"
     ;;
   scawfulbot)
-    app="$SCAWFULBOT_ROOT/apps/apple/build-macos/Build/Products/Debug/Scawfulbot.app"
-    if [[ -d "$app" ]]; then
-      "$OPEN_BIN" "$app"
-    else
-      "$OPEN_BIN" -b com.scawful.Scawfulbot.mac >/dev/null 2>&1 || open_path "$SCAWFULBOT_ROOT"
-    fi
+    # A developer's last build can be stale or cleaned at any time. Keep
+    # daily launch and local rebuild as two different actions.
+    for app in "$HOME/Applications/Scawfulbot.app" \
+      "/Applications/Scawfulbot.app" \
+      "$SCAWFULBOT_ROOT/apps/apple/build-macos/Build/Products/Debug/Scawfulbot.app"; do
+      if [[ -d "$app" && -x "$app/Contents/MacOS/Scawfulbot" ]]; then
+        "$OPEN_BIN" "$app"
+        exit $?
+      fi
+    done
+    "$OPEN_BIN" -b com.scawful.Scawfulbot.mac >/dev/null 2>&1 || open_path "$SCAWFULBOT_ROOT"
     ;;
   scawfulbot-repo)
     open_path "$SCAWFULBOT_ROOT"

@@ -54,6 +54,7 @@ fi
 
 python3 - "$CONFIG_DIR" "$CODE_DIR" "$OUTPUT_FILE" <<'PY'
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -128,11 +129,13 @@ scawfulbot_repo = resolve_path([
     code_dir / "lab/scawfulbot/apps/apple",
     Path.home() / "src/lab/scawfulbot/apps/apple",
 ])
-scawfulbot_app = resolve_path([
-    scawfulbot_repo / "build-macos/Build/Products/Debug/Scawfulbot.app" if scawfulbot_repo else None,
+scawfulbot_candidates = [
     Path.home() / "Applications/Scawfulbot.app",
     Path("/Applications/Scawfulbot.app"),
-])
+    scawfulbot_repo / "build-macos/Build/Products/Debug/Scawfulbot.app" if scawfulbot_repo else None,
+]
+scawfulbot_app = next((app for app in scawfulbot_candidates
+                       if app and os.access(app / "Contents/MacOS/Scawfulbot", os.X_OK)), None)
 if scawfulbot_repo:
     script = scawfulbot_repo / "scripts" / "build_and_open_mac.sh"
     if script.exists():

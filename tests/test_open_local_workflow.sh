@@ -48,6 +48,22 @@ run_workflow workspace-navigator
 run_workflow open-path "$TMP_DIR/workspace"
 run_workflow stop-managed-agents
 
+# A partially copied application must not hide a usable development build.
+home="$TMP_DIR/Example User"
+stable="$home/Applications/Scawfulbot.app"
+dev="$home/src/lab/scawfulbot/apps/apple/build-macos/Build/Products/Debug/Scawfulbot.app"
+mkdir -p "$stable/Contents/MacOS" "$dev/Contents/MacOS"
+touch "$dev/Contents/MacOS/Scawfulbot"
+chmod +x "$dev/Contents/MacOS/Scawfulbot"
+if [[ ! -x /Applications/Scawfulbot.app/Contents/MacOS/Scawfulbot ]]; then
+  HOME="$home" BARISTA_CODE_DIR="$home/src" run_workflow scawfulbot
+  grep -Fqx "open:$dev" "$LOG_FILE"
+fi
+touch "$stable/Contents/MacOS/Scawfulbot"
+chmod +x "$stable/Contents/MacOS/Scawfulbot"
+HOME="$home" BARISTA_CODE_DIR="$home/src" run_workflow scawfulbot
+grep -Fqx "open:$stable" "$LOG_FILE"
+
 grep -Fq "$BIN_DIR/antigravity" "$LOG_FILE"
 grep -Fq "$BIN_DIR/claude" "$LOG_FILE"
 for _ in {1..50}; do

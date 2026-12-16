@@ -4,6 +4,86 @@ import XCTest
 @testable import barista_agent
 
 final class DockConfigTests: XCTestCase {
+  @MainActor
+  func testFilesAndDockMergePreferencesAndKeepUnknownMetadata() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let json = #"""
+    {"settings":{"extra":"keep"},"pinned":[{"kind":"group","title":"Lab","extra":true}],"future":42}
+    """#
+    try Data(json.utf8).write(to: file)
+    let files = DockStore(passive: true, configURL: file)
+    let dock = DockStore(passive: true, configURL: file)
+    let preferences = ViewerPreferences()
+    preferences.bind(to: files)
+    dock.updateSettings { $0.viewerLoopsMovies = false }
+    preferences.set(zoomStep: .large)
+    XCTAssertFalse(preferences.loopsMovies)
+    files.updateSettings { $0.viewerResizeWindowOnZoom = false }
+    XCTAssertFalse(preferences.resizeWindowOnZoom)
+    dock.reloadConfigOnly()
+    XCTAssertEqual(dock.settings.viewerZoomStep, "large")
+    XCTAssertFalse(dock.settings.viewerLoopsMovies)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    XCTAssertEqual(object["future"] as? Int, 42)
+    XCTAssertEqual((object["settings"] as? [String: Any])?["extra"] as? String, "keep")
+    XCTAssertEqual((object["pinned"] as? [[String: Any]])?.first?["extra"] as? Bool, true)
+  }
+
+  @MainActor
+  func testFailedSavesKeepBothDiskAndLastPublishedPreferenceUntilRetry() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let original = Data("{}".utf8)
+    try original.write(to: file)
+    let store = DockStore(passive: true, configURL: file)
+    let preferences = ViewerPreferences()
+    preferences.bind(to: store)
+    let winner = Data(#"{"settings":{"viewer_scroll_zoom":"fine"}}"#.utf8)
+    store.updateSettings { settings in
+      settings.viewerScrollZoom = "off"
+      XCTAssertNoThrow(try winner.write(to: file, options: .atomic))
+    }
+    XCTAssertEqual(try Data(contentsOf: file), winner)
+    XCTAssertNotNil(store.configError)
+    XCTAssertNotNil(preferences.configError)
+    XCTAssertEqual(preferences.scrollZoom, .normal)
+    store.reloadConfigOnly()
+    XCTAssertNil(store.configError)
+    XCTAssertNil(preferences.configError)
+    XCTAssertEqual(preferences.scrollZoom, .fine)
+    let invalid = Data("{...".utf8)
+    try invalid.write(to: file)
+    preferences.set(scrollZoom: .off)
+    XCTAssertEqual(try Data(contentsOf: file), invalid)
+    XCTAssertNotNil(store.configError)
+    XCTAssertEqual(preferences.scrollZoom, .fine)
+    try FileManager.default.removeItem(at: file)
+    store.reloadConfigOnly()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    try winner.write(to: file)
+    preferences.set(scrollZoom: .off)
+    XCTAssertNil(store.configError)
+    XCTAssertEqual(preferences.scrollZoom, .off)
+    XCTAssertEqual(try DockConfigFile.decode(Data(contentsOf: file)).settings.viewerScrollZoom, "off")
+  }
+
+  func testStaleGroupDragKeepsCurrentItemsAndPreventsCycles() {
+    let stale = DockItem(kind: .file, path: "/tmp/report")
+    var recent = stale
+    recent.icon = "sf:book"
+    let group = DockItem(kind: .group, title: "Lab", items: [])
+    var config = DockConfig()
+    config.pinned = [recent, group]
+    config.add(stale, toGroup: group.key)
+    XCTAssertEqual(config.pinned.first?.items, [recent])
+    XCTAssertTrue(config.makeGroup(title: "Work", with: stale))
+    XCTAssertEqual(config.pinned.first?.items?.first?.items, [recent])
+    let before = config
+    config.add(group, toGroup: "group:Work")
+    XCTAssertEqual(config, before)
+  }
+
   func testRasterizedIconsFillTheirBitmap() throws {
     let source = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
       NSColor.red.setFill()

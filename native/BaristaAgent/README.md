@@ -54,7 +54,8 @@ The agent runs as `dev.barista.agent` and logs to
 | `SystemControls.swift` | The controls tile's state and switches: Wi-Fi, Bluetooth via `blueutil`, appearance, Night Shift, keep awake, Low Power, battery, brightness, output volume and device, and System Settings panes. |
 | `ControlsPopover.swift` | The controls callout: switch tiles, level sliders, the output menu, and pane links. |
 | `DockStore.swift` | Tiles from `dock.json` and running apps, open groups, icon cache, and every edit action. |
-| `DockConfig.swift` | `dock.json` model and its pure edit operations. |
+| `DockConfig.swift` | `dock.json` model, edit operations and settings merge. |
+| `LocalFileEdit.swift` | Coordinates local read-modify-write operations and checks for concurrent edits. |
 | `DockTheme.swift` | Theme and window defaults from Barista's `state.json`, vibrancy background. |
 | `Agents.swift` | Agent sessions from `agent_sessions.py`, which ones wait on you, and which finished since you looked. |
 | `AttentionCard.swift` | The card above the dock for a session that waits on you, with Open and Later. |
@@ -159,8 +160,12 @@ removed items last while its window is open; ⌘R reloads the folder.
 
 Large tile groups (more than 12 items) load pictures, movie metadata, and
 posters as their cells appear, and release them when cells leave the grid.
-Tab brings the active tile into view. Right-click targets the actual scrolled
-cell. Batch navigation and context-menu actions keep the browser's displayed
+They open on the first tile. Tab and the arrow keys bring the next tile
+into view without replacing a picture or losing its edits. When zoomed in,
+use ⌘← or ⌘→ to switch tiles. Reordering and removing tiles updates the
+position counter. The last remaining picture follows its folder or gallery
+again. Right-click targets the actual scrolled cell. Batch navigation and
+context-menu actions keep the browser's displayed
 order; dropping files adds one ordered batch, and duplicate paths appear once.
 `scripts/barista_agent.sh view A B …` forwards the entire batch.
 
@@ -170,10 +175,32 @@ Space changes pauses playback without re-decoding every image; prolonged
 occlusion still releases resources. Returning restores visible cells, and a
 late seek cannot restart playback after the window has been hidden again.
 
-Barista Files reads Open With rules once per multi-selection. Undownloaded
-iCloud items request a download instead of entering a media batch; open them
-again once downloaded. Batch context menus use listing metadata and order,
-and thumbnails refresh even for edits within the same second.
+Barista Files reads Open With rules once per multi-selection. If a saved
+app is missing, Get Info shows the fallback and Open With marks the saved
+app unavailable. Reconnect the drive and reopen the menu to use it again.
+If a chosen app goes away after the menu opens or macOS refuses to launch
+it, Files keeps the selection and explains the failure. Fix any syntax
+errors in `files.json` before changing saved choices. If another window
+is saving a rule, let it finish and try again. Editing a rule keeps
+other entries and hand-written options.
+
+Open requests a download for iCloud items that are still online only. Open
+them again when the download finishes. The selection bar and context menu
+both offer local media in listing order. Thumbnails refresh even for edits
+within the same second.
+
+In a folder with `tasks.org` or `tasks.md`, the board keeps a separate
+draft for Tasks, Notes and Ideas in each Files window. Switch shelves or
+folders and come back to resume typing. Drafts last until the window closes.
+Press **Return** or click **+** to save. If the task file is busy, wait for
+the other save to finish and try again. A successful save clears the title.
+Fix unreadable text or shorten a file over the 2 MB limit before retrying.
+
+Windows line endings and UTF-8 byte order marks survive task edits. Moving
+several tasks in one file saves the group together. If a row changed,
+review the reloaded board before repeating the move. Files checks for
+changes before replacing the file and coordinates with other Barista windows.
+Other editors may ignore that lock, so let them finish saving first.
 
 Collections are named lists of pictures and movies from any folder, kept in
 `data/barista_collections.local.json` under the config folder
@@ -212,8 +239,13 @@ alias opens what it points to. Right-click also has Copy and Share
 (AirDrop, Mail, Messages); ⌘C then ⌥⌘V in another folder moves the files,
 as Finder's Move Items Here does.
 
-`dock.json` settings: `viewer_scroll_zoom` (`off`, `fine`, `normal`,
-`fast`) and `viewer_loops_movies`; the bar's More menu writes both.
+Barista Files and the Dock share `dock.json`. Each Viewer control updates
+its own setting, including scroll zoom, looping, zoom steps, zooming out
+and resizing the window. Editing settings keeps hand-written pins and extra
+options. If the file is busy, malformed or goes missing, Settings shows
+the problem and keeps the previous values. Use **Reload** after the other
+save finishes or **Edit File** to repair the JSON, then repeat the edit.
+
 Right-click → Window (and the Window button in Barista Files) runs yabai on
 that window: Float, Level, Size, Next Display. `window_sizes` maps an app
 to `small`, `medium`, or `large` for its new floating windows, as yabai

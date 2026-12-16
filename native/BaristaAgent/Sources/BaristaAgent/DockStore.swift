@@ -113,11 +113,12 @@ final class DockStore: ObservableObject {
   /// Barista's stacking level for every window of an app, by app name.
   @Published private(set) var windowLevels: [String: String] = [:]
 
-  let configURL = DockConfigFile.url
+  let configURL: URL
   let actions = ActionRunner()
   let shelf = Shelf()
   private var config = DockConfig()
-  private var configStamp: Date?
+  private var configStamp: DockConfigFile.Stamp?
+  private var firstLoad = true
   private var themeStamp: String?
   private var agentStamp: Date?
   private var resolvedURLs: [String: URL] = [:]
@@ -139,8 +140,9 @@ final class DockStore: ObservableObject {
   private var windowsToken: Int32 = 0
   private static let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
 
-  init(passive: Bool = false) {
+  init(passive: Bool = false, configURL: URL = DockConfigFile.url) {
     self.passive = passive
+    self.configURL = configURL
     if passive {
       loadConfig()
       return
@@ -963,23 +965,37 @@ final class DockStore: ObservableObject {
   }
 
   private func loadConfig() {
-    guard let stamp = DockConfigFile.modificationDate(configURL) else {
-      config = DockConfigFile.seedFromNativeDock()
+    defer { firstLoad = false }
+    let url = configURL.resolvingSymlinksInPath()
+    do {
+      let stamp: DockConfigFile.Stamp
+      do {
+        stamp = try DockConfigFile.Stamp(url)
+      } catch CocoaError.fileReadNoSuchFile where firstLoad {
+        try DockConfigFile.createIfMissing(at: url)
+        stamp = try DockConfigFile.Stamp(url)
+      }
+      guard configError != nil || stamp != configStamp else { return }
+      config = try DockConfigFile.decode(Data(contentsOf: url))
+      configStamp = stamp
       configError = nil
       applySettings()
-      persist()
-      return
-    }
-    guard stamp != configStamp else { return }
-    configStamp = stamp
-    do {
-      config = try DockConfigFile.decode(Data(contentsOf: configURL))
-      configError = nil
     } catch {
-      configError = "dock.json has an error; dock edits are paused until it is fixed"
-      Self.log("\(configURL.path): \(error)")
+      reportConfigError(error)
     }
-    applySettings()
+  }
+
+  private func reportConfigError(_ error: Error) {
+    let message: String
+    if error is DecodingError {
+      message = "Correct the JSON in \(configURL.lastPathComponent) and try again."
+    } else {
+      message = error.localizedDescription
+    }
+    let warning = "Dock changes paused. \(message)"
+    guard configError != warning else { return }
+    configError = warning
+    Self.log("\(configURL.path): \(error)")
   }
 
   private func applySettings() {
@@ -1016,28 +1032,19 @@ final class DockStore: ObservableObject {
       change(&config.settings)
       config.settings = config.settings.clamped
     }
-    applySettings()
   }
 
-  /// Edits never overwrite a config file that failed to parse.
+  /// A passive Files window and the Dock can both edit this file. Read a
+  /// fresh copy for every change and publish only after it is safely saved.
   private func edit(_ change: (inout DockConfig) -> Void) {
-    loadConfig()
-    guard configError == nil else {
-      NSSound.beep()
-      return
-    }
-    change(&config)
-    persist()
-    if !passive { refresh() }
-  }
-
-  private func persist() {
-    guard configError == nil else { return }
     do {
-      try DockConfigFile.write(config, to: configURL)
-      configStamp = DockConfigFile.modificationDate(configURL)
+      config = try DockConfigFile.update(configURL, change)
+      configStamp = nil
+      if configError != nil { configError = nil }
+      applySettings()
+      if !passive { refresh() }
     } catch {
-      Self.log("could not save \(configURL.path): \(error)")
+      reportConfigError(error)
     }
   }
 

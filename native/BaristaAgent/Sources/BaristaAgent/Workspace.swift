@@ -70,10 +70,14 @@ struct WorkspacePage: Identifiable, Equatable {
 
 enum WorkspaceError: LocalizedError {
   case moved(String)
+  case unreadable(String)
+  case full(String)
 
   var errorDescription: String? {
     switch self {
     case .moved(let title): return "“\(title)” changed on disk. Try again now that the board has reloaded."
+    case .unreadable(let name): return "Save \(name) as UTF-8 text before editing tasks here."
+    case .full(let name): return "Shorten \(name) first. The board can read up to 2 MB."
     }
   }
 }
@@ -90,12 +94,14 @@ struct Workspace: Equatable {
 
   static let taskFiles = ["tasks.org", "tasks.md"]
   private static let readLimit = 2_000_000
+  private static let utf8BOM = Data([0xEF, 0xBB, 0xBF])
 
   let root: URL
   let tasksFile: URL
   var tasks: [WorkspaceTask] = []
   var notes: [WorkspacePage] = []
   var ideas: [WorkspacePage] = []
+  var taskFileReadable = true
 
   /// New pages and captured tasks follow the tasks file's format.
   var org: Bool { tasksFile.pathExtension == "org" }
@@ -111,17 +117,22 @@ struct Workspace: Equatable {
     let others = listing
       .filter { ["org", "md"].contains($0.pathExtension.lowercased()) && $0.lastPathComponent != tasksFile.lastPathComponent }
       .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-    let tasks = ([tasksFile] + others).flatMap { url in read(url).map { TaskFile.parse($0, file: url) } ?? [] }
+    let primary = read(tasksFile)
+    var tasks = primary.map { TaskFile.parse($0, file: tasksFile) } ?? []
+    for url in others {
+      if let text = read(url) { tasks.append(contentsOf: TaskFile.parse(text, file: url)) }
+    }
     return Workspace(root: folder, tasksFile: tasksFile, tasks: tasks,
                      notes: pages(in: folder.appendingPathComponent(Shelf.notes.rawValue)),
-                     ideas: pages(in: folder.appendingPathComponent(Shelf.ideas.rawValue)))
+                     ideas: pages(in: folder.appendingPathComponent(Shelf.ideas.rawValue)),
+                     taskFileReadable: primary != nil)
   }
 
   /// Makes `folder` a workspace; an existing tasks file is left alone.
   static func make(in folder: URL) throws {
     if tasksFile(in: folder) == nil {
-      try "#+TITLE: \(folder.lastPathComponent)\n\n".write(to: folder.appendingPathComponent("tasks.org"),
-                                                         atomically: true, encoding: .utf8)
+      let title = "#+TITLE: \(folder.lastPathComponent)\n\n"
+      try Data(title.utf8).write(to: folder.appendingPathComponent("tasks.org"), options: .withoutOverwriting)
     }
     for shelf in [Shelf.notes, .ideas] {
       try FileManager.default.createDirectory(at: folder.appendingPathComponent(shelf.rawValue),
@@ -133,10 +144,11 @@ struct Workspace: Equatable {
   func capture(task title: String) throws {
     let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !title.isEmpty else { return }
-    var text = (try? String(contentsOf: tasksFile, encoding: .utf8)) ?? ""
-    if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-    text += (org ? "* TODO " : "- [ ] ") + title + "\n"
-    try text.write(to: tasksFile, atomically: true, encoding: .utf8)
+    try Self.updateTasks(in: tasksFile) { text in
+      let newline = text.last(where: \.isNewline) == "\r\n" ? "\r\n" : "\n"
+      if !text.isEmpty && text.utf8.last != 10 { text += newline }
+      text += (org ? "* TODO " : "- [ ] ") + title + newline
+    }
   }
 
   /// A new page in `notes` or `ideas`, titled `title`.
@@ -151,13 +163,36 @@ struct Workspace: Equatable {
     }
     let url = folder.appendingPathComponent(name)
     let heading = title.isEmpty ? stem : title
-    try (org ? "#+TITLE: \(heading)\n\n" : "# \(heading)\n\n").write(to: url, atomically: true, encoding: .utf8)
+    let contents = org ? "#+TITLE: \(heading)\n\n" : "# \(heading)\n\n"
+    // A second window can claim the chosen name after the existence check.
+    try Data(contents.utf8).write(to: url, options: .withoutOverwriting)
     return url
   }
 
   private static func read(_ url: URL) -> String? {
-    guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= readLimit else { return nil }
-    return try? String(contentsOf: url, encoding: .utf8)
+    guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+          values.isRegularFile == true, let size = values.fileSize, size <= readLimit,
+          let bytes = try? Data(contentsOf: url), bytes.count <= readLimit else { return nil }
+    return decode(bytes)
+  }
+
+  private static func decode(_ bytes: Data) -> String? {
+    let content = bytes.starts(with: utf8BOM) ? bytes.dropFirst(utf8BOM.count) : bytes
+    return String(data: content, encoding: .utf8)
+  }
+
+  /// Captures and state changes share the same lock, decoding and size
+  /// limits. The limit includes the optional byte order mark on disk.
+  fileprivate static func updateTasks(in file: URL, _ change: (inout String) throws -> Void) throws {
+    try LocalFileEdit.update(file, checkSize: { size in
+      guard size <= readLimit else { throw WorkspaceError.full(file.lastPathComponent) }
+    }) { bytes in
+      guard var text = decode(bytes) else { throw WorkspaceError.unreadable(file.lastPathComponent) }
+      try change(&text)
+      var edited = bytes.starts(with: utf8BOM) ? utf8BOM : Data()
+      edited.append(contentsOf: text.utf8)
+      return edited
+    }
   }
 
   /// Newest first; a page's title and first line come from its first 8 KB.
@@ -255,8 +290,8 @@ enum TaskFile {
 
   static func parse(_ text: String, file: URL) -> [WorkspaceTask] {
     let org = file.pathExtension.lowercased() == "org"
-    let raws = text.components(separatedBy: "\n")
-    let lines = raws.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+    let raws = rawLines(text)
+    let lines = raws.map(content)
     var tasks: [WorkspaceTask] = []
     var section: String?
     var sectionLevel = 0
@@ -332,22 +367,48 @@ enum TaskFile {
     return match[0] + (state == .done ? "x" : " ") + match[2] + (tag.map { "[\($0)] " } ?? "") + rest + ending
   }
 
-  /// Rewrites the task's line; if lines above it moved, finds it by content.
+  /// Keep the carriage return on Windows lines for an exact round trip.
+  private static func rawLines(_ text: String) -> [String] {
+    (text as NSString).components(separatedBy: "\n")
+  }
+
+  /// Appending a task can terminate the previous last line with CRLF.
+  /// That carriage return belongs to the separator, not the task text.
+  private static func content(_ raw: String) -> String {
+    raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+  }
+
   static func set(_ task: WorkspaceTask, to state: TaskState) throws {
-    var lines = try String(contentsOf: task.file, encoding: .utf8).components(separatedBy: "\n")
-    let index: Int?
-    if lines.indices.contains(task.line) && lines[task.line] == task.raw {
-      index = task.line
-    } else {
-      let matches = lines.indices.filter { lines[$0] == task.raw }
-      index = matches.count == 1 ? matches[0] : nil
+    try set([task], to: state)
+  }
+
+  /// One replacement per file. A stale row cancels the entire move in
+  /// that file, including rows already resolved by their original text.
+  static func set(_ tasks: [WorkspaceTask], to state: TaskState) throws {
+    for (file, rows) in Dictionary(grouping: tasks, by: \.file) {
+      try Workspace.updateTasks(in: file) { text in
+        let original = rawLines(text)
+        var lines = original
+        var resolved: Set<Int> = []
+        let org = file.pathExtension.lowercased() == "org"
+        for task in rows {
+          let index: Int?
+          let expected = content(task.raw)
+          if original.indices.contains(task.line) && content(original[task.line]) == expected {
+            index = task.line
+          } else {
+            let matches = original.indices.filter { content(original[$0]) == expected }
+            index = matches.count == 1 ? matches[0] : nil
+          }
+          guard let index, resolved.insert(index).inserted,
+                let changed = rewrite(original[index], to: state, org: org) else {
+            throw WorkspaceError.moved(task.title)
+          }
+          lines[index] = changed
+        }
+        text = lines.joined(separator: "\n")
+      }
     }
-    let org = task.file.pathExtension.lowercased() == "org"
-    guard let index, let changed = rewrite(lines[index], to: state, org: org) else {
-      throw WorkspaceError.moved(task.title)
-    }
-    lines[index] = changed
-    try lines.joined(separator: "\n").write(to: task.file, atomically: true, encoding: .utf8)
   }
 
   private static func task(_ text: String, file: URL, line: Int, raw: String, state: TaskState, keyword: String?,

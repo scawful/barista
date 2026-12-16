@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 
 /// Hands control back to the native Dock. The script restores the Dock's
 /// settings before unloading this agent's LaunchAgent, which ends this process.
@@ -43,7 +42,6 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
   let store = DockStore()
   private lazy var dock = DockController(store: store, onUseNativeDock: useNativeDock)
   private let menus = BarMenuNavigator()
-  private var viewerSettings: AnyCancellable?
 
   override init() {
     super.init()
@@ -53,12 +51,9 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSWindow.allowsAutomaticWindowTabbing = false
     AgentWindows.installEditMenu()
-    viewerSettings = store.$settings.sink { ViewerPreferences.shared.apply($0) }
+    ViewerPreferences.shared.bind(to: store)
     WindowMenu.sizes = { [weak self] in self?.store.settings.windowSizes ?? [:] }
     WindowMenu.setSize = { [weak self] app, size in self?.store.setWindowSize(app: app, size: size) }
-    ViewerPreferences.shared.persist = { [weak self] preferences in
-      self?.store.updateSettings { preferences.write(to: &$0) }
-    }
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in self?.dock.hide() }

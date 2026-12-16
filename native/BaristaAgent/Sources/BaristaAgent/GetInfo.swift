@@ -152,13 +152,17 @@ struct GetInfoView: View {
   /// Finder's Open With section: what opens it here, and changing that for
   /// files like it.
   private func openerRow(_ file: URL) -> some View {
-    GridRow(alignment: .firstTextBaseline) {
+    let rules = OpenRules.load()
+    let rule = OpenRules.rule(for: file, in: rules)
+    let missing = rule?.availableApp == nil ? rule?.appURL : nil
+    return GridRow(alignment: .firstTextBaseline) {
       Text("Opens with").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
       HStack(spacing: 8) {
-        Text(opener ?? DefaultApps.opener(for: file))
+        Text(opener ?? DefaultApps.opener(for: file, in: rules))
         Menu("Change") {
-          ChangeAppMenu(file: file, folder: file.deletingLastPathComponent(), apps: DefaultApps.choices(for: file),
-                        rule: OpenRules.rule(for: file, in: OpenRules.load()), problem: { problem = $0 }) {
+          ChangeAppMenu(file: file, folder: file.deletingLastPathComponent(),
+                        apps: DefaultApps.choices(for: file, excluding: missing),
+                        rule: rule, problem: { problem = $0 }) {
             problem = nil
             opener = DefaultApps.opener(for: file)
           }

@@ -537,10 +537,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   var zoomTile: ((CGFloat, NSPoint?) -> Bool)?
   /// The tile shows another file: stepped to, or a saved copy.
   var onShow: ((URL) -> Void)?
-  /// The files ← and → step through, when not the folder's: a gallery's.
-  var order: (() -> [URL]?)? {
-    didSet { updatePosition() }
-  }
+  /// The order a single tile follows when it came from a gallery.
+  private let order: (() -> [URL]?)?
+  private var stepInTiles: ((Int) -> Void)?
   fileprivate var beginTrim: (() -> Void)?
   var pan: ((CGFloat, CGFloat) -> Void)?
 
@@ -602,6 +601,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   func reload() { load(fresh: false) }
 
   func step(_ offset: Int) {
+    // In a batch, focus the neighbor. Replacing this tile's URL with its
+    // neighbor would duplicate a file and discard this tile's pending edits.
+    if let stepInTiles { return stepInTiles(offset) }
     let siblings = stepOrder()
     guard siblings.count > 1, let index = siblings.firstIndex(of: url) else { return }
     show(siblings[(index + offset + siblings.count) % siblings.count])
@@ -657,7 +659,18 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     order?() ?? ViewerKind.siblings(of: url)
   }
 
-  func updatePosition() {
+  func setTilePosition(index: Int, count: Int, step: @escaping (Int) -> Void) {
+    if count > 1 {
+      stepInTiles = step
+      if position?.index != index || position?.count != count { position = (index, count) }
+    } else if stepInTiles != nil {
+      stepInTiles = nil
+      updatePosition()
+    }
+  }
+
+  private func updatePosition() {
+    guard stepInTiles == nil else { return }
     let siblings = stepOrder()
     position = siblings.firstIndex(of: url).map { ($0 + 1, siblings.count) }
   }
@@ -1514,7 +1527,7 @@ struct MediaView: View {
         .padding(.top, 38)
       }
       .background(Color.black)
-      .onChange(of: model.media?.id) { _, id in
+      .onChange(of: model.media?.id, initial: true) { _, id in
         if let id { proxy.scrollTo(id) }
       }
     }
@@ -1555,6 +1568,7 @@ struct MediaTileTarget: NSViewRepresentable {
 private struct MediaChrome: View {
   @ObservedObject var model: ViewerModel
   @ObservedObject var media: MediaState
+  @ObservedObject private var preferences = ViewerPreferences.shared
 
   var body: some View {
     let shown = model.showsChrome || media.cropping
@@ -1572,7 +1586,7 @@ private struct MediaChrome: View {
         }
       }
       .overlay(alignment: .bottom) {
-        if let status = media.status {
+        if let status = media.status ?? (shown ? preferences.configError : nil) {
           Text(status)
             .font(.callout)
             .padding(.horizontal, 12)

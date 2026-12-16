@@ -1,17 +1,49 @@
 import QuickLookThumbnailing
 import SwiftUI
 
+/// Unfinished titles belong to this window and destination. Keep them in
+/// memory across shelf switches, tab changes and file-watcher reloads.
+final class WorkspaceDrafts: ObservableObject {
+  @Published private var titles: [URL: String] = [:]
+
+  subscript(destination: URL) -> String {
+    get { titles[destination] ?? "" }
+    set { titles[destination] = newValue.isEmpty ? nil : newValue }
+  }
+
+  func submit(_ destination: URL, save: (String) -> Bool) {
+    let original = self[destination]
+    let title = original.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty, save(title), self[destination] == original else { return }
+    self[destination] = ""
+  }
+}
+
 /// A workspace as halext-org lays one out: tasks by state, then notes and
 /// ideas. Typing above captures into the shelf that's shown.
 struct WorkspaceBoard: View {
   @ObservedObject var state: BrowserState
   let workspace: Workspace
   @State private var shelf = Workspace.Shelf.tasks
-  @State private var draft = ""
+  @ObservedObject var drafts: WorkspaceDrafts
+
+  private var destination: URL {
+    shelf == .tasks ? workspace.tasksFile : workspace.root.appendingPathComponent(shelf.rawValue, isDirectory: true)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       header
+      if shelf == .tasks {
+        if !workspace.taskFileReadable {
+          Label("Can’t read \(workspace.tasksFile.lastPathComponent). Check access, UTF-8 encoding and the 2 MB limit.",
+                systemImage: "exclamationmark.triangle")
+            .font(.callout).padding(.horizontal).padding(.bottom, 8)
+        } else if workspace.tasks.isEmpty {
+          Text("Type a task and press Return. Drag it between columns to change its status in \(workspace.tasksFile.lastPathComponent).")
+            .font(.callout).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
+        }
+      }
       Divider()
       switch shelf {
       case .tasks: TaskColumns(state: state, workspace: workspace)
@@ -27,12 +59,13 @@ struct WorkspaceBoard: View {
         ForEach(Workspace.Shelf.allCases) { shelf in Text("\(shelf.title) \(count(shelf))").tag(shelf) }
       }
       .pickerStyle(.segmented).labelsHidden().fixedSize()
-      TextField(placeholder, text: $draft)
+      TextField(placeholder, text: $drafts[destination])
         .textFieldStyle(.roundedBorder)
         .onSubmit(capture)
       Button(action: capture) { Image(systemName: "plus") }
         .buttonStyle(.borderless)
-        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+        .disabled(drafts[destination].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .accessibilityLabel(shelf == .tasks ? "Add task" : (shelf == .notes ? "Start note" : "Start idea"))
         .help(shelf == .tasks ? "Add to \(workspace.tasksFile.lastPathComponent)" : "Start the page in \(shelf.rawValue)")
     }
     .padding(8)
@@ -40,7 +73,7 @@ struct WorkspaceBoard: View {
 
   private var placeholder: String {
     switch shelf {
-    case .tasks: return workspace.org ? "New task  (:tag: or #tag)" : "New task  (#tag due:2026-11-01)"
+    case .tasks: return workspace.org ? "New task  (:tag: or #tag)" : "New task  (#tag due:YYYY-MM-DD)"
     case .notes: return "New note title"
     case .ideas: return "New idea title"
     }
@@ -55,13 +88,8 @@ struct WorkspaceBoard: View {
   }
 
   private func capture() {
-    let text = draft.trimmingCharacters(in: .whitespaces)
-    guard !text.isEmpty else { return }
-    draft = ""
-    if shelf == .tasks {
-      state.capture(task: text)
-    } else {
-      state.capture(page: text, in: shelf)
+    drafts.submit(destination) { title in
+      state.capture(title, in: shelf, for: workspace.tasksFile)
     }
   }
 }

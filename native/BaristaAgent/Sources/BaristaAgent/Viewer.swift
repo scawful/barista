@@ -22,6 +22,16 @@ enum ViewerKind: Equatable {
     return nil
   }
 
+  /// Match file admission across the viewer, Open With and Get Info. A
+  /// folder named "images.png" still belongs in the file browser.
+  static func readable(_ url: URL) -> ViewerKind? {
+    var directory: ObjCBool = false
+    guard url.isFileURL, let kind = of(url),
+          FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), !directory.boolValue,
+          FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+    return kind
+  }
+
   /// The other files in `url`'s folder the arrow keys step through, in
   /// Finder's name order: Markdown, or pictures and movies together.
   static func siblings(of url: URL) -> [URL] {
@@ -29,9 +39,11 @@ enum ViewerKind: Equatable {
           let urls = try? FileManager.default.contentsOfDirectory(
             at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
     else { return [url] }
-    let matching = urls.filter { of($0)?.isMedia == kind.isMedia }
+    let matching = urls.filter { !$0.hasDirectoryPath && of($0)?.isMedia == kind.isMedia }
       .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-    return matching.isEmpty ? [url] : matching
+    // Directory enumeration can return /private/var for a tile opened at
+    // /var. Keep the same URL representation as the tile for navigation.
+    return matching.isEmpty ? [url] : matching.map(\.standardizedFileURL)
   }
 }
 
@@ -71,13 +83,17 @@ final class ViewerController: NSObject, NSWindowDelegate {
   /// tiles in one window; returns false when it handles none of them.
   @discardableResult
   func open(_ urls: [URL]) -> Bool {
-    let handled = urls.filter {
-      $0.isFileURL && ViewerKind.of($0) != nil && FileManager.default.isReadableFile(atPath: $0.path)
+    var documents: [URL] = []
+    var media: [URL] = []
+    var seen: Set<URL> = []
+    for url in urls {
+      let file = url.standardizedFileURL
+      guard seen.insert(file).inserted, let kind = ViewerKind.readable(file) else { continue }
+      if kind.isMedia { media.append(file) } else { documents.append(file) }
     }
-    let media = handled.filter { ViewerKind.of($0)?.isMedia == true }
-    for url in handled where !media.contains(url) { show([url]) }
+    for file in documents { show([file]) }
     if !media.isEmpty { show(media) }
-    return !handled.isEmpty
+    return !documents.isEmpty || !media.isEmpty
   }
 
   private func show(_ urls: [URL]) {
@@ -115,7 +131,10 @@ final class ViewerController: NSObject, NSWindowDelegate {
   @discardableResult
   func openBatch(_ urls: [URL], title: String = "Selection", mode: ViewMode = .gallery,
                  layout: GalleryLayout = .justified) -> Bool {
-    let media = urls.map(\.standardizedFileURL).filter { ViewerKind.of($0)?.isMedia == true }
+    var seen = Set<URL>()
+    let media = urls.map(\.standardizedFileURL).filter {
+      seen.insert($0).inserted && ViewerKind.readable($0)?.isMedia == true
+    }
     guard !media.isEmpty else { return false }
     let gallery = GalleryModel(selection: title, urls: media, mode: mode, layout: layout)
     makeWindow(for: ViewerModel(gallery: gallery, mode: mode))
@@ -697,8 +716,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
   }
 }
 
-/// The viewer's options, kept in dock.json's settings: the agent mirrors
-/// them here, and `persist` writes a change back.
+/// Both apps mirror their local Dock store. Each action saves only the
+/// touched option so another window's newer choices survive.
 final class ViewerPreferences: ObservableObject {
   enum ScrollZoom: String, CaseIterable, Identifiable {
     case off, fine, normal, fast
@@ -787,7 +806,18 @@ final class ViewerPreferences: ObservableObject {
   @Published private(set) var zoomOutMode = ZoomOutMode.shrink
   @Published private(set) var resizeWindowOnZoom = true
   @Published private(set) var zoomStep = ZoomStep.subtle
-  var persist: ((ViewerPreferences) -> Void)?
+  @Published private(set) var configError: String?
+  private weak var store: DockStore?
+  private var observation: AnyCancellable?
+
+  func bind(to store: DockStore) {
+    self.store = store
+    observation = store.$settings.combineLatest(store.$configError).sink { [weak self] settings, error in
+      guard let self else { return }
+      self.apply(settings)
+      if self.configError != error { self.configError = error }
+    }
+  }
 
   func apply(_ settings: DockSettings) {
     let zoom = ScrollZoom(rawValue: settings.viewerScrollZoom) ?? .normal
@@ -802,37 +832,29 @@ final class ViewerPreferences: ObservableObject {
     if step != zoomStep { zoomStep = step }
   }
 
-  func write(to settings: inout DockSettings) {
-    settings.viewerScrollZoom = scrollZoom.rawValue
-    settings.viewerLoopsMovies = loopsMovies
-    settings.viewerZoomOutMode = zoomOutMode.rawValue
-    settings.viewerResizeWindowOnZoom = resizeWindowOnZoom
-    settings.viewerZoomStep = zoomStep.rawValue
-  }
-
   func set(scrollZoom: ScrollZoom) {
-    self.scrollZoom = scrollZoom
-    persist?(self)
+    guard let store else { self.scrollZoom = scrollZoom; return }
+    store.updateSettings { $0.viewerScrollZoom = scrollZoom.rawValue }
   }
 
   func set(loopsMovies: Bool) {
-    self.loopsMovies = loopsMovies
-    persist?(self)
+    guard let store else { self.loopsMovies = loopsMovies; return }
+    store.updateSettings { $0.viewerLoopsMovies = loopsMovies }
   }
 
   func set(zoomOutMode: ZoomOutMode) {
-    self.zoomOutMode = zoomOutMode
-    persist?(self)
+    guard let store else { self.zoomOutMode = zoomOutMode; return }
+    store.updateSettings { $0.viewerZoomOutMode = zoomOutMode.rawValue }
   }
 
   func set(resizeWindowOnZoom: Bool) {
-    self.resizeWindowOnZoom = resizeWindowOnZoom
-    persist?(self)
+    guard let store else { self.resizeWindowOnZoom = resizeWindowOnZoom; return }
+    store.updateSettings { $0.viewerResizeWindowOnZoom = resizeWindowOnZoom }
   }
 
   func set(zoomStep: ZoomStep) {
-    self.zoomStep = zoomStep
-    persist?(self)
+    guard let store else { self.zoomStep = zoomStep; return }
+    store.updateSettings { $0.viewerZoomStep = zoomStep.rawValue }
   }
 }
 
@@ -1035,7 +1057,8 @@ final class ViewerModel: ObservableObject {
     media = nil
   }
 
-  /// Adds the pictures and movies not shown yet; the last becomes active.
+  /// Adds the pictures and movies not shown yet. The last addition becomes
+  /// active, except when starting a scrollable grid at its first row.
   /// A gallery window adds them to its gallery, and shows them outside it.
   func add(_ urls: [URL]) {
     guard let gallery else { return place(urls) }
@@ -1059,10 +1082,28 @@ final class ViewerModel: ObservableObject {
     }
     guard !fresh.isEmpty else { return urls.first.map(focus) ?? () }
     let count = tiles.count + fresh.count
-    tiles += fresh.map { tile($0, sharing: count) }
-    if count > 1 { tiles.forEach { $0.updatePosition() } }
-    focus(tiles[tiles.count - 1])
+    let startAtTop = tiles.isEmpty && count > 12
+    if tiles.count <= 12 && count > 12 {
+      // Replacing the fixed layout with a lazy grid gives it a new set
+      // of visible cells. The old layout's offscreen movies can stop now.
+      visibleTiles.removeAll()
+      tiles.forEach { $0.suspend(keepingPoster: false) }
+    }
+    let additions = fresh.map { tile($0, sharing: count) }
+    tiles += additions
+    updateTileOrder()
+    if count <= 12 { additions.forEach { $0.resume() } }
+    focus(tiles[startAtTop ? 0 : count - 1])
     onTilesChanged?()
+  }
+
+  /// Give each tile its index in one pass. Building the full list and
+  /// searching it separately for every tile made large batches quadratic.
+  private func updateTileOrder() {
+    let step: (Int) -> Void = { [weak self] offset in self?.cycle(offset) }
+    for (index, tile) in tiles.enumerated() {
+      tile.setTilePosition(index: index + 1, count: tiles.count, step: step)
+    }
   }
 
   func remove(_ tile: MediaState) {
@@ -1076,6 +1117,7 @@ final class ViewerModel: ObservableObject {
       if gallery != nil { return show(.gallery) }
       return onEmpty?() ?? ()
     }
+    updateTileOrder()
     if media === tile { focus(tiles[min(index, tiles.count - 1)]) } else { onTitle?(title) }
     onTilesChanged?()
   }
@@ -1139,6 +1181,7 @@ final class ViewerModel: ObservableObject {
     let target = min(max(index + offset, 0), tiles.count - 1)
     guard target != index else { return }
     tiles.insert(tiles.remove(at: index), at: target)
+    updateTileOrder()
   }
 
   func cycleLayout() {
@@ -1155,14 +1198,10 @@ final class ViewerModel: ObservableObject {
   }
 
   private func tile(_ url: URL, sharing count: Int) -> MediaState {
-    // A batch already supplies its order. Do not scan and sort the same
-    // folder once per tile (including tiles not yet on screen).
-    let order: (() -> [URL]?)? = gallery != nil || count > 1 ? { [weak self] in
-      guard let self else { return nil }
-      return self.gallery?.items ?? self.tiles.map(\.url)
-    } : nil
+    // A solo tile steps through its gallery or folder. Larger groups get
+    // their positions before any tile can load and enumerate that folder.
     let tile = MediaState(url: url, kind: ViewerKind.of(url) ?? .image, tiles: count,
-                          deferred: count > 12, order: order)
+                          deferred: true, order: { [weak gallery] in gallery?.items })
     tile.onShow = { [weak self, weak tile] url in
       guard let self, let tile, self.media === tile else { return }
       self.url = url

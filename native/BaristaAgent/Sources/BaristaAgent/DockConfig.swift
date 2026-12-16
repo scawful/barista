@@ -304,9 +304,12 @@ struct DockConfig: Equatable {
   /// it is a group's member), or appends a new group to the pins when the
   /// item is not in the dock yet (a running app).
   mutating func makeGroup(title: String, with item: DockItem) -> Bool {
-    let group = DockItem(kind: .group, title: title, items: [item])
+    var group = DockItem(kind: .group, title: title, items: [item])
     guard !groups.contains(where: { $0.key == group.key }) else { return false }
-    if editList(holding: item.key, { items, index in items[index] = group }) { return true }
+    if editList(holding: item.key, { items, index in
+      group.items = [items[index]]
+      items[index] = group
+    }) { return true }
     pinned.append(group)
     return true
   }
@@ -314,10 +317,14 @@ struct DockConfig: Equatable {
   /// Moves an item into a group, from the dock or from another group. A
   /// group can move into another group, but not into itself or one of its own.
   mutating func add(_ item: DockItem, toGroup groupKey: String) {
-    guard groups.contains(where: { $0.key == groupKey }), !item.allKeys.contains(groupKey) else { return }
+    // A menu or drag may outlive a config reload. Keep current members and
+    // custom icons, and check for cycles against the current tree.
+    var member = item
+    editList(holding: item.key) { items, index in member = items[index] }
+    guard groups.contains(where: { $0.key == groupKey }), !member.allKeys.contains(groupKey) else { return }
     remove(key: item.key)
     updateGroup(groupKey) { group in
-      group.items = (group.items ?? []) + [item]
+      group.items = (group.items ?? []) + [member]
     }
   }
 
@@ -459,9 +466,46 @@ enum DockConfigFile {
     return try encoder.encode(config) + Data("\n".utf8)
   }
 
-  static func write(_ config: DockConfig, to url: URL) throws {
+  static func createIfMissing(at url: URL) throws {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try encode(config).write(to: url, options: .atomic)
+    do {
+      try encode(seedFromNativeDock()).write(to: url, options: .withoutOverwriting)
+    } catch CocoaError.fileWriteFileExists {
+      // Another process created its copy while we were preparing the seed.
+    }
+  }
+
+  struct Stamp: Equatable {
+    let date: Date?
+    let number: UInt64?
+
+    init(_ url: URL) throws {
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      date = attributes[.modificationDate] as? Date
+      number = attributes[.systemFileNumber] as? UInt64
+    }
+  }
+
+  /// A settings edit must leave hand-written pins, menu entries and options
+  /// understood only by newer versions in place.
+  static func update(_ url: URL, _ change: (inout DockConfig) -> Void) throws -> DockConfig {
+    var edited = DockConfig()
+    try LocalFileEdit.update(url.resolvingSymlinksInPath()) { bytes in
+      let current = try decode(bytes)
+      edited = current
+      change(&edited)
+      guard current != edited else { return bytes }
+      if current.pinned == edited.pinned, current.others == edited.others, current.system == edited.system,
+         var object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+         let settings = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edited.settings)) as? [String: Any] {
+        let existing = object["settings"] as? [String: Any] ?? [:]
+        object["settings"] = existing.merging(settings) { _, new in new }
+        return try JSONSerialization.data(withJSONObject: object,
+          options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) + Data("\n".utf8)
+      }
+      return try encode(edited)
+    }
+    return edited
   }
 
   static func modificationDate(_ url: URL) -> Date? {

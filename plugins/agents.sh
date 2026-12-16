@@ -42,6 +42,14 @@ for candidate in \
   fi
 done
 
+# A separately verified CLI can update the one-shot session meter while an
+# existing Dock and Pocket Hub stay running. A newer full build supersedes it.
+sessions_cli="${XDG_CACHE_HOME:-$HOME/.cache}/barista-sessions/release/barista-agent"
+if [ -z "${BARISTA_AGENT_BIN:-}" ] && [ -x "$sessions_cli" ] \
+    && { [ -z "$BARISTA_BIN" ] || [ "$sessions_cli" -nt "$BARISTA_BIN" ]; }; then
+  BARISTA_BIN="$sessions_cli"
+fi
+
 if [ -n "${BARISTA_AGENT_SESSIONS_SCRIPT:-}" ]; then
   "$BARISTA_AGENT_SESSIONS_SCRIPT" apply
 elif [ -n "$BARISTA_BIN" ]; then

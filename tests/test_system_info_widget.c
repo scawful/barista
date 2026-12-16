@@ -458,7 +458,30 @@ static void test_concurrent_capture_descriptor_isolation(void) {
     assert(slow.result);
 }
 
+static void test_cpu_tick_windows(void) {
+    host_cpu_load_info_data_t start = {0}, end = {0};
+    int percent = -1;
+    assert(!cpu_delta(&start, &end, &percent));
+    end.cpu_ticks[CPU_STATE_USER] = 12;
+    end.cpu_ticks[CPU_STATE_SYSTEM] = 7;
+    end.cpu_ticks[CPU_STATE_NICE] = 6;
+    end.cpu_ticks[CPU_STATE_IDLE] = 75;
+    assert(cpu_delta(&start, &end, &percent) && percent == 25);
+    start = end;
+    end.cpu_ticks[CPU_STATE_IDLE] += 8;
+    assert(cpu_delta(&start, &end, &percent) && percent == 0);
+    start = end;
+    start.cpu_ticks[CPU_STATE_USER] = UINT32_MAX;
+    end.cpu_ticks[CPU_STATE_USER] = 2;
+    end.cpu_ticks[CPU_STATE_IDLE] += 6;
+    assert(cpu_delta(&start, &end, &percent) && percent == 33);
+    start = end;
+    end.cpu_ticks[CPU_STATE_NICE] += 2;
+    assert(cpu_delta(&start, &end, &percent) && percent == 100);
+}
+
 int main(void) {
+    test_cpu_tick_windows();
     test_row_parser();
     test_popup_payload();
     test_placeholders_and_routine();

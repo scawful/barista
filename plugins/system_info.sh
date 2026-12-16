@@ -219,14 +219,16 @@ TEAL="${BARISTA_SYSTEM_INFO_TEAL:-0xff94e2d5}"
 
 # --- Statistics Gathering (OPTIMIZED) ---
 
-# CPU: Use load average instead of expensive top command
-# Load average is already computed by the kernel - instant access
-cpu_load="0"
-cpu_usage=0
-if [ "$UPDATE_MAIN" -eq 1 ] || [ "$CPU_ENABLED" -eq 1 ] || [ "$PROCS_ENABLED" -eq 1 ]; then
-  cpu_load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' || echo 0)
-  core_count=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
-  cpu_usage=$(awk -v l="$cpu_load" -v cores="$core_count" 'BEGIN {printf "%.0f", (l / cores) * 100}')
+# iostat's first row covers time since boot. Only the second measurement
+# reflects this interval. The native widget handles ordinary refreshes.
+cpu_load="--"
+cpu_usage=""
+if [ "$UPDATE_MAIN" -eq 1 ] || [ "$CPU_ENABLED" -eq 1 ]; then
+  cpu_load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' || echo --)
+  cpu_usage=$(LC_ALL=C iostat -n 0 -w 1 -c 2 2>/dev/null | awk '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $3 <= 100 {
+      if (++samples == 2) print 100 - $3
+    }' || true)
 fi
 
 # Memory: match the daemon-managed widget's active + wired + compressor model.
@@ -397,9 +399,9 @@ fi
 
 # CPU Status Color
 cpu_status_color="$GREEN"
-if [ "$cpu_usage" -gt 80 ]; then
+if [ -n "$cpu_usage" ] && [ "$cpu_usage" -gt 80 ]; then
   cpu_status_color="$RED"
-elif [ "$cpu_usage" -gt 50 ]; then
+elif [ -n "$cpu_usage" ] && [ "$cpu_usage" -gt 50 ]; then
   cpu_status_color="$YELLOW"
 fi
 
@@ -413,13 +415,13 @@ fi
 # Main Widget Update
 if [ "$UPDATE_MAIN" -eq 1 ]; then
   cpu_icon="${ICON_CPU_OVERRIDE:-󰻠}"
-  # Same fixed character count as widget_manager so the chip never resizes.
-  cpu_shown=$(( cpu_usage > 99 ? 99 : cpu_usage ))
+  cpu_shown="--"
+  [ -z "$cpu_usage" ] || printf -v cpu_shown "%2d" "$cpu_usage"
   main_mem_label="$mem_label"
   [ -z "${mem_total_gb:-}" ] || printf -v main_mem_label '%*s/%sG' "${#mem_total_gb}" "$mem_used_gb" "$mem_total_gb"
   sketchybar --set system_info \
     icon="$cpu_icon" \
-    label="$(printf '%2d%% %s' "$cpu_shown" "$main_mem_label")" \
+    label="$cpu_shown% $main_mem_label" \
     icon.color="$cpu_status_color" \
     label.color="$cpu_status_color"
   exit 0
@@ -427,8 +429,10 @@ fi
 
 if [ "$CPU_ENABLED" -eq 1 ]; then
   cpu_icon="${ICON_CPU_OVERRIDE:-󰻠}"
+  cpu_label="CPU Usage: --"
+  [ -z "$cpu_usage" ] || cpu_label="CPU Usage: $cpu_usage% (Load: $cpu_load)"
   sketchybar --set system_info.cpu \
-    label="CPU Usage: ${cpu_usage}% (Load: ${cpu_load})" \
+    label="$cpu_label" \
     icon="$cpu_icon" \
     icon.color="$cpu_status_color"
 fi

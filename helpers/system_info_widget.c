@@ -392,21 +392,44 @@ static bool capture_first_line(const char *path,
     return capture_process_internal(path, argv, output, output_size, timeout_ms, true);
 }
 
+// The one-shot widget has no previous daemon sample. Take two snapshots of
+// the same tick counters as widget_manager, including background (nice) work.
+// Queue depth is a separate measure and can stay high after CPU use subsides.
+static bool cpu_delta(const host_cpu_load_info_data_t *start,
+                      const host_cpu_load_info_data_t *end, int *percent) {
+    if (!start || !end || !percent) return false;
+    uint64_t total = 0;
+    uint64_t busy = 0;
+    for (unsigned i = 0; i < CPU_STATE_MAX; ++i) {
+        // Subtract in counter width before widening to handle wrap-around.
+        natural_t ticks = end->cpu_ticks[i] - start->cpu_ticks[i];
+        total += ticks;
+        if (i != CPU_STATE_IDLE) busy += ticks;
+    }
+    if (!total) return false;
+    *percent = (int)((100 * busy + total / 2) / total);
+    return true;
+}
+
+static bool read_cpu_ticks(mach_port_t host, host_cpu_load_info_data_t *ticks) {
+    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+    return host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)ticks, &count)
+               == KERN_SUCCESS && count == HOST_CPU_LOAD_INFO_COUNT;
+}
+
 static void get_cpu_info(SystemInfo *info) {
     if (!info) return;
-    double load_average[3] = {0};
-    int cores = 0;
-    size_t cores_size = sizeof(cores);
-    if (getloadavg(load_average, 3) < 1) return;
-    if (sysctlbyname("hw.logicalcpu", &cores, &cores_size, NULL, 0) != 0 || cores <= 0) {
-        cores_size = sizeof(cores);
-        if (sysctlbyname("hw.ncpu", &cores, &cores_size, NULL, 0) != 0 || cores <= 0) {
-            cores = 1;
-        }
-    }
-    info->load_avg = load_average[0];
-    info->cpu_percent = clamp_percent((int)((load_average[0] / (double)cores) * 100.0 + 0.5));
-    info->cpu_available = true;
+    double load_average[3];
+    info->load_avg = getloadavg(load_average, 3) > 0 ? load_average[0] : -1.0;
+    host_cpu_load_info_data_t start, end;
+    mach_port_t host = mach_host_self();
+    if (!MACH_PORT_VALID(host)) return;
+    const struct timespec interval = {.tv_sec = 0, .tv_nsec = 160000000};
+    info->cpu_available = read_cpu_ticks(host, &start)
+        && nanosleep(&interval, NULL) == 0
+        && read_cpu_ticks(host, &end)
+        && cpu_delta(&start, &end, &info->cpu_percent);
+    mach_port_deallocate(mach_task_self(), host);
 }
 
 static bool memory_info_from_vm_stats(uint64_t memory_size,
@@ -985,9 +1008,11 @@ static bool build_popup_payload(const PopupRows *rows,
     char label[LABEL_BYTES];
 
     if (row_enabled(rows, ROW_CPU)) {
-        if (info->cpu_available) {
+        if (info->cpu_available && info->load_avg >= 0.0) {
             snprintf(label, sizeof(label), "CPU Usage: %d%% (Load: %.2f)",
                      info->cpu_percent, info->load_avg);
+        } else if (info->cpu_available) {
+            snprintf(label, sizeof(label), "CPU Usage: %d%%", info->cpu_percent);
         } else {
             snprintf(label, sizeof(label), "CPU Usage: --");
         }

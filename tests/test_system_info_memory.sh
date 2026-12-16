@@ -148,6 +148,15 @@ esac
 EOF
 chmod +x "$BIN_DIR/networksetup"
 
+cat > "$BIN_DIR/iostat" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[ "$*" = "-n 0 -w 1 -c 2" ] || exit 1
+printf ' us sy id  1m 5m 15m\n 14 1 85  1.23 1.00 0.98\n'
+[ "$BARISTA_TEST_MISSING_INTERVAL" = "yes" ] || printf ' 11 9 80  1.23 1.00 0.98\n'
+EOF
+chmod +x "$BIN_DIR/iostat"
+
 cat > "$BIN_DIR/route" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -178,6 +187,7 @@ run_system_info() {
     BARISTA_TEST_MEMORY_PRESSURE_LOG="$MEMORY_PRESSURE_LOG" \
     BARISTA_TEST_REAL_JQ="$REAL_JQ" \
     STATE_FILE="$STATE_FILE" \
+    BARISTA_TEST_MISSING_INTERVAL=no \
     NAME=system_info \
     "$@"
 }
@@ -224,7 +234,7 @@ grep -Fq -- '--set system_info ' "$LOG_FILE" || {
   echo "FAIL: native-disabled routine updates should retain the shell main update" >&2
   exit 1
 }
-grep -Fq 'label=15% 19/32G' "$LOG_FILE" || {
+grep -Fq 'label=20% 19/32G' "$LOG_FILE" || {
   echo "FAIL: routine fallback should floor active+wired+compressor GiB labels" >&2
   exit 1
 }
@@ -232,6 +242,13 @@ if grep -Fq -- '--set system_info.' "$LOG_FILE" || [ -s "$DETAIL_LOG" ]; then
   echo "FAIL: native-disabled routine updates should skip popup updates and detail probes" >&2
   exit 1
 fi
+
+> "$LOG_FILE"
+run_system_info BARISTA_SYSTEM_INFO_NATIVE_DISABLE=1 BARISTA_TEST_MISSING_INTERVAL=yes bash "$SCRIPT"
+grep -Fq 'label=--% 19/32G' "$LOG_FILE" || {
+  echo "FAIL: an average since boot must never become current usage" >&2
+  exit 1
+}
 
 # A native failure falls through to the portable shell implementation.
 : > "$LOG_FILE"

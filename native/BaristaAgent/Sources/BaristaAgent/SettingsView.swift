@@ -78,6 +78,18 @@ struct SettingsView: View {
         .tabItem { Label("Advanced", systemImage: SettingsTab.advanced.systemImage) }
         .tag(SettingsTab.advanced)
     }
+    .safeAreaInset(edge: .bottom) {
+      if let error = store.configError {
+        HStack {
+          Label(error, systemImage: "exclamationmark.triangle")
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          Button("Reload") { store.reloadConfigOnly() }
+          Button("Edit File") { store.editConfig() }
+        }
+        .font(.callout).padding(10)
+      }
+    }
     .frame(width: 560, height: 540)
     .tint(sidebarPrefs.resolvedTheme.accent)
     .preferredColorScheme(sidebarPrefs.resolvedTheme.colorScheme)

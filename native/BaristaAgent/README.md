@@ -54,7 +54,8 @@ The agent runs as `dev.barista.agent` and logs to
 | `SystemControls.swift` | The controls tile's state and switches: Wi-Fi, Bluetooth via `blueutil`, appearance, Night Shift, keep awake, Low Power, battery, brightness, output volume and device, and System Settings panes. |
 | `ControlsPopover.swift` | The controls callout: switch tiles, level sliders, the output menu, and pane links. |
 | `DockStore.swift` | Tiles from `dock.json` and running apps, open groups, icon cache, and every edit action. |
-| `DockConfig.swift` | `dock.json` model and its pure edit operations. |
+| `DockConfig.swift` | `dock.json` model, edit operations and settings merge. |
+| `LocalFileEdit.swift` | Coordinates local read-modify-write operations and checks for concurrent edits. |
 | `DockTheme.swift` | Theme and window defaults from Barista's `state.json`, vibrancy background. |
 | `Agents.swift` | Agent sessions from `agent_sessions.py`, which ones wait on you, and which finished since you looked. |
 | `AttentionCard.swift` | The card above the dock for a session that waits on you, with Open and Later. |
@@ -223,8 +224,13 @@ alias opens what it points to. Right-click also has Copy and Share
 (AirDrop, Mail, Messages); ⌘C then ⌥⌘V in another folder moves the files,
 as Finder's Move Items Here does.
 
-`dock.json` settings: `viewer_scroll_zoom` (`off`, `fine`, `normal`,
-`fast`) and `viewer_loops_movies`; the bar's More menu writes both.
+Barista Files and the Dock share `dock.json`. Each Viewer control updates
+its own setting, including scroll zoom, looping, zoom steps, zooming out
+and resizing the window. Editing settings keeps hand-written pins and extra
+options. If the file is busy, malformed or goes missing, Settings shows
+the problem and keeps the previous values. Use **Reload** after the other
+save finishes or **Edit File** to repair the JSON, then repeat the edit.
+
 Right-click → Window (and the Window button in Barista Files) runs yabai on
 that window: Float, Level, Size, Next Display. `window_sizes` maps an app
 to `small`, `medium`, or `large` for its new floating windows, as yabai

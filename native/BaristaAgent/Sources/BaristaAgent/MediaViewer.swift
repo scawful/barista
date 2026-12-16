@@ -1568,6 +1568,7 @@ struct MediaTileTarget: NSViewRepresentable {
 private struct MediaChrome: View {
   @ObservedObject var model: ViewerModel
   @ObservedObject var media: MediaState
+  @ObservedObject private var preferences = ViewerPreferences.shared
 
   var body: some View {
     let shown = model.showsChrome || media.cropping
@@ -1585,7 +1586,7 @@ private struct MediaChrome: View {
         }
       }
       .overlay(alignment: .bottom) {
-        if let status = media.status {
+        if let status = media.status ?? (shown ? preferences.configError : nil) {
           Text(status)
             .font(.callout)
             .padding(.horizontal, 12)

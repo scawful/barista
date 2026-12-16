@@ -146,18 +146,14 @@ final class FilesAppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     Self.shared = self
-    ViewerPreferences.shared.apply(dockSettingsStore.settings)
+    ViewerPreferences.shared.bind(to: dockSettingsStore)
     WindowMenu.sizes = { [weak self] in self?.dockSettingsStore.settings.windowSizes ?? [:] }
     WindowMenu.setSize = { [weak self] app, size in self?.dockSettingsStore.setWindowSize(app: app, size: size) }
-    ViewerPreferences.shared.persist = { [weak self] preferences in
-      self?.dockSettingsStore.updateSettings { preferences.write(to: &$0) }
-    }
     activeObserver = NotificationCenter.default.addObserver(
       forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
     ) { [weak self] _ in
       guard let self else { return }
       self.dockSettingsStore.reloadConfigOnly()
-      ViewerPreferences.shared.apply(self.dockSettingsStore.settings)
     }
     BrowserController.shared.dockPlaces = { FilesApp.dockFolders() }
     // The shelf lives in the dock agent; Add to Shelf reaches it from here.

@@ -716,8 +716,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
   }
 }
 
-/// The viewer's options, kept in dock.json's settings: the agent mirrors
-/// them here, and `persist` writes a change back.
+/// Both apps mirror their local Dock store. Each action saves only the
+/// touched option so another window's newer choices survive.
 final class ViewerPreferences: ObservableObject {
   enum ScrollZoom: String, CaseIterable, Identifiable {
     case off, fine, normal, fast
@@ -806,7 +806,18 @@ final class ViewerPreferences: ObservableObject {
   @Published private(set) var zoomOutMode = ZoomOutMode.shrink
   @Published private(set) var resizeWindowOnZoom = true
   @Published private(set) var zoomStep = ZoomStep.subtle
-  var persist: ((ViewerPreferences) -> Void)?
+  @Published private(set) var configError: String?
+  private weak var store: DockStore?
+  private var observation: AnyCancellable?
+
+  func bind(to store: DockStore) {
+    self.store = store
+    observation = store.$settings.combineLatest(store.$configError).sink { [weak self] settings, error in
+      guard let self else { return }
+      self.apply(settings)
+      if self.configError != error { self.configError = error }
+    }
+  }
 
   func apply(_ settings: DockSettings) {
     let zoom = ScrollZoom(rawValue: settings.viewerScrollZoom) ?? .normal
@@ -821,37 +832,29 @@ final class ViewerPreferences: ObservableObject {
     if step != zoomStep { zoomStep = step }
   }
 
-  func write(to settings: inout DockSettings) {
-    settings.viewerScrollZoom = scrollZoom.rawValue
-    settings.viewerLoopsMovies = loopsMovies
-    settings.viewerZoomOutMode = zoomOutMode.rawValue
-    settings.viewerResizeWindowOnZoom = resizeWindowOnZoom
-    settings.viewerZoomStep = zoomStep.rawValue
-  }
-
   func set(scrollZoom: ScrollZoom) {
-    self.scrollZoom = scrollZoom
-    persist?(self)
+    guard let store else { self.scrollZoom = scrollZoom; return }
+    store.updateSettings { $0.viewerScrollZoom = scrollZoom.rawValue }
   }
 
   func set(loopsMovies: Bool) {
-    self.loopsMovies = loopsMovies
-    persist?(self)
+    guard let store else { self.loopsMovies = loopsMovies; return }
+    store.updateSettings { $0.viewerLoopsMovies = loopsMovies }
   }
 
   func set(zoomOutMode: ZoomOutMode) {
-    self.zoomOutMode = zoomOutMode
-    persist?(self)
+    guard let store else { self.zoomOutMode = zoomOutMode; return }
+    store.updateSettings { $0.viewerZoomOutMode = zoomOutMode.rawValue }
   }
 
   func set(resizeWindowOnZoom: Bool) {
-    self.resizeWindowOnZoom = resizeWindowOnZoom
-    persist?(self)
+    guard let store else { self.resizeWindowOnZoom = resizeWindowOnZoom; return }
+    store.updateSettings { $0.viewerResizeWindowOnZoom = resizeWindowOnZoom }
   }
 
   func set(zoomStep: ZoomStep) {
-    self.zoomStep = zoomStep
-    persist?(self)
+    guard let store else { self.zoomStep = zoomStep; return }
+    store.updateSettings { $0.viewerZoomStep = zoomStep.rawValue }
   }
 }
 

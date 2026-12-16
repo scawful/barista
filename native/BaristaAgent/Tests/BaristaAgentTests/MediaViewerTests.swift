@@ -547,12 +547,15 @@ final class MediaViewerTests: XCTestCase {
     XCTAssertEqual(preferences.zoomOutMode, .shrink)
     XCTAssertEqual(preferences.zoomStep, .subtle)
 
-    var saved = DockSettings()
-    preferences.persist = { $0.write(to: &saved) }
+    let configURL = folder.appendingPathComponent("dock.json")
+    try Data(json.utf8).write(to: configURL)
+    let store = DockStore(passive: true, configURL: configURL)
+    preferences.bind(to: store)
     preferences.set(scrollZoom: .off)
     preferences.set(zoomOutMode: .shrink)
     preferences.set(resizeWindowOnZoom: true)
     preferences.set(zoomStep: .medium)
+    let saved = try DockConfigFile.decode(Data(contentsOf: configURL)).settings
     XCTAssertEqual(saved.viewerScrollZoom, "off")
     XCTAssertEqual(saved.viewerLoopsMovies, false)
     XCTAssertEqual(saved.viewerZoomOutMode, "shrink")

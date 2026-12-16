@@ -180,7 +180,9 @@ app is missing, Get Info shows the fallback and Open With marks the saved
 app unavailable. Reconnect the drive and reopen the menu to use it again.
 If a chosen app goes away after the menu opens or macOS refuses to launch
 it, Files keeps the selection and explains the failure. Fix any syntax
-errors in `files.json` before changing saved choices.
+errors in `files.json` before changing saved choices. If another window
+is saving a rule, let it finish and try again. Editing a rule keeps
+other entries and hand-written options.
 
 Open requests a download for iCloud items that are still online only. Open
 them again when the download finishes. The selection bar and context menu

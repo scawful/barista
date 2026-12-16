@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import barista_agent
@@ -355,6 +356,25 @@ final class FolderViewTests: XCTestCase {
     XCTAssertEqual(OpenRules.load(from: file), [])
     XCTAssertThrowsError(try OpenRules.set(nil, ext: "md", folder: folder, in: file))
     XCTAssertEqual(try Data(contentsOf: file), original)
+  }
+
+  func testOpenRulesKeepExtrasAndRespectConcurrentSaves() throws {
+    let file = folder.appendingPathComponent("files.json")
+    let original = Data(#"{"theme":"night","open_with":[{"extension":"md","app":"Draft.app","note":"private"}]}"#.utf8)
+    try original.write(to: file)
+    let other = try FileHandle(forUpdating: file)
+    defer { try? other.close() }
+    XCTAssertEqual(flock(other.fileDescriptor, LOCK_EX | LOCK_NB), 0)
+    let editor = folder.appendingPathComponent("Editor.app")
+    XCTAssertThrowsError(try OpenRules.set(editor, ext: "md", folder: nil, in: file))
+    XCTAssertEqual(try Data(contentsOf: file), original)
+    XCTAssertEqual(flock(other.fileDescriptor, LOCK_UN), 0)
+    try OpenRules.set(editor, ext: "md", folder: nil, in: file)
+    try OpenRules.set(editor, ext: "txt", folder: folder, in: file)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    XCTAssertEqual(object["theme"] as? String, "night")
+    XCTAssertEqual((object["open_with"] as? [[String: Any]])?.first?["note"] as? String, "private")
+    XCTAssertEqual(OpenRules.load(from: file).map(\.ext), ["md", "txt"])
   }
 
   func testOpenWithStaleClickAndAsyncFailureKeepTheSelectedDocument() throws {

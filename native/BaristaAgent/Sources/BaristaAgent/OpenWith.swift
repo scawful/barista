@@ -37,15 +37,7 @@ enum OpenRules {
   }
 
   static func load(from url: URL = url) -> [OpenRule] {
-    (try? read(from: url)) ?? []
-  }
-
-  private static func read(from url: URL) throws -> [OpenRule] {
-    do {
-      return try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).openWith
-    } catch CocoaError.fileReadNoSuchFile {
-      return []
-    }
+    (try? JSONDecoder().decode(File.self, from: Data(contentsOf: url)).openWith) ?? []
   }
 
   /// The deepest folder's rule for `file`, else the one for everywhere.
@@ -68,15 +60,42 @@ enum OpenRules {
     func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
     let ext = ext.lowercased()
     let folder = folder.map { abbreviated($0.standardizedFileURL.path) }
-    // Keep opening files when a hand-edited configuration is unreadable,
-    // but never replace that file with an empty set of rules.
-    var rules = try read(from: url)
-    rules.removeAll { $0.ext == ext && $0.folder == folder }
-    if let app { rules.append(OpenRule(ext: ext, folder: folder, app: abbreviated(app.path))) }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try (encoder.encode(File(openWith: rules)) + Data("\n".utf8)).write(to: url, options: .atomic)
+    let target = url.resolvingSymlinksInPath()
+    if !FileManager.default.fileExists(atPath: target.path) {
+      guard let app else { return }
+      let rule = OpenRule(ext: ext, folder: folder, app: abbreviated(app.path))
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+      try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+      do {
+        let bytes = try encoder.encode(File(openWith: [rule])) + Data("\n".utf8)
+        try bytes.write(to: target, options: .withoutOverwriting)
+        return
+      } catch CocoaError.fileWriteFileExists {
+        // Another window created the first rule. Merge into its file.
+      }
+    }
+    try LocalFileEdit.update(target) { bytes in
+      // Validate all rules before writing. Keep extra hand-written fields
+      // and other settings even when this version doesn't use them.
+      let rules = try JSONDecoder().decode(File.self, from: bytes).openWith
+      guard var object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            var rows = object["open_with"] as? [[String: Any]], rows.count == rules.count else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      var row: [String: Any] = ["extension": ext]
+      row["folder"] = folder
+      for index in rules.indices.reversed() where rules[index].ext == ext && rules[index].folder == folder {
+        row = rows.remove(at: index)
+      }
+      if let app {
+        row["app"] = abbreviated(app.path)
+        rows.append(row)
+      }
+      object["open_with"] = rows
+      return try JSONSerialization.data(withJSONObject: object,
+        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) + Data("\n".utf8)
+    }
   }
 }
 

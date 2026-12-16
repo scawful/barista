@@ -42,7 +42,11 @@ final class DockConfigTests: XCTestCase {
     let winner = Data(#"{"settings":{"viewer_scroll_zoom":"fine"}}"#.utf8)
     store.updateSettings { settings in
       settings.viewerScrollZoom = "off"
-      XCTAssertNoThrow(try winner.write(to: file, options: .atomic))
+      do {
+        try winner.write(to: file, options: .atomic)
+      } catch {
+        XCTFail("Could not simulate a competing settings write: \(error)")
+      }
     }
     XCTAssertEqual(try Data(contentsOf: file), winner)
     XCTAssertNotNil(store.configError)

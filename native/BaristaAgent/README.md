@@ -174,10 +174,17 @@ Space changes pauses playback without re-decoding every image; prolonged
 occlusion still releases resources. Returning restores visible cells, and a
 late seek cannot restart playback after the window has been hidden again.
 
-Barista Files reads Open With rules once per multi-selection. Undownloaded
-iCloud items request a download instead of entering a media batch; open them
-again once downloaded. Batch context menus use listing metadata and order,
-and thumbnails refresh even for edits within the same second.
+Barista Files reads Open With rules once per multi-selection. If a saved
+app is missing, Get Info shows the fallback and Open With marks the saved
+app unavailable. Reconnect the drive and reopen the menu to use it again.
+If a chosen app goes away after the menu opens or macOS refuses to launch
+it, Files keeps the selection and explains the failure. Fix any syntax
+errors in `files.json` before changing saved choices.
+
+Open requests a download for iCloud items that are still online only. Open
+them again when the download finishes. The selection bar and context menu
+both offer local media in listing order. Thumbnails refresh even for edits
+within the same second.
 
 Collections are named lists of pictures and movies from any folder, kept in
 `data/barista_collections.local.json` under the config folder

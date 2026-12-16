@@ -328,4 +328,69 @@ final class FolderViewTests: XCTestCase {
     XCTAssertTrue(json.contains("\"open_with\""), json)
     XCTAssertTrue(json.contains("\"extension\" : \"asm\""), json)
   }
+
+  func testGetInfoFollowsTheAvailableViewerWithoutChangingTheRule() throws {
+    let selected = folder.appendingPathComponent("alpha/Owner's draft.md")
+    try Data("Draft".utf8).write(to: selected)
+    let missing = folder.appendingPathComponent("Writing.app")
+    let rules = [
+      OpenRule(ext: "md", folder: nil, app: "/System/Applications/TextEdit.app"),
+      OpenRule(ext: "md", folder: folder.path, app: missing.path),
+    ]
+    XCTAssertNil(OpenRules.app(for: selected, in: rules), "a missing specific choice never picks a broader rule")
+    let fallback = DefaultApps.opener(for: selected, in: rules)
+    XCTAssertTrue(fallback.contains("Barista Viewer"), fallback)
+    XCTAssertTrue(fallback.contains("Writing unavailable"), fallback)
+    try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: false)
+    XCTAssertEqual(OpenRules.app(for: selected, in: rules)?.path, missing.path)
+    let restored = DefaultApps.opener(for: selected, in: rules)
+    XCTAssertTrue(restored.contains("Writing"), restored)
+    XCTAssertFalse(restored.contains("unavailable"), restored)
+  }
+
+  func testInvalidOpenRulesStayIntactWhenAnEditFails() throws {
+    let file = folder.appendingPathComponent("files.json")
+    let original = Data(#"{"open_with": ["#.utf8)
+    try original.write(to: file)
+    XCTAssertEqual(OpenRules.load(from: file), [])
+    XCTAssertThrowsError(try OpenRules.set(nil, ext: "md", folder: folder, in: file))
+    XCTAssertEqual(try Data(contentsOf: file), original)
+  }
+
+  func testOpenWithStaleClickAndAsyncFailureKeepTheSelectedDocument() throws {
+    let file = folder.appendingPathComponent("Owner's draft.md")
+    try Data("Draft".utf8).write(to: file)
+    let viewer = folder.appendingPathComponent("My Editor.app")
+    let state = BrowserState(location: folder)
+    state.selection = [file]
+    state.openDocument(file, with: viewer) { _, _, _ in XCTFail("missing app was launched") }
+    XCTAssertTrue(state.problem?.contains("unavailable") == true)
+    state.problem = nil
+    try FileManager.default.createDirectory(at: viewer, withIntermediateDirectories: false)
+    var attempts = 0
+    state.openDocument(file, with: viewer) { document, app, finished in
+      XCTAssertEqual(document, file)
+      XCTAssertEqual(app, viewer)
+      attempts += 1
+      finished(NSError(domain: "Fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Test failure"]))
+    }
+    let completed = expectation(description: "Launch failure reaches the main queue")
+    DispatchQueue.main.async {
+      XCTAssertTrue(state.problem?.contains("Owner's draft.md") == true)
+      XCTAssertTrue(state.problem?.contains("My Editor") == true)
+      XCTAssertTrue(state.problem?.contains("Test failure") == true)
+      XCTAssertEqual(state.selection, [file])
+      completed.fulfill()
+    }
+    wait(for: [completed], timeout: 3)
+    XCTAssertEqual(attempts, 1)
+  }
+
+  func testBatchActionsExcludeFoldersAndUndownloadedMediaInListingOrder() {
+    let names = ["z.png", "cloud.jpg", "folder.png", "a.mov", "notes.md"]
+    var entries = names.map { FileListing.entry(folder.appendingPathComponent($0)) }
+    entries[1].isEvictedICloud = true
+    entries[2] = FileEntry(url: entries[2].url, name: names[2], isFolder: true, modified: Date(), kind: "Folder")
+    XCTAssertEqual(BrowserState.localMediaURLs(entries).map(\.lastPathComponent), ["z.png", "a.mov"])
+  }
 }

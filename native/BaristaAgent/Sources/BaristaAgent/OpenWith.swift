@@ -16,6 +16,11 @@ struct OpenRule: Codable, Equatable {
   var folderPath: String? { folder.map { ($0 as NSString).expandingTildeInPath } }
   var appURL: URL { URL(fileURLWithPath: (app as NSString).expandingTildeInPath) }
 
+  var availableApp: URL? {
+    let url = appURL
+    return FileManager.default.fileExists(atPath: url.path) ? url : nil
+  }
+
   func applies(to file: URL) -> Bool {
     file.pathExtension.lowercased() == ext && (folderPath.map { file.isWithin(URL(fileURLWithPath: $0)) } ?? true)
   }
@@ -32,8 +37,15 @@ enum OpenRules {
   }
 
   static func load(from url: URL = url) -> [OpenRule] {
-    guard let data = try? Data(contentsOf: url) else { return [] }
-    return (try? JSONDecoder().decode(File.self, from: data))?.openWith ?? []
+    (try? read(from: url)) ?? []
+  }
+
+  private static func read(from url: URL) throws -> [OpenRule] {
+    do {
+      return try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).openWith
+    } catch CocoaError.fileReadNoSuchFile {
+      return []
+    }
   }
 
   /// The deepest folder's rule for `file`, else the one for everywhere.
@@ -47,9 +59,7 @@ enum OpenRules {
   }
 
   static func app(for file: URL, in rules: [OpenRule]) -> URL? {
-    guard let app = rule(for: file, in: rules)?.appURL,
-          FileManager.default.fileExists(atPath: app.path) else { return nil }
-    return app
+    rule(for: file, in: rules)?.availableApp
   }
 
   /// Opens `ext` files under `folder` (everywhere when nil) with `app`, or
@@ -58,7 +68,9 @@ enum OpenRules {
     func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
     let ext = ext.lowercased()
     let folder = folder.map { abbreviated($0.standardizedFileURL.path) }
-    var rules = load(from: url)
+    // Keep opening files when a hand-edited configuration is unreadable,
+    // but never replace that file with an empty set of rules.
+    var rules = try read(from: url)
     rules.removeAll { $0.ext == ext && $0.folder == folder }
     if let app { rules.append(OpenRule(ext: ext, folder: folder, app: abbreviated(app.path))) }
     let encoder = JSONEncoder()
@@ -72,13 +84,13 @@ enum OpenRules {
 enum DefaultApps {
   /// The apps that open `file`, its default first, then the editors Barista
   /// knows even when they don't claim the type.
-  static func choices(for file: URL) -> [URL] {
+  static func choices(for file: URL, excluding missing: URL? = nil) -> [URL] {
     var apps = NSWorkspace.shared.urlForApplication(toOpen: file).map { [$0] } ?? []
     for app in NSWorkspace.shared.urlsForApplications(toOpen: file) + PopoverController.editors.map(\.app)
     where !apps.contains(app) {
       apps.append(app)
     }
-    return Array(apps.prefix(24))
+    return Array(apps.filter { $0.path != missing?.path }.prefix(24))
   }
 
   static func name(_ app: URL) -> String {
@@ -105,13 +117,28 @@ enum DefaultApps {
   }
 
   /// What opening `file` in Barista Files uses, in words.
-  static func opener(for file: URL) -> String {
-    if let rule = OpenRules.rule(for: file, in: OpenRules.load()) {
+  static func opener(for file: URL, in rules: [OpenRule] = OpenRules.load()) -> String {
+    let rule = OpenRules.rule(for: file, in: rules)
+    if let rule, let app = rule.availableApp {
       let scope = rule.folderPath.map { " in \(DisplayNames.name(of: URL(fileURLWithPath: $0)))" } ?? ""
-      return "\(name(rule.appURL)) (Barista's choice\(scope))"
+      return "\(name(app)) (Barista's choice\(scope))"
     }
-    if ViewerKind.of(file) != nil { return "Barista Viewer" }
-    return NSWorkspace.shared.urlForApplication(toOpen: file).map { "\(name($0)) (default)" } ?? "No app"
+    let fallback: String
+    if ViewerKind.readable(file) != nil {
+      fallback = "Barista Viewer"
+    } else if let app = NSWorkspace.shared.urlForApplication(toOpen: file), app.path != rule?.appURL.path {
+      fallback = "\(name(app)) (default)"
+    } else {
+      fallback = "No app"
+    }
+    guard let rule else { return fallback }
+    return "\(fallback) · \(name(rule.appURL)) unavailable"
+  }
+
+  typealias Launch = (_ file: URL, _ app: URL, _ finished: @escaping (Error?) -> Void) -> Void
+
+  static func launch(_ file: URL, _ app: URL, _ finished: @escaping (Error?) -> Void) {
+    NSWorkspace.shared.open([file], withApplicationAt: app, configuration: .init()) { _, error in finished(error) }
   }
 
   /// "“.asm” documents", or the type's name when there's no extension.
@@ -122,6 +149,23 @@ enum DefaultApps {
   }
 }
 
+extension BrowserState {
+  /// Double-click and explicit Open With share the same failure feedback.
+  /// A choice made while a drive was mounted can go stale before the click.
+  func openDocument(_ file: URL, with app: URL, launch: DefaultApps.Launch = DefaultApps.launch) {
+    guard FileManager.default.fileExists(atPath: app.path) else {
+      problem = "“\(DefaultApps.name(app))” is unavailable. Reconnect it or choose another app in Open With."
+      return
+    }
+    launch(file, app) { [weak self] error in
+      guard let error else { return }
+      DispatchQueue.main.async {
+        self?.problem = "Couldn’t open “\(file.lastPathComponent)” with “\(DefaultApps.name(app))”. \(error.localizedDescription)"
+      }
+    }
+  }
+}
+
 /// Open With: Barista's choice and the default first, then the other apps;
 /// below them, changing which app opens files like this one.
 struct OpenWithMenu: View {
@@ -129,29 +173,32 @@ struct OpenWithMenu: View {
   let url: URL
 
   var body: some View {
-    let apps = DefaultApps.choices(for: url)
-    let preferred = NSWorkspace.shared.urlForApplication(toOpen: url)
     let rule = OpenRules.rule(for: url, in: OpenRules.load())
+    let chosen = rule?.availableApp
+    let missing = chosen == nil ? rule?.appURL : nil
+    let apps = DefaultApps.choices(for: url, excluding: missing)
+    let preferred = NSWorkspace.shared.urlForApplication(toOpen: url)
     Menu("Open With") {
-      if let rule, FileManager.default.fileExists(atPath: rule.appURL.path) {
-        Button("\(DefaultApps.name(rule.appURL)) (Barista)") { open(with: rule.appURL) }
-      } else if ViewerKind.of(url) != nil {
-        Button("Barista Viewer (Barista)") { ViewerController.shared.open(url) }
+      if let missing {
+        Text("\(DefaultApps.name(missing)) (Barista, unavailable)")
       }
-      if let preferred {
-        Button("\(DefaultApps.name(preferred)) (default)") { open(with: preferred) }
+      if let chosen {
+        Button("\(DefaultApps.name(chosen)) (Barista)") { state.openDocument(url, with: chosen) }
+      } else if ViewerKind.readable(url) != nil {
+        Button("Barista Viewer") {
+          if !ViewerController.shared.open(url) { state.problem = "Can’t read “\(url.lastPathComponent)”." }
+        }
+      }
+      if let preferred, preferred.path != missing?.path, preferred.path != chosen?.path {
+        Button("\(DefaultApps.name(preferred)) (default)") { state.openDocument(url, with: preferred) }
       }
       Divider()
-      ForEach(apps.filter { $0 != preferred }, id: \.self) { app in
-        Button(DefaultApps.name(app)) { open(with: app) }
+      ForEach(apps.filter { $0.path != preferred?.path && $0.path != chosen?.path }, id: \.self) { app in
+        Button(DefaultApps.name(app)) { state.openDocument(url, with: app) }
       }
       Divider()
       ChangeAppMenu(file: url, folder: state.location, apps: apps, rule: rule) { state.problem = $0 }
     }
-  }
-
-  private func open(with app: URL) {
-    NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
   }
 }
 

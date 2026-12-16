@@ -1610,36 +1610,36 @@ final class BrowserState: ObservableObject {
 
   /// An alias stands for what it points to, as in Finder.
   private func resolvingAlias(_ entry: FileEntry) -> FileEntry {
-    FileOperations.aliasTarget(entry.url).map { FileListing.entry($0) } ?? entry
+    guard !entry.isEvictedICloud else { return entry }
+    return FileOperations.aliasTarget(entry.url).map { FileListing.entry($0) } ?? entry
   }
 
   /// A folder browses; an evicted iCloud file downloads first; otherwise opens
   /// in Barista's app, Viewer, or system default.
-  func open(_ entry: FileEntry) { open(entry, rules: OpenRules.load()) }
+  func open(_ entry: FileEntry) { open(resolvingAlias(entry), rules: OpenRules.load()) }
 
   private func open(_ entry: FileEntry, rules: [OpenRule]) {
     if entry.isEvictedICloud {
       downloadICloud([entry.url])
       return
     }
-    let entry = resolvingAlias(entry)
     if entry.isFolder {
       go(to: entry.url)
     } else {
       FileMetadataStore.shared.recordVisit(entry.url)
       if let app = OpenRules.app(for: entry.url, in: rules) {
-        NSWorkspace.shared.open([entry.url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-      } else if !ViewerController.shared.open(entry.url) {
-        NSWorkspace.shared.open(entry.url)
+        openDocument(entry.url, with: app)
+      } else if !ViewerController.shared.open(entry.url), !NSWorkspace.shared.open(entry.url) {
+        problem = "Couldn’t open “\(entry.url.lastPathComponent)”. Choose another app in Open With."
       }
     }
   }
 
   func openSelection() {
-    let selected = shown.filter { selection.contains($0.url) }
+    let selected = shown.filter { selection.contains($0.url) }.map(resolvingAlias)
     let downloads = selected.filter(\.isEvictedICloud).map(\.url)
     if !downloads.isEmpty { downloadICloud(downloads) }
-    let chosen = selected.filter { !$0.isEvictedICloud }.map(resolvingAlias)
+    let chosen = selected.filter { !$0.isEvictedICloud }
     let rules = OpenRules.load()
     if chosen.count == 1, let entry = chosen.first {
       open(entry, rules: rules)
@@ -1662,6 +1662,15 @@ final class BrowserState: ObservableObject {
       tiled.forEach { FileMetadataStore.shared.recordVisit($0) }
     } else {
       files.forEach { open($0, rules: rules) }
+    }
+  }
+
+  /// The toolbar and context menu offer exactly the same local media in
+  /// listing order. Cloud placeholders have an explicit download action.
+  static func localMediaURLs(_ entries: [FileEntry]) -> [URL] {
+    entries.compactMap { entry in
+      guard !entry.isFolder, !entry.isEvictedICloud, ViewerKind.of(entry.url)?.isMedia == true else { return nil }
+      return entry.url
     }
   }
 
@@ -3673,7 +3682,7 @@ struct BrowserView: View {
   @ViewBuilder
   private var selectionActionBar: some View {
     let chosen = state.shown.filter { state.selection.contains($0.url) }
-    let mediaURLs = chosen.filter { !$0.isFolder && ViewerKind.of($0.url)?.isMedia == true }.map(\.url)
+    let mediaURLs = BrowserState.localMediaURLs(chosen)
     let evictedURLs = chosen.filter(\.isEvictedICloud).map(\.url)
     if mediaURLs.count > 1 || !evictedURLs.isEmpty {
       Divider()
@@ -4411,10 +4420,10 @@ struct EntryMenu: View {
       .keyboardShortcut("o")
       if let singleFolder {
         Button("Open in New Tab") { state.newTab(at: singleFolder) }
-      } else if let single {
+      } else if let single, entries.first?.isEvictedICloud == false {
         OpenWithMenu(state: state, url: single)
       }
-      let mediaURLs = entries.filter { !$0.isEvictedICloud && ViewerKind.of($0.url)?.isMedia == true }.map(\.url)
+      let mediaURLs = BrowserState.localMediaURLs(entries)
       let evicted = entries.filter(\.isEvictedICloud).map(\.url)
       let inCloud = entries.filter { $0.isInICloud && !$0.isEvictedICloud }.map(\.url)
       if mediaURLs.count > 1 {

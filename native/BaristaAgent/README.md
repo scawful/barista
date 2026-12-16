@@ -159,8 +159,12 @@ removed items last while its window is open; ⌘R reloads the folder.
 
 Large tile groups (more than 12 items) load pictures, movie metadata, and
 posters as their cells appear, and release them when cells leave the grid.
-Tab brings the active tile into view. Right-click targets the actual scrolled
-cell. Batch navigation and context-menu actions keep the browser's displayed
+They open on the first tile. Tab and the arrow keys bring the next tile
+into view without replacing a picture or losing its edits. When zoomed in,
+use ⌘← or ⌘→ to switch tiles. Reordering and removing tiles updates the
+position counter. The last remaining picture follows its folder or gallery
+again. Right-click targets the actual scrolled cell. Batch navigation and
+context-menu actions keep the browser's displayed
 order; dropping files adds one ordered batch, and duplicate paths appear once.
 `scripts/barista_agent.sh view A B …` forwards the entire batch.
 

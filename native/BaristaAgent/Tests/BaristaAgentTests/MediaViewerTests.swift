@@ -25,6 +25,7 @@ final class MediaViewerTests: XCTestCase {
     XCTAssertEqual(model.tiles.count, 100, "duplicate input is one tile")
     XCTAssertTrue(model.tiles.allSatisfy { $0.suspended && $0.image == nil && $0.error == nil })
     let first = model.tiles[0]
+    XCTAssertTrue(model.media === first, "the initial action target must be visible at the top of a long grid")
     model.tileAppeared(first)
     try spin { first.image != nil }
     XCTAssertEqual(first.position?.count, 100, "navigation uses the batch, not the folder listing")
@@ -38,6 +39,60 @@ final class MediaViewerTests: XCTestCase {
     model.stop()
     model.tileAppeared(first)
     XCTAssertNil(first.image, "late view callbacks cannot restart a closed model")
+  }
+
+  func testBatchReorderAndRemovalRefreshEveryPositionWithoutLoadingMedia() {
+    let urls = (0..<32).map { folder.appendingPathComponent("shot\($0).png") }
+    let model = ViewerModel(urls: urls)
+    defer { model.stop() }
+    let tile = model.tiles[31]
+    model.focus(tile)
+    model.move(tile, by: -16)
+    XCTAssertEqual(tile.position?.index, 16)
+    model.remove(model.tiles[0])
+    XCTAssertEqual(tile.position?.index, 15)
+    for (index, item) in model.tiles.enumerated() {
+      XCTAssertEqual(item.position?.count, 31)
+      XCTAssertEqual(item.position?.index, index + 1)
+      XCTAssertTrue(item.suspended)
+    }
+    let order = model.tiles.map(\.url)
+    model.media?.step(1)
+    XCTAssertTrue(model.media === model.tiles[15])
+    model.media?.step(-1)
+    XCTAssertTrue(model.media === tile)
+    XCTAssertEqual(model.tiles.map(\.url), order, "stepping never replaces another tile with a duplicate")
+  }
+
+  @MainActor
+  func testSoloToTilesKeepsEditsAndReturnsToFolderNavigation() throws {
+    let urls = ["a.png", "b.png", "c.png"].map { folder.appendingPathComponent($0).standardizedFileURL }
+    for url in urls { try write(CGSize(width: 60, height: 40), to: url) }
+    let model = ViewerModel(url: urls[0])
+    defer { model.stop() }
+    let first = try XCTUnwrap(model.media)
+    try spin { first.image != nil }
+    first.rotate(1)
+    model.add([urls[2]])
+    model.focus(first)
+    first.step(1)
+    XCTAssertEqual(model.url, urls[2])
+    XCTAssertEqual(first.url, urls[0])
+    XCTAssertTrue(first.hasEdits)
+    XCTAssertEqual(first.position?.count, 2)
+    model.remove(model.tiles[1])
+    XCTAssertEqual(first.position?.count, 3, "the only remaining tile follows its folder")
+    XCTAssertTrue(first.hasEdits)
+  }
+
+  func testReadableViewerFileExcludesFoldersAndAbsentDocuments() throws {
+    let folderWithExtension = folder.appendingPathComponent("photos.png")
+    try FileManager.default.createDirectory(at: folderWithExtension, withIntermediateDirectories: false)
+    let file = folder.appendingPathComponent("notes.md")
+    XCTAssertNil(ViewerKind.readable(folderWithExtension))
+    XCTAssertNil(ViewerKind.readable(file))
+    try Data("Notes".utf8).write(to: file)
+    XCTAssertEqual(ViewerKind.readable(file), .markdown)
   }
 
   @MainActor

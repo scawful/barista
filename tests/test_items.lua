@@ -914,6 +914,42 @@ local function test_items_right_layout()
   assert_true(system_info_settings ~= nil,
     "missing actions state should preserve the default System Settings action")
 
+  do
+    local locator = require("tool_locator")
+    local previous, old_dir = locator.path_exists, mock_ctx.CODE_DIR
+    mock_ctx.CODE_DIR = "/tmp/Code Base"
+    local installed = true
+    locator.path_exists = function(path, want_dir)
+      if path == "/tmp/Code Base/scripts/nerv-report.py" then return installed end
+      return previous(path, want_dir)
+    end
+    local function reports(flags)
+      mock_ctx.state.system_info_items = flags
+      local rows = {}
+      for _, item in ipairs(items_right.get_layout(mock_ctx)) do
+        if item.name and item.name:match("^system_info%.report%.") then
+          rows[item.name:match("([^.]+)$")] = item.props
+        end
+      end
+      return rows
+    end
+    local both = reports({})
+    for _, section in ipairs({ "mac", "storage" }) do
+      local action = both[section].click_script
+      assert_true(action:find("'/tmp/Code Base/scripts/nerv-report.py' " .. section .. " --view", 1, true) ~= nil,
+        "the on-demand report must quote a source path containing spaces")
+      assert_true(action:find("popup.drawing=off", 1, true) ~= nil and not both[section].script,
+        "the report closes the popup and never runs during refresh")
+    end
+    local mac_only = reports({ disk = false })
+    assert_true(mac_only.mac ~= nil and mac_only.storage == nil, "the disk row setting also hides the disk report")
+    assert_true(next(reports({ actions = false })) == nil, "disabled actions include the two reports")
+    installed = false
+    assert_true(next(reports({})) == nil, "optional reports stay hidden without their helper")
+    locator.path_exists, mock_ctx.CODE_DIR = previous, old_dir
+    mock_ctx.state.system_info_items = nil
+  end
+
   -- Check for clock
   assert(added_items.clock ~= nil, "clock item not registered via widget factory")
   assert(added_items.clock.props.position == "right", "clock should be on the right")
@@ -1157,7 +1193,9 @@ local function test_items_right_layout()
   for _, entry in ipairs(actions_and_procs_disabled_layout) do
     assert_true(entry.name ~= "system_info.procs"
         and entry.name ~= "system_info.activity"
-        and entry.name ~= "system_info.settings",
+        and entry.name ~= "system_info.settings"
+        and entry.name ~= "system_info.report.mac"
+        and entry.name ~= "system_info.report.storage",
       "actions=false and procs=false should omit all system_info action-capable rows")
   end
 

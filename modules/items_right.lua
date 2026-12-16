@@ -2,6 +2,7 @@
 -- The agents widget is built here too but sits on the left, after the layout glyph.
 
 local interface_extensions = require("interface_extensions")
+local locator = require("tool_locator")
 local popup_items = require("popup_items")
 local ui = require("ui_builder")
 
@@ -628,6 +629,24 @@ local function get_layout(ctx)
     table.insert(system_info_items, { name = "system_info.activity", icon = "󰨇", label = "Activity Monitor", action = "open -a 'Activity Monitor'" })
   end
   if system_info_actions_enabled then
+    -- These reads happen only on a click. The regular bar refresh never
+    -- starts Python, reads a usage ledger or contacts a remote disk.
+    local report = code_dir .. "/scripts/nerv-report.py"
+    if locator.path_exists(report, false) then
+      local function add_report(section, label, icon)
+        table.insert(system_info_items, {
+          name = "system_info.report." .. section,
+          label = label,
+          icon = icon,
+          action = string.format("(/usr/bin/python3 -I -B %s %s --view >/dev/null 2>&1 &)",
+            shell_quote(report), section),
+        })
+      end
+      add_report("mac", "Mac load and AI usage", "󰓅")
+      if info_enabled("disk") then
+        add_report("storage", "Storage and backups", "󰋊")
+      end
+    end
     table.insert(system_info_items, { name = "system_info.settings", icon = "", label = "System Settings", action = "open -b com.apple.systempreferences" })
   end
 

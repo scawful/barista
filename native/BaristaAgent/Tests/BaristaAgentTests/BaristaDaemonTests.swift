@@ -556,7 +556,7 @@ final class BaristaDaemonTests: XCTestCase {
     XCTAssertEqual(agyTokens.today.output, 300)
     XCTAssertEqual(agyTokens.today.cacheRead, 500)
     XCTAssertEqual(agyTokens.today.total, 2300)
-    XCTAssertNotNil(agyTokens.today.costUSD)
+    XCTAssertNil(agyTokens.today.costUSD, "A plan receipt should never imply a dollar price")
     XCTAssertTrue(report.tokens.byModel.contains(where: { $0.model == "gemini-4-hydrogen-xhigh" }))
 
     let codexTokens = try XCTUnwrap(report.tokens.byApp.first(where: { $0.app == "codex" }))

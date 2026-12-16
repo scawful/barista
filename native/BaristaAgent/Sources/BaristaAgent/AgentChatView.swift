@@ -1811,8 +1811,9 @@ private struct AgentFleetView: View {
 
   private func quotaRow(_ quota: CodexQuotaEntry) -> some View {
     HStack(spacing: m.s(18)) {
-      if let used = quota.primaryUsedPercent { QuotaBar(title: "Codex 5 h", used: used) }
-      if let used = quota.secondaryUsedPercent { QuotaBar(title: "Codex week", used: used) }
+      ForEach(quota.activeWindows()) { window in
+        QuotaBar(title: "Codex \(window.duration)", used: 100 - window.remaining)
+      }
       Spacer(minLength: 0)
     }
   }
@@ -1849,7 +1850,7 @@ private struct QuotaBar: View {
       ProgressView(value: min(max(used, 0), 100), total: 100)
         .tint(used > 85 ? .orange : .accentColor)
         .frame(width: m.s(120))
-      Text("\(Int(used.rounded()))%").monospacedDigit()
+      Text("\(Int(used.rounded()))% used").monospacedDigit()
     }
     .font(.system(size: m.small))
     .help("\(title): \(Int(used.rounded()))% used")

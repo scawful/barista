@@ -611,6 +611,8 @@ public struct TokenDailyRow: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct CodexQuotaEntry: Codable, Equatable, Sendable {
+  /// Slots are ordered by the provider. Their positions do not specify a duration.
+  public var windows: [CodexPlanWindow]?
   public var primaryUsedPercent: Double?
   public var primaryRemainingPercent: Double?
   public var secondaryUsedPercent: Double?
@@ -619,6 +621,7 @@ public struct CodexQuotaEntry: Codable, Equatable, Sendable {
   public var updatedAt: String?
 
   enum CodingKeys: String, CodingKey {
+    case windows
     case primaryUsedPercent = "primary_used_percent"
     case primaryRemainingPercent = "primary_remaining_percent"
     case secondaryUsedPercent = "secondary_used_percent"

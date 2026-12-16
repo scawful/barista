@@ -1481,7 +1481,7 @@ private struct HubTokensView: View {
       heading(title)
       HStack(alignment: .firstTextBaseline, spacing: 6) {
         Text(HubFormat.count(totals.total)).font(.title2.weight(.semibold)).monospacedDigit()
-        if let cost = totals.cost { Text(HubFormat.cost(cost)).foregroundStyle(.secondary).monospacedDigit() }
+        if let cost = totals.cost { Text("Est. " + HubFormat.cost(cost)).foregroundStyle(.secondary).monospacedDigit() }
       }
       if active > 0, totals.total > active {
         Text("\(HubFormat.count(active)) active · \(Int((totals.cacheRead / max(1, totals.total) * 100).rounded()))% cached")
@@ -1590,7 +1590,7 @@ private struct HubTokensView: View {
         HStack(spacing: 6) {
           Text(model.model.isEmpty ? "Unknown" : model.model).lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 6)
-          if let cost = model.week.cost { Text(HubFormat.cost(cost)).foregroundStyle(.secondary) }
+          if let cost = model.week.cost { Text("Est. " + HubFormat.cost(cost)).foregroundStyle(.secondary) }
           Text(HubFormat.count(model.week.total)).frame(minWidth: 44, alignment: .trailing)
         }
         .font(.callout).monospacedDigit()

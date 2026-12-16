@@ -110,23 +110,7 @@ public struct BaristaLocalModelSummary: Codable, Sendable, Equatable {
   }
 }
 
-public struct BaristaCodexQuota: Codable, Sendable, Equatable {
-  public var primaryUsedPercent: Double?
-  public var primaryRemainingPercent: Double?
-  public var secondaryUsedPercent: Double?
-  public var secondaryRemainingPercent: Double?
-  public var planType: String?
-  public var updatedAt: String?
-
-  enum CodingKeys: String, CodingKey {
-    case primaryUsedPercent = "primary_used_percent"
-    case primaryRemainingPercent = "primary_remaining_percent"
-    case secondaryUsedPercent = "secondary_used_percent"
-    case secondaryRemainingPercent = "secondary_remaining_percent"
-    case planType = "plan_type"
-    case updatedAt = "updated_at"
-  }
-}
+public typealias BaristaCodexQuota = CodexQuotaEntry
 
 public struct BaristaSessionCounts: Codable, Sendable, Equatable {
   public var total: Int
@@ -244,20 +228,16 @@ public final class BaristaSessions {
   }
 
   public func codexQuotaEntry(now: Date = Date()) -> CodexQuotaEntry? {
-    guard let q = scanCodexQuota(now: now) else { return nil }
-    return CodexQuotaEntry(
-      primaryUsedPercent: q.primaryUsedPercent,
-      primaryRemainingPercent: q.primaryRemainingPercent,
-      secondaryUsedPercent: q.secondaryUsedPercent,
-      secondaryRemainingPercent: q.secondaryRemainingPercent,
-      planType: q.planType,
-      updatedAt: q.updatedAt
-    )
+    scanCodexQuota(now: now)
   }
 
   @discardableResult
   public func writeBadges(now: Date = Date()) throws -> BaristaSessionsSnapshot {
-    let evaluation = evaluate(now: now)
+    try publishBadges(evaluate(now: now), now: now)
+  }
+
+  private func publishBadges(_ evaluation: (snapshot: BaristaSessionsSnapshot, tracked: [TrackedSession]),
+                             now: Date) throws -> BaristaSessionsSnapshot {
     let tracked = evaluation.tracked
 
     var needsByBundle: [String: Int] = [:]
@@ -282,35 +262,34 @@ public final class BaristaSessions {
     }
 
     var usageMap: [String: String] = [:]
-    if let codexUsage = formatCodexUsage(evaluation.snapshot.codexQuota) {
+    if let codexUsage = evaluation.snapshot.codexQuota?.compactLabel(at: now) {
       usageMap["com.openai.codex"] = codexUsage
     }
 
-    let payload: [String: Any] = [
+    var payload: [String: Any] = [
       "updated": Int(now.timeIntervalSince1970),
       "needs": needsByBundle,
       "sessions": badgeSessions,
       "usage": usageMap,
     ]
 
+    if let quota = evaluation.snapshot.codexQuota {
+      payload["codex_quota"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(quota))
+    }
     let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     var lineData = data
     lineData.append(0x0A)
 
     let targetURL = URL(fileURLWithPath: config.badgesFile)
     try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let tmpURL = targetURL.deletingLastPathComponent()
-      .appendingPathComponent(".\(targetURL.lastPathComponent).tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString.prefix(6))")
-    try lineData.write(to: tmpURL, options: .atomic)
-    _ = try? fm.removeItem(at: targetURL)
-    try fm.moveItem(at: tmpURL, to: targetURL)
+    try lineData.write(to: targetURL, options: .atomic)
     return evaluation.snapshot
   }
 
   @discardableResult
   public func applyToSketchyBar(now: Date = Date()) -> BaristaSessionsSnapshot {
     let evaluation = evaluate(now: now)
-    _ = try? writeBadges(now: now)
+    _ = try? publishBadges(evaluation, now: now)
 
     guard let sketchybarExe = resolveBinary(config.sketchybarBinary, extraPaths: ["/opt/homebrew/bin/sketchybar", "/usr/local/bin/sketchybar"]) else {
       return evaluation.snapshot
@@ -329,7 +308,7 @@ public final class BaristaSessions {
       "icon.color=\(waiting > 0 ? Self.needsColor : (total > 0 ? Self.textColor : Self.mutedColor))",
     ]
 
-    let codexUsage = formatCodexUsage(evaluation.snapshot.codexQuota)
+    let codexUsage = evaluation.snapshot.codexQuota?.compactLabel(at: now)
     for spec in Self.toolsOrder {
       let matching = tracked.filter { $0.toolKey == spec.key }
       let count = matching.count
@@ -784,31 +763,16 @@ public final class BaristaSessions {
 
   private func scanCodexQuota(now: Date) -> BaristaCodexQuota? {
     let codexDir = URL(fileURLWithPath: config.home).appendingPathComponent(".codex")
-    let files = recentCodexSessionFiles(codexDir: codexDir, now: now, limit: 8)
-    for fileURL in files {
-      let lines = readTailLines(fileURL: fileURL, maxBytes: 65536)
-      for line in lines.reversed() {
-        guard line.contains("rate_limits"),
-              let data = line.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let payload = obj["payload"] as? [String: Any],
-              let rateLimits = payload["rate_limits"] as? [String: Any]
-        else { continue }
-        let primary = rateLimits["primary"] as? [String: Any]
-        let secondary = rateLimits["secondary"] as? [String: Any]
-        let pUsed = (primary?["used_percent"] as? NSNumber)?.doubleValue
-        let sUsed = (secondary?["used_percent"] as? NSNumber)?.doubleValue
-        return BaristaCodexQuota(
-          primaryUsedPercent: pUsed,
-          primaryRemainingPercent: pUsed.map { max(0, 100 - $0) },
-          secondaryUsedPercent: sUsed,
-          secondaryRemainingPercent: sUsed.map { max(0, 100 - $0) },
-          planType: rateLimits["plan_type"] as? String,
-          updatedAt: obj["timestamp"] as? String
-        )
+    var newest: (Date, CodexQuotaEntry)?
+    for fileURL in recentCodexSessionFiles(codexDir: codexDir, now: now, limit: 8) {
+      guard let modified = fileModDate(fileURL), now.timeIntervalSince(modified) <= 3600 else { continue }
+      for line in readTailLines(fileURL: fileURL, maxBytes: 65_536).reversed() where line.contains("rate_limits") {
+        guard let reading = CodexQuotaEntry.reading(Data(line.utf8), modified: modified, now: now) else { continue }
+        if reading.0 > (newest?.0 ?? .distantPast) { newest = reading }
+        break
       }
     }
-    return nil
+    return newest?.1
   }
 
   private func scanClaude(now: Date, processes: [ProcessRecord]) -> [TrackedSession] {
@@ -1569,17 +1533,6 @@ public final class BaristaSessions {
     case "local": return "local"
     default: return "agy"
     }
-  }
-
-  private func formatCodexUsage(_ quota: BaristaCodexQuota?) -> String? {
-    guard let quota else { return nil }
-    if let wk = quota.secondaryRemainingPercent {
-      return "\(Int(wk.rounded()))% wk"
-    }
-    if let p = quota.primaryRemainingPercent {
-      return "\(Int(p.rounded()))% 5h"
-    }
-    return nil
   }
 
   private func formatAge(_ seconds: TimeInterval) -> String {

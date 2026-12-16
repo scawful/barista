@@ -725,11 +725,6 @@ struct HubTabView: View {
                 .foregroundStyle(.secondary)
               Text(BaristaFormat.count(tokens.today.total))
                 .font(.title3.bold().monospacedDigit())
-              if let usd = tokens.today.costUSD {
-                Text(BaristaFormat.cost(usd))
-                  .font(.caption.weight(.medium).monospacedDigit())
-                  .foregroundStyle(.green)
-              }
             }
 
             Spacer()
@@ -740,11 +735,6 @@ struct HubTabView: View {
                 .foregroundStyle(.secondary)
               Text(BaristaFormat.count(tokens.week.total))
                 .font(.title3.bold().monospacedDigit())
-              if let usd = tokens.week.costUSD {
-                Text(BaristaFormat.cost(usd))
-                  .font(.caption.weight(.medium).monospacedDigit())
-                  .foregroundStyle(.green)
-              }
             }
           }
 
@@ -772,42 +762,15 @@ struct HubTabView: View {
           }
 
           if let quota = tokens.codexQuota {
-            let rem5 = quota.primaryRemainingPercent ?? quota.primaryUsedPercent.map { max(0, 100 - $0) }
-            let remWk = quota.secondaryRemainingPercent ?? quota.secondaryUsedPercent.map { max(0, 100 - $0) }
-            if rem5 != nil || remWk != nil {
+            if !quota.activeWindows().isEmpty {
               VStack(alignment: .leading, spacing: 5) {
-                if let plan = quota.planType, !plan.isEmpty {
-                  Text("Codex \(plan.capitalized)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                }
-                HStack(spacing: 12) {
-                  if let rem5 {
-                    VStack(alignment: .leading, spacing: 3) {
-                      HStack {
-                        Text("5h")
-                          .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int(rem5.rounded()))%")
-                          .foregroundStyle(rem5 <= 20 ? .orange : .green)
-                      }
-                      .font(.caption2.weight(.medium).monospacedDigit())
-                      compactQuotaBar(remaining: rem5)
-                    }
-                  }
-                  if let remWk {
-                    VStack(alignment: .leading, spacing: 3) {
-                      HStack {
-                        Text("Wk")
-                          .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int(remWk.rounded()))%")
-                          .foregroundStyle(remWk <= 20 ? .orange : .green)
-                      }
-                      .font(.caption2.weight(.medium).monospacedDigit())
-                      compactQuotaBar(remaining: remWk)
-                    }
-                  }
+                Text("Codex plan")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(.secondary)
+                ForEach(quota.activeWindows()) { window in
+                  Text(window.label)
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                  compactQuotaBar(remaining: window.remaining)
                 }
               }
               .padding(.top, 2)

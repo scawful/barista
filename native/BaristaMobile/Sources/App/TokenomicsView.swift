@@ -96,15 +96,11 @@ struct TokenomicsView: View {
                 .font(.title.bold().monospacedDigit())
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-              Text("Est. API Value")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              Text(BaristaFormat.cost(activeTotals.costUSD))
-                .font(.title2.bold().monospacedDigit())
-                .foregroundStyle(.green)
-            }
           }
+
+          Text("Token counts come from recent activity on your Mac. For charges, check your provider’s billing records.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
           Divider()
 
@@ -131,9 +127,7 @@ struct TokenomicsView: View {
       }
 
       if let quota = tokens.codexQuota {
-        let rem5 = quota.primaryRemainingPercent ?? quota.primaryUsedPercent.map { max(0, 100 - $0) }
-        let remWk = quota.secondaryRemainingPercent ?? quota.secondaryUsedPercent.map { max(0, 100 - $0) }
-        if rem5 != nil || remWk != nil || !(quota.planType ?? "").isEmpty {
+        if !quota.activeWindows().isEmpty {
           Section("Codex Plan Quota") {
             if let plan = quota.planType, !plan.isEmpty {
               HStack {
@@ -144,11 +138,13 @@ struct TokenomicsView: View {
               }
             }
 
-            if let rem5 {
-              quotaRow(title: "5-Hour Window", remaining: rem5)
-            }
-            if let remWk {
-              quotaRow(title: "Weekly Window", remaining: remWk)
+            ForEach(quota.activeWindows()) { window in
+              quotaRow(title: window.duration, remaining: window.remaining)
+              if let reset = window.resetDate {
+                Text("Resets \(reset.formatted(date: .abbreviated, time: .shortened))")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
             }
 
             if let updated = quota.updatedAt, !updated.isEmpty {
@@ -203,9 +199,9 @@ struct TokenomicsView: View {
         }
       }
 
-      Section("By Model Lane (\(windowIndex == 0 ? "Today" : "7 Days"))") {
+      Section("By App (\(windowIndex == 0 ? "Today" : "7 Days"))") {
         if sortedApps.isEmpty {
-          Text("No model lane usage recorded in this window.")
+          Text("No app usage recorded in this window.")
             .font(.subheadline)
             .foregroundStyle(.secondary)
         } else {
@@ -221,9 +217,6 @@ struct TokenomicsView: View {
                 Spacer()
                 Text(BaristaFormat.count(rowTotals.total))
                   .font(.subheadline.bold().monospacedDigit())
-                if rowTotals.costUSD != nil {
-                  BaristaPill(text: BaristaFormat.cost(rowTotals.costUSD), tint: .green)
-                }
               }
 
               thinProgressBar(value: rowTotals.total, total: maxTotal, tint: laneTint)
@@ -259,9 +252,6 @@ struct TokenomicsView: View {
                 Spacer(minLength: 4)
                 Text(BaristaFormat.count(row.week.total))
                   .font(.subheadline.bold().monospacedDigit())
-                if row.week.costUSD != nil {
-                  BaristaPill(text: BaristaFormat.cost(row.week.costUSD), tint: .green)
-                }
               }
               HStack(spacing: 10) {
                 Text("In \(BaristaFormat.count(row.week.input))")
@@ -291,7 +281,7 @@ struct TokenomicsView: View {
     .frame(maxWidth: sizeClass == .regular ? 820 : .infinity)
     .frame(maxWidth: .infinity)
     .background(Color(.systemGroupedBackground).ignoresSafeArea())
-    .navigationTitle("Tokenomics")
+    .navigationTitle("Usage")
     .navigationBarTitleDisplayMode(.inline)
   }
 

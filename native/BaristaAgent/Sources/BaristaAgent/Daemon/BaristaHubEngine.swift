@@ -51,10 +51,7 @@ private struct TokenParsedBucket: Codable {
   var dayKey: String
   var app: String
   var model: String
-  var inputTokens: Int
-  var outputTokens: Int
-  var cacheReadTokens: Int
-  var costUSD: Double
+  var usage: TokenUsage
 }
 
 private struct TokenFileCursor: Codable {
@@ -63,30 +60,12 @@ private struct TokenFileCursor: Codable {
   var buckets: [TokenParsedBucket]
 }
 
-private struct TokenAccumulator {
-  var input: Double = 0
-  var output: Double = 0
-  var cacheRead: Double = 0
-  var cacheWrite: Double = 0
-  var costUSD: Double = 0
-
-  mutating func add(input: Int, output: Int, cacheRead: Int = 0, cacheWrite: Int = 0, costUSD: Double = 0) {
-    self.input += Double(input)
-    self.output += Double(output)
-    self.cacheRead += Double(cacheRead)
-    self.cacheWrite += Double(cacheWrite)
-    self.costUSD += costUSD
-  }
-
+private extension TokenUsage {
   func toEntry() -> TokenTotalsEntry {
-    TokenTotalsEntry(
-      input: input,
-      output: output,
-      cacheRead: cacheRead,
-      cacheWrite: cacheWrite,
-      total: input + output + cacheRead + cacheWrite,
-      costUSD: (costUSD * 10000).rounded() / 10000
-    )
+    // A subscription transcript does not have a dollar amount. Keep cost
+    // unknown instead of assigning a rate from a substring of a model name.
+    TokenTotalsEntry(input: Double(input), output: Double(output),
+                     cacheRead: Double(read), cacheWrite: Double(write))
   }
 }
 
@@ -129,7 +108,7 @@ public final class BaristaHubEngine {
     let sessionSnap = sessions.snapshot()
     let runs = dispatcher.listRuns(limit: limit)
     let providers = dispatcher.probeProviders()
-    let tokens = scanTokens(runs: runs)
+    let tokens = scanTokens(runs: runs, quota: sessionSnap.codexQuota)
 
     let report = HubReport(
       generatedAt: isoString(from: Date()),
@@ -352,7 +331,7 @@ public final class BaristaHubEngine {
 
   // MARK: - Incremental Token Scanner
 
-  private func scanTokens(runs: [ManagedRunEntry]) -> TokenReportEntry {
+  private func scanTokens(runs: [ManagedRunEntry], quota: CodexQuotaEntry?) -> TokenReportEntry {
     var cursorMap = loadTokensCache()
     var activeKeys: Set<String> = []
 
@@ -363,11 +342,11 @@ public final class BaristaHubEngine {
     let todayStr = Self.dayFormatter.string(from: todayStart)
     let weekStartStr = Self.dayFormatter.string(from: weekStart)
 
-    var todayTotal = TokenAccumulator()
-    var weekTotal = TokenAccumulator()
-    var appToday: [String: TokenAccumulator] = [:]
-    var appWeek: [String: TokenAccumulator] = [:]
-    var modelWeek: [String: TokenAccumulator] = [:]
+    var todayTotal = TokenUsage()
+    var weekTotal = TokenUsage()
+    var appToday: [String: TokenUsage] = [:]
+    var appWeek: [String: TokenUsage] = [:]
+    var modelWeek: [String: TokenUsage] = [:]
     var dailyTotals: [String: Int] = [:]
 
     for back in (0..<14).reversed() {
@@ -377,22 +356,22 @@ public final class BaristaHubEngine {
     }
 
     func record(_ b: TokenParsedBucket) {
-      let sum = b.inputTokens + b.outputTokens + b.cacheReadTokens
+      let sum = b.usage.total
       guard sum > 0 else { return }
-      let inWeek = b.dayKey.isEmpty || b.dayKey >= weekStartStr
+      let inWeek = b.dayKey >= weekStartStr && b.dayKey <= todayStr
       if inWeek {
-        weekTotal.add(input: b.inputTokens, output: b.outputTokens, cacheRead: b.cacheReadTokens, costUSD: b.costUSD)
-        appWeek[b.app, default: TokenAccumulator()].add(input: b.inputTokens, output: b.outputTokens, cacheRead: b.cacheReadTokens, costUSD: b.costUSD)
+        weekTotal.add(b.usage)
+        appWeek[b.app, default: TokenUsage()].add(b.usage)
         if !b.model.isEmpty {
-          modelWeek[b.model, default: TokenAccumulator()].add(input: b.inputTokens, output: b.outputTokens, cacheRead: b.cacheReadTokens, costUSD: b.costUSD)
+          modelWeek[b.model, default: TokenUsage()].add(b.usage)
         }
       }
       if !b.dayKey.isEmpty, dailyTotals[b.dayKey] != nil {
         dailyTotals[b.dayKey, default: 0] += sum
       }
       if b.dayKey == todayStr {
-        todayTotal.add(input: b.inputTokens, output: b.outputTokens, cacheRead: b.cacheReadTokens, costUSD: b.costUSD)
-        appToday[b.app, default: TokenAccumulator()].add(input: b.inputTokens, output: b.outputTokens, cacheRead: b.cacheReadTokens, costUSD: b.costUSD)
+        todayTotal.add(b.usage)
+        appToday[b.app, default: TokenUsage()].add(b.usage)
       }
     }
 
@@ -415,16 +394,11 @@ public final class BaristaHubEngine {
       if let usage = run.usage {
         let day = localDayKey(from: run.startedAt, fallbackMtime: Date().timeIntervalSince1970, cache: &dayCache)
         let normalizedApp = run.provider == "agy-sdk" ? "agy" : run.provider
-        let cost = estimateCost(app: normalizedApp, model: run.model, input: usage.promptTokenCount, output: usage.candidatesTokenCount + usage.thoughtsTokenCount, cacheRead: usage.cachedContentTokenCount)
-        record(TokenParsedBucket(
-          dayKey: day,
-          app: normalizedApp,
-          model: run.model,
-          inputTokens: usage.promptTokenCount,
-          outputTokens: usage.candidatesTokenCount + usage.thoughtsTokenCount,
-          cacheReadTokens: usage.cachedContentTokenCount,
-          costUSD: cost
-        ))
+        let prompt = TokenUsage.count(usage.promptTokenCount)
+        let cached = min(TokenUsage.count(usage.cachedContentTokenCount), prompt)
+        let output = TokenUsage.count(usage.candidatesTokenCount) + TokenUsage.count(usage.thoughtsTokenCount)
+        record(TokenParsedBucket(dayKey: day, app: normalizedApp, model: run.model,
+                                 usage: TokenUsage(input: prompt - cached, output: output, read: cached)))
       }
     }
 
@@ -456,15 +430,16 @@ public final class BaristaHubEngine {
     }.map { app in
       TokenAppRow(
         app: app,
-        today: (appToday[app] ?? TokenAccumulator()).toEntry(),
-        week: (appWeek[app] ?? TokenAccumulator()).toEntry()
+        today: (appToday[app] ?? TokenUsage()).toEntry(),
+        week: (appWeek[app] ?? TokenUsage()).toEntry()
       )
     }
     let byModel = modelWeek.keys.sorted {
-      (modelWeek[$0]?.input ?? 0) + (modelWeek[$0]?.output ?? 0) + (modelWeek[$0]?.cacheRead ?? 0)
-        > (modelWeek[$1]?.input ?? 0) + (modelWeek[$1]?.output ?? 0) + (modelWeek[$1]?.cacheRead ?? 0)
+      let left = modelWeek[$0]?.total ?? 0
+      let right = modelWeek[$1]?.total ?? 0
+      return left == right ? $0 < $1 : left > right
     }.map { model in
-      TokenModelRow(model: model, week: (modelWeek[model] ?? TokenAccumulator()).toEntry())
+      TokenModelRow(model: model, week: (modelWeek[model] ?? TokenUsage()).toEntry())
     }
     let daily = dailyTotals.keys.sorted().map { day in
       TokenDailyRow(date: day, total: Double(dailyTotals[day] ?? 0))
@@ -476,13 +451,13 @@ public final class BaristaHubEngine {
       byApp: byApp,
       byModel: byModel,
       daily: daily,
-      codexQuota: sessions.codexQuotaEntry()
+      codexQuota: quota
     )
   }
 
   private func parseAgyTokens(fileURL: URL, fallbackMtime: TimeInterval, dayCache: inout [String: String]) -> [TokenParsedBucket] {
     var seenSteps: Set<Int> = []
-    var grouped: [String: (input: Int, output: Int, cached: Int)] = [:]
+    var grouped: [String: TokenUsage] = [:]
 
     forEachLineBytes(in: fileURL) { ptr, len in
       guard containsBytes(ptr, len, "\"PLANNER_RESPONSE\""),
@@ -496,149 +471,92 @@ public final class BaristaHubEngine {
         if seenSteps.contains(stepIdx) { return }
         seenSteps.insert(stepIdx)
       }
-      let input = max(0, (obj["input_tokens"] as? NSNumber)?.intValue ?? 0)
-      let output = max(0, (obj["output_tokens"] as? NSNumber)?.intValue ?? 0)
-      let cached = max(0, (obj["cache_read_tokens"] as? NSNumber)?.intValue ?? 0)
+      let input = TokenUsage.count(obj["input_tokens"])
+      let output = TokenUsage.count(obj["output_tokens"])
+      let cached = TokenUsage.count(obj["cache_read_tokens"])
       let model = (obj["model"] as? String) ?? "gemini"
       let day = localDayKey(from: obj["created_at"] as? String, fallbackMtime: fallbackMtime, cache: &dayCache)
       let groupKey = "\(day)|\(model)"
-      var cur = grouped[groupKey] ?? (0, 0, 0)
-      cur.input += input
-      cur.output += output
-      cur.cached += cached
-      grouped[groupKey] = cur
+      grouped[groupKey, default: TokenUsage()].add(TokenUsage(input: input, output: output, read: cached))
     }
+    return buckets(grouped, app: "agy")
+  }
 
-    return grouped.map { key, counts in
-      let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-      let day = parts[0]
-      let model = parts.count > 1 ? parts[1] : "gemini"
-      let cost = estimateCost(app: "agy", model: model, input: counts.input, output: counts.output, cacheRead: counts.cached)
-      return TokenParsedBucket(dayKey: day, app: "agy", model: model, inputTokens: counts.input, outputTokens: counts.output, cacheReadTokens: counts.cached, costUSD: cost)
+  private func buckets(_ grouped: [String: TokenUsage], app: String) -> [TokenParsedBucket] {
+    grouped.map { key, usage in
+      let parts = key.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+      return TokenParsedBucket(dayKey: String(parts[0]), app: app,
+                               model: parts.count > 1 ? String(parts[1]) : app, usage: usage)
     }
   }
 
   private func parseClaudeTokens(fileURL: URL, fallbackMtime: TimeInterval, dayCache: inout [String: String]) -> [TokenParsedBucket] {
-    var grouped: [String: (input: Int, output: Int, cached: Int)] = [:]
+    var grouped: [String: TokenUsage] = [:]
+
+    var received: [String: TokenUsage] = [:]
+    var keys: [String: String] = [:]
 
     forEachLineBytes(in: fileURL) { ptr, len in
-      guard containsBytes(ptr, len, "\"usage\""),
-            containsBytes(ptr, len, "\"input_tokens\"")
-      else { return }
-
-      var input = 0
-      var output = 0
-      var cached = 0
-      var model = "claude"
-      var rawTS: String?
-
+      guard containsBytes(ptr, len, "\"usage\""), containsBytes(ptr, len, "\"input_tokens\"") else { return }
+      let sample: TokenUsage
+      let model: String
+      let rawTS: String?
+      let messageID: String?
+      let requestID: String?
       if len <= 262_144 {
-        let lineData = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: len, deallocator: .none)
-        guard let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any],
+        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: len, deallocator: .none)
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let msg = obj["message"] as? [String: Any],
-              let usage = msg["usage"] as? [String: Any]
-        else { return }
-        input = (usage["input_tokens"] as? NSNumber)?.intValue ?? 0
-        output = (usage["output_tokens"] as? NSNumber)?.intValue ?? 0
-        cached = (usage["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0
-        model = (msg["model"] as? String) ?? "claude"
+              msg["role"] as? String != "user",
+              let usage = msg["usage"] as? [String: Any] else { return }
+        sample = .claude(usage)
+        model = msg["model"] as? String ?? "claude"
         rawTS = obj["timestamp"] as? String
+        messageID = msg["id"] as? String
+        requestID = obj["requestId"] as? String
       } else {
         guard let extracted = extractClaudeLargeLineUsage(ptr: ptr, len: len) else { return }
-        input = extracted.input
-        output = extracted.output
-        cached = extracted.cached
+        sample = extracted.usage
         model = extracted.model ?? "claude"
         rawTS = extracted.timestamp
+        messageID = extracted.message
+        requestID = extracted.request
       }
-
-      guard input + output + cached > 0 else { return }
+      guard sample.total > 0 else { return }
       let day = localDayKey(from: rawTS, fallbackMtime: fallbackMtime, cache: &dayCache)
-      let groupKey = "\(day)|\(model)"
-      var cur = grouped[groupKey] ?? (0, 0, 0)
-      cur.input += input
-      cur.output += output
-      cur.cached += cached
-      grouped[groupKey] = cur
+      var group = "\(day)|\(model)"
+      var delta = sample
+      if let id = messageID, !id.isEmpty {
+        let key = "\(id)|\(requestID ?? "")"
+        delta = received[key, default: TokenUsage()].delta(to: sample)
+        group = keys[key] ?? group
+        keys[key] = group
+      }
+      if delta.total > 0 { grouped[group, default: TokenUsage()].add(delta) }
     }
-
-    return grouped.map { key, counts in
-      let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-      let day = parts[0]
-      let model = parts.count > 1 ? parts[1] : "claude"
-      let cost = estimateCost(app: "claude", model: model, input: counts.input, output: counts.output, cacheRead: counts.cached)
-      return TokenParsedBucket(dayKey: day, app: "claude", model: model, inputTokens: counts.input, outputTokens: counts.output, cacheReadTokens: counts.cached, costUSD: cost)
-    }
+    return buckets(grouped, app: "claude")
   }
 
   private func parseCodexTokens(fileURL: URL, fallbackMtime: TimeInterval, dayCache: inout [String: String]) -> [TokenParsedBucket] {
     var model = "codex"
-    var prevIn = 0
-    var prevOut = 0
-    var prevCached = 0
-    var grouped: [String: (input: Int, output: Int, cached: Int)] = [:]
-
+    var previous = TokenUsage()
+    var grouped: [String: TokenUsage] = [:]
     forEachLineBytes(in: fileURL) { ptr, len in
       guard len <= 65_536 else { return }
-      let isTurnCtx = containsBytes(ptr, min(len, 600), "turn_context")
-      let isTokenUsage = containsBytes(ptr, len, "total_token_usage")
-      guard isTurnCtx || isTokenUsage else { return }
-
-      let lineData = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: len, deallocator: .none)
-      guard let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any],
-            let payload = obj["payload"] as? [String: Any]
-      else { return }
-      if let m = payload["model"] as? String, !m.isEmpty { model = m }
-      if let info = payload["info"] as? [String: Any],
-         let totalUsage = info["total_token_usage"] as? [String: Any] {
-        let curIn = (totalUsage["input_tokens"] as? NSNumber)?.intValue ?? prevIn
-        let curOut = (totalUsage["output_tokens"] as? NSNumber)?.intValue ?? prevOut
-        let curCached = (totalUsage["cached_input_tokens"] as? NSNumber)?.intValue ?? prevCached
-        let dIn = curIn >= prevIn ? curIn - prevIn : curIn
-        let dOut = curOut >= prevOut ? curOut - prevOut : curOut
-        let dCached = curCached >= prevCached ? curCached - prevCached : curCached
-        prevIn = curIn
-        prevOut = curOut
-        prevCached = curCached
-        if dIn + dOut + dCached > 0 {
-          let day = localDayKey(from: obj["timestamp"] as? String, fallbackMtime: fallbackMtime, cache: &dayCache)
-          let groupKey = "\(day)|\(model)"
-          var cur = grouped[groupKey] ?? (0, 0, 0)
-          cur.input += max(0, dIn - dCached)
-          cur.output += dOut
-          cur.cached += dCached
-          grouped[groupKey] = cur
-        }
+      let isTurn = containsBytes(ptr, min(len, 600), "turn_context")
+      guard isTurn || containsBytes(ptr, len, "token_count") else { return }
+      let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: len, deallocator: .none)
+      guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let payload = obj["payload"] as? [String: Any] else { return }
+      if obj["type"] as? String == "turn_context", let m = payload["model"] as? String, !m.isEmpty { model = m }
+      guard payload["type"] as? String == "token_count", let info = payload["info"] as? [String: Any] else { return }
+      let usage = previous.codexDelta(info)
+      if usage.total > 0 {
+        let day = localDayKey(from: obj["timestamp"] as? String, fallbackMtime: fallbackMtime, cache: &dayCache)
+        grouped["\(day)|\(model)", default: TokenUsage()].add(usage)
       }
     }
-
-    return grouped.map { key, counts in
-      let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-      let day = parts[0]
-      let m = parts.count > 1 ? parts[1] : model
-      let cost = estimateCost(app: "codex", model: m, input: counts.input, output: counts.output, cacheRead: counts.cached)
-      return TokenParsedBucket(dayKey: day, app: "codex", model: m, inputTokens: counts.input, outputTokens: counts.output, cacheReadTokens: counts.cached, costUSD: cost)
-    }
-  }
-
-  private func estimateCost(app: String, model: String, input: Int, output: Int, cacheRead: Int) -> Double {
-    if app == "local" { return 0 }
-    let m = model.lowercased()
-    let rates: (input: Double, output: Double, cache: Double)
-    if m.contains("opus") {
-      rates = (15e-6, 75e-6, 1.5e-6)
-    } else if m.contains("haiku") {
-      rates = (0.8e-6, 4e-6, 0.08e-6)
-    } else if app == "claude" || m.contains("sonnet") || m.contains("claude") {
-      rates = (3e-6, 15e-6, 0.3e-6)
-    } else if m.contains("gemini-2.5-pro") || m.contains("gemini-3-pro") || m.contains("pro") {
-      rates = (1.25e-6, 10e-6, 0.31e-6)
-    } else if app == "agy" || m.contains("gemini") || m.contains("flash") {
-      rates = (0.3e-6, 2.5e-6, 0.075e-6)
-    } else {
-      rates = (2.5e-6, 10e-6, 0.25e-6)
-    }
-    return Double(input) * rates.input + Double(output) * rates.output + Double(cacheRead) * rates.cache
+    return buckets(grouped, app: "codex")
   }
 
   private func localDayKey(from rawTimestamp: String?, fallbackMtime: TimeInterval, cache: inout [String: String]) -> String {
@@ -728,7 +646,7 @@ public final class BaristaHubEngine {
   private func extractClaudeLargeLineUsage(
     ptr: UnsafePointer<UInt8>,
     len: Int
-  ) -> (input: Int, output: Int, cached: Int, model: String?, timestamp: String?)? {
+  ) -> (usage: TokenUsage, model: String?, timestamp: String?, message: String?, request: String?)? {
     var searchStart = 0
     var usageDict: [String: Any]?
     var usageBraceStart = 0
@@ -796,10 +714,6 @@ public final class BaristaHubEngine {
     }
 
     guard let usage = usageDict else { return nil }
-    let input = (usage["input_tokens"] as? NSNumber)?.intValue ?? 0
-    let output = (usage["output_tokens"] as? NSNumber)?.intValue ?? 0
-    let cached = (usage["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0
-
     let headLen = min(len, 4096)
     let tailStart = max(0, len - 4096)
     let tailLen = len - tailStart
@@ -811,7 +725,9 @@ public final class BaristaHubEngine {
       ?? extractJSONStringField(ptr: ptr.advanced(by: tailStart), len: tailLen, key: "\"model\"")
     let ts = extractJSONStringField(ptr: ptr.advanced(by: tailStart), len: tailLen, key: "\"timestamp\"")
       ?? extractJSONStringField(ptr: ptr, len: headLen, key: "\"timestamp\"")
-    return (input, output, cached, model, ts)
+    let message = extractJSONStringField(ptr: ptr, len: headLen, key: "\"id\"")
+    let request = extractJSONStringField(ptr: ptr.advanced(by: tailStart), len: tailLen, key: "\"requestId\"")
+    return (.claude(usage), model, ts, message, request)
   }
 
   private func extractJSONStringField(ptr: UnsafePointer<UInt8>, len: Int, key: StaticString) -> String? {

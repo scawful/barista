@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import shlex
@@ -78,7 +79,7 @@ TEXT = "0xffcdd6f4"
 NEEDS = "0xfff38ba8"
 CODEX_QUESTION = b'"request_user_input_async"'
 USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*(?:</user_query>|$)", re.S)
-RATE_LIMITS = re.compile(r'"rate_limits":\s*(?=\{)')
+
 
 
 def age(seconds: float) -> str:
@@ -239,39 +240,84 @@ def codex_sessions(now: float) -> list[dict]:
     return sessions
 
 
-def codex_usage(now: float) -> str:
-    rollouts = []
-    for day in recent_day_dirs(HOME / ".codex" / "sessions", now, 7):
-        rollouts.extend(day.glob("*.jsonl"))
-    rollouts.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    decoder = json.JSONDecoder()
-    for path in rollouts[:3]:
+def codex_quota(now: float) -> dict | None:
+    """Use the latest dated plan event, including a resumed chat in an older folder."""
+    modified = []
+    for day in recent_day_dirs(HOME / ".codex" / "sessions", now, CODEX_SCAN_DAYS):
+        for path in day.glob("*.jsonl"):
+            try:
+                stamp = path.stat().st_mtime
+            except OSError:
+                continue
+            if now - stamp <= 3600:
+                modified.append((stamp, path))
+    newest = None
+    for stamp, path in sorted(modified, reverse=True)[:8]:
         try:
             with path.open("rb") as handle:
                 handle.seek(0, os.SEEK_END)
-                handle.seek(max(0, handle.tell() - 262144))
-                tail = handle.read().decode("utf-8", errors="replace")
+                handle.seek(max(0, handle.tell() - 65536))
+                lines = handle.read().splitlines()
         except OSError:
             continue
-        match = None
-        for match in RATE_LIMITS.finditer(tail):
-            pass
-        if match is None:
-            continue
-        try:
-            limits, _ = decoder.raw_decode(tail, match.end())
-        except ValueError:
-            continue
-        parts = []
-        for window in (limits.get("primary"), limits.get("secondary")):
-            if not isinstance(window, dict) or window.get("used_percent") is None:
+        for line in reversed(lines):
+            if b'"rate_limits"' not in line:
                 continue
-            minutes = window.get("window_minutes") or 0
-            span = "wk" if minutes >= 7 * 1440 else f"{max(1, minutes // 60)}h"
-            parts.append(f"{window['used_percent']:.0f}% {span}")
-        if parts:
-            return " ".join(parts)
-    return ""
+            try:
+                event = json.loads(line)
+                if not isinstance(event, dict) or event.get("type") != "event_msg":
+                    continue
+                raw = event.get("timestamp")
+                observed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() if raw else stamp
+            except (ValueError, OSError, OverflowError, AttributeError, TypeError):
+                continue
+            if not -60 <= now - observed <= 3600 or (newest and newest[0] >= observed):
+                continue
+            payload = event.get("payload")
+            limits = payload.get("rate_limits") if isinstance(payload, dict) else None
+            if not isinstance(limits, dict) or limits.get("limit_id") not in (None, "codex"):
+                continue
+            windows = []
+            for slot in ("primary", "secondary"):
+                row = limits.get(slot)
+                if not isinstance(row, dict):
+                    continue
+                used = row.get("used_percent")
+                if type(used) not in (int, float) or not 0 <= used <= 100:
+                    continue
+                reset = row.get("resets_at")
+                if reset is not None and (type(reset) not in (int, float) or not now < reset < 253402300800):
+                    continue
+                minutes = row.get("window_minutes")
+                windows.append({"id": slot, "minutes": minutes if type(minutes) is int and minutes > 0 else None,
+                                "remaining": 100 - used, "reset": reset})
+            if windows:
+                newest = (observed, {"windows": windows, "updated_at": dt.datetime.fromtimestamp(
+                    observed, dt.timezone.utc).isoformat(timespec="seconds")})
+                break
+    return newest[1] if newest else None
+
+
+def format_quota(quota: dict | None) -> str:
+    parts = []
+    for window in (quota or {}).get("windows", []):
+        minutes = window["minutes"]
+        if not minutes:
+            duration = "Plan" if window["id"] == "primary" else "Other"
+        elif minutes % 1440 == 0:
+            duration = f"{minutes // 1440}d"
+        elif minutes % 60 == 0:
+            duration = f"{minutes // 60}h"
+        else:
+            duration = f"{minutes}m"
+        remaining = window["remaining"]
+        percent = "<1" if 0 < remaining < 1 else str(math.floor(remaining))
+        parts.append(f"{duration} {percent}% left")
+    return " · ".join(parts)
+
+
+def codex_usage(now: float) -> str:
+    return format_quota(codex_quota(now))
 
 
 def pid_alive(pid: int) -> bool:
@@ -807,8 +853,9 @@ def snapshot() -> dict:
     sessions.sort(key=lambda s: (not s["needs"], list(TOOLS).index(s["tool"]), s["idle"]))
     counts = {tool: sum(1 for s in sessions if s["tool"] == tool) for tool in TOOLS}
     needs = {tool: sum(1 for s in sessions if s["tool"] == tool and s["needs"]) for tool in TOOLS}
-    usage = {"codex": guarded(codex_usage, now, default="")}
-    return {"sessions": sessions, "counts": counts, "needs": needs, "usage": usage}
+    quota = guarded(codex_quota, now, default=None)
+    return {"sessions": sessions, "counts": counts, "needs": needs, "usage": {"codex": format_quota(quota)},
+            "codex_quota": quota}
 
 
 def focus_command(target: str) -> str:
@@ -877,7 +924,7 @@ def write_badges(snap: dict) -> None:
              if text and TOOLS[tool]["open"].startswith("app:")}
     BADGES_FILE.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps({"updated": int(time.time()), "needs": needs, "sessions": sessions,
-                          "usage": usage}) + "\n"
+                          "usage": usage, "codex_quota": snap.get("codex_quota")}) + "\n"
     fd, temp = tempfile.mkstemp(dir=BADGES_FILE.parent, prefix=f".{BADGES_FILE.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

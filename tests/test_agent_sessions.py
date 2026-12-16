@@ -95,7 +95,29 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertEqual(titles["codex"]["title"], "oracle-of-secrets")
         self.assertEqual(titles["claude"]["target"], f"pid:{os.getpid()}")
         self.assertEqual(titles["cursor"]["title"], "fix the popup lag please")
-        self.assertEqual(snap["usage"]["codex"], "88% wk")
+        self.assertEqual(snap["usage"]["codex"], "7d 12% left")
+
+    def test_quota_uses_freshest_observation_and_reported_window(self):
+        module = self.load_module()
+        now = time.time()
+
+        def event(age, used, reset=None):
+            return {"type": "event_msg", "timestamp": dt.datetime.fromtimestamp(now - age, dt.timezone.utc).isoformat(),
+                    "payload": {"rate_limits": {"primary": {"used_percent": used, "window_minutes": 90,
+                                                             "resets_at": reset}}}}
+        write_jsonl(self.codex_day / "rollout-main.jsonl", event(2, 99.8), event(1, True), event(0, 60, now - 1))
+        write_jsonl(self.codex_day / "rollout-sub.jsonl", event(300, 67))
+        self.assertEqual(module.codex_usage(now), "90m <1% left")
+        self.assertIsNone(module.codex_quota(now + 3601))
+
+    def test_invalid_and_unrelated_quota_are_not_plan_readings(self):
+        module = self.load_module()
+        write_jsonl(self.codex_day / "rollout-main.jsonl",
+                    {"type": "event_msg", "payload": {"rate_limits": {"primary": {"used_percent": 120}}}},
+                    {"type": "event_msg", "payload": {"rate_limits": {"limit_id": "other",
+                                                                        "primary": {"used_percent": 18}}}},
+                    {"type": "response_item", "payload": {"rate_limits": {"primary": {"used_percent": 18}}}})
+        self.assertIsNone(module.codex_quota(time.time()))
 
     def test_resumed_codex_sessions_in_older_day_folders_are_listed(self):
         started = dt.date.today() - dt.timedelta(days=5)
@@ -154,7 +176,7 @@ class AgentSessionsTests(unittest.TestCase):
         self.run_script("apply", extra_env={"BARISTA_SKETCHYBAR_BIN": str(fake), "BARISTA_AGENTS_ROWS": "4"})
         args = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(args[:3], ["--set", "agents", "label="], "no number while nothing needs you")
-        self.assertEqual(args[args.index("agents.tool.codex") + 1], "label=Codex 1 · 88% wk")
+        self.assertEqual(args[args.index("agents.tool.codex") + 1], "label=Codex 1 · 7d 12% left")
         self.assertEqual(args[args.index("agents.tool.local") + 1], "label=Local AI")
         self.assertIn("agents.session.4", args)
         session_clicks = [a for a in args if a.startswith("click_script=")]
@@ -173,7 +195,7 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertIn(f"pid:{os.getpid()}", claude["focus"])
         self.assertTrue(dock["codex:rollout-main"]["working"], "a rollout written just now is working")
         self.assertEqual(dock["cursor:abc"]["app"], "com.todesktop.230313mzl4w4u92")
-        self.assertEqual(badges["usage"], {"com.openai.codex": "88% wk"})
+        self.assertEqual(badges["usage"], {"com.openai.codex": "7d 12% left"})
 
     def test_sessions_waiting_on_you_are_flagged_listed_first_and_badged(self):
         hours_ago = time.time() - 7200

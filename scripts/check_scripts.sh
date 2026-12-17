@@ -168,6 +168,7 @@ fi
 bash tests/test_task_actions.sh >/dev/null
 bash tests/test_task_focus.sh >/dev/null
 "$python_bin" tests/test_agent_sessions.py >/dev/null
+"$python_bin" tests/test_barista_state.py >/dev/null
 "$python_bin" tests/test_dock_oracle.py >/dev/null
 "$python_bin" tests/test_dock_studio.py >/dev/null
 bash tests/test_afs_approvals.sh >/dev/null

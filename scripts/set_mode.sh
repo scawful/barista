@@ -4,8 +4,13 @@
 
 set -e
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${BARISTA_CONFIG_DIR:-${HOME}/.config/sketchybar}"
 STATE_FILE="${BARISTA_STATE_FILE:-${CONFIG_DIR}/state.json}"
+STATE_BIN="${BARISTA_STATE_BIN:-${SCRIPT_DIR}/../bin/barista-state}"
+if [ ! -x "$STATE_BIN" ] && [ -x "${CONFIG_DIR}/bin/barista-state" ]; then
+  STATE_BIN="${CONFIG_DIR}/bin/barista-state"
+fi
 NO_RELOAD="${BARISTA_NO_RELOAD:-0}"
 
 if [ ! -f "$STATE_FILE" ]; then
@@ -26,32 +31,27 @@ if [ -z "$PROFILE" ]; then
   exit 0
 fi
 
-# Update Profile
-if [ -n "$PROFILE" ]; then
-  # check if profile exists
-  if [ ! -f "$CONFIG_DIR/profiles/$PROFILE.lua" ]; then
-    echo "Warning: Profile '$PROFILE' not found in $CONFIG_DIR/profiles/"
-  fi
-  
-  # Profile switching is intentionally reversible: preserve explicit local
-  # overrides. Use setup_machine.sh --profile-variant work when a privacy
-  # boundary should clear personal task and integration state.
-  tmp=$(mktemp)
-  jq --arg p "$PROFILE" '.profile = $p' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
-  echo "Switched to profile: $PROFILE"
+# Update profile and optional WM mode atomically.
+if [ ! -f "$CONFIG_DIR/profiles/$PROFILE.lua" ]; then
+  echo "Warning: Profile '$PROFILE' not found in $CONFIG_DIR/profiles/"
 fi
 
-# Update WM Mode
+# Profile switching is intentionally reversible: preserve explicit local
+# overrides. Use setup_machine.sh --profile-variant work when a privacy
+# boundary should clear personal task and integration state.
 if [ -n "$WM_MODE" ]; then
-  tmp=$(mktemp)
-  jq --arg m "$WM_MODE" '.modes.window_manager = $m' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
-  echo "Window Manager mode set to: $WM_MODE"
-  
-  if [ "$WM_MODE" == "disabled" ]; then
+  if [ "$WM_MODE" = "disabled" ]; then
     # Disable yabai shortcuts in disabled mode.
-    tmp2=$(mktemp)
-    jq '.toggles.yabai_shortcuts = false' "$STATE_FILE" > "$tmp2" && mv "$tmp2" "$STATE_FILE"
+    patch="$(python3 -c 'import json, sys; print(json.dumps({"profile": sys.argv[1], "modes": {"window_manager": sys.argv[2]}, "toggles": {"yabai_shortcuts": False}}))' "$PROFILE" "$WM_MODE")"
+  else
+    patch="$(python3 -c 'import json, sys; print(json.dumps({"profile": sys.argv[1], "modes": {"window_manager": sys.argv[2]}}))' "$PROFILE" "$WM_MODE")"
   fi
+  printf '%s\n' "$patch" | "$STATE_BIN" --file "$STATE_FILE" merge --stdin
+  echo "Switched to profile: $PROFILE"
+  echo "Window Manager mode set to: $WM_MODE"
+else
+  "$STATE_BIN" --file "$STATE_FILE" set --string profile -- "$PROFILE"
+  echo "Switched to profile: $PROFILE"
 fi
 
 if [ -x "$CONFIG_DIR/scripts/setup_machine.sh" ]; then

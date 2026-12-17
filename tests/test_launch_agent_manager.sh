@@ -33,6 +33,7 @@ cat > "$BIN_DIR/launchctl" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >> "$LOG"
 case "\${1:-}" in
+  list) printf '%s\n' '42 0 $LABEL' '999 0 unrelated' ;;
   print) exit "\${TEST_AGENT_LOADED_STATUS:-0}" ;;
 esac
 exit 0
@@ -86,6 +87,13 @@ expected_bootstrap="$(printf 'print gui/501/%s\nbootstrap gui/501 %s' "$LABEL" "
 [ "$(cat "$LOG")" = "$expected_bootstrap" ] || {
   echo 'FAIL: start must bootstrap an unloaded agent' >&2
   cat "$LOG" >&2
+  exit 1
+}
+
+: > "$LOG"
+result=$(HOME="$HOME_DIR" PATH="$BIN_DIR:/usr/bin:/bin" bash "$SCRIPT" status "$LABEL")
+[[ "$result" = $'pid = 42\nlast exit code = 0' && "$(cat "$LOG")" = list ]] || {
+  echo 'FAIL: status must use only the numeric service summary' >&2
   exit 1
 }
 

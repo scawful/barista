@@ -392,7 +392,7 @@ case "${1:-}" in
     # Markdown and images in the viewer, folders in Barista Files.
     [ -n "${2:-}" ] || { echo "Usage: $0 $1 PATH" >&2; exit 1; }
     [ -x "$BINARY" ] || { echo "barista-agent is not built; run: $0 build" >&2; exit 1; }
-    "$BINARY" "$1" "$2"
+    "$BINARY" "$@"
     ;;
   group)
     # A dock group's callout, by title (subgroups too), e.g. from a hotkey.

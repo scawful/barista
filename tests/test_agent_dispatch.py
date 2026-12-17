@@ -4,12 +4,15 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "agent_dispatch.py"
+sys.path.insert(0, str(SCRIPT.parent))
 
 ENV_KEYS = (
     "BARISTA_HUB_HOME",
@@ -51,6 +54,21 @@ class AgentDispatchTests(unittest.TestCase):
             else:
                 os.environ[k] = v
         self.temp.cleanup()
+
+    def test_paid_sdk_uses_selected_keychain_entry(self):
+        auth = self.mod.barista_gemini_auth
+        marker = self.home / ".config/barista/use-gemini-api-keychain"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        formats = (b"fixture", b"go-keyring-base64:Zml4dHVyZQ==", b"go-keyring-encoded:66697874757265")
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "wrong-fixture"}):
+            for raw in formats:
+                with mock.patch.object(auth, "keychain_item", return_value=mock.Mock(stdout=raw)):
+                    self.assertEqual(auth.sdk_key(), "fixture")
+            with mock.patch.object(auth, "keychain_item", side_effect=OSError):
+                self.assertFalse(auth.available())
+                with self.assertRaises(RuntimeError):
+                    auth.sdk_key()
 
     def test_build_command_for_all_providers(self):
         cwd = str(self.proj)

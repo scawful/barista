@@ -16,6 +16,12 @@ import sys
 import urllib.error
 import urllib.request
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import barista_gemini_auth
+
 
 DEFAULT_VENV = Path(
     os.environ.get("BARISTA_AGY_SDK_VENV")
@@ -182,7 +188,7 @@ def check_environment() -> dict:
         "sdk_installed": sdk_installed,
         "sdk_version": sdk_version,
         "venv_python": str(vpy) if vpy.exists() else "",
-        "gemini_api_key": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "gemini_api_key": barista_gemini_auth.available(),
         "local": local,
         "error": import_error,
     }
@@ -289,14 +295,28 @@ async def run_agent(args: argparse.Namespace) -> int:
     caps = CapabilitiesConfig() if args.write else None
     policies = [policy.allow_all()] if args.write else None
 
+    paid_keychain = args.backend == "gemini" and barista_gemini_auth.uses_keychain()
+    if args.backend != "gemini" or paid_keychain:
+        os.environ.pop("GEMINI_API_KEY", None)
+        os.environ.pop("GOOGLE_API_KEY", None)
+
     if args.backend == "gemini":
-        config = LocalAgentConfig(
-            model=resolved_model or None,
-            workspaces=[cwd],
-            capabilities=caps,
-            policies=policies,
-            hooks=[track_tool],
-        )
+        try:
+            key = barista_gemini_auth.sdk_key()
+            config = LocalAgentConfig(
+                api_key=key,
+                vertex=False if paid_keychain else None,
+                model=resolved_model or None,
+                workspaces=[cwd],
+                capabilities=caps,
+                policies=policies,
+                hooks=[track_tool],
+            )
+        except (RuntimeError, ValueError) as exc:
+            error = f"Gemini configuration failed ({type(exc).__name__}). Check the selected credential."
+            write_state(state_path, {"status": "failed", "error": error, "exit_code": 1})
+            print(error, file=sys.stderr)
+            return 1
     elif args.backend == "lmstudio":
         config = LocalOpenAIAgentConfig(
             model=resolved_model,
@@ -409,10 +429,11 @@ async def run_agent(args: argparse.Namespace) -> int:
         )
         exit_code = 130
     except Exception as exc:
-        log_line(f"\n[error] {exc}")
+        error = f"Gemini request failed ({type(exc).__name__})" if paid_keychain else str(exc)
+        log_line(f"\n[error] {error}")
         write_state(
             state_path,
-            {"status": "failed", "needs": "", "error": str(exc), "finished_at": iso_now(), "exit_code": 1},
+            {"status": "failed", "needs": "", "error": error, "finished_at": iso_now(), "exit_code": 1},
         )
         exit_code = 1
     return exit_code

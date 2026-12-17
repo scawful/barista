@@ -202,7 +202,14 @@ status_agent() {
   plist=$(resolve_plist "$target") || die "unable to find plist for ${target}"
   local label
   label=$(get_label_from_plist "$plist") || die "unable to read label for ${plist}"
-  launchctl print "${DOMAIN}/${label}"
+  # The summary table omits service arguments and inherited credentials.
+  launchctl list | awk -v label="$label" '
+    NF == 3 && $3 == label && $1 ~ /^(-|[0-9]+)$/ && $2 ~ /^-?[0-9]+$/ {
+      printf "pid = %s\nlast exit code = %s\n", $1, $2
+      found = 1
+    }
+    END { if (!found) exit 1 }
+  '
 }
 
 restart_agent() {

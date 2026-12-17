@@ -11,6 +11,9 @@ Core Rules
 6. Run the fastest relevant verification command before finishing.
 7. If checks cannot run, report exactly why and residual risk.
 8. Ask before destructive actions (`rm`, force-push, history rewrite).
+9. After live menu/widget/config changes the user wants, reload with
+   `./plugins/reload_sketchybar.sh` and query the new item — do not leave
+   the feature unloaded. See `.context/memory/agent_rules.md`.
 
 Delivery Contract
 - Report what changed.

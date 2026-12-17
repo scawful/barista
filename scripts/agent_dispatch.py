@@ -18,9 +18,14 @@ import time
 import urllib.error
 import urllib.request
 
-
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import barista_gemini_auth
+
+
+ROOT = SCRIPTS_DIR.parent
 BIN_PATHS = [
     "/opt/homebrew/bin",
     "/usr/local/bin",
@@ -73,20 +78,6 @@ def sdk_python_path() -> Path:
     if override:
         return Path(override).expanduser()
     return home_dir() / ".local" / "share" / "barista" / "agy-sdk-venv" / "bin" / "python"
-
-
-def has_gemini_api_key() -> bool:
-    if os.environ.get("GEMINI_API_KEY", "").strip():
-        return True
-    zshenv = home_dir() / ".zshenv"
-    if zshenv.is_file():
-        try:
-            text = zshenv.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"^\s*(?:export\s+)?GEMINI_API_KEY\s*=\s*\S+", text, re.M):
-                return True
-        except OSError:
-            pass
-    return False
 
 
 def http_json(url: str, timeout: float = 0.35):
@@ -150,7 +141,7 @@ def probe_local_servers() -> dict:
 
 def probe_providers() -> list[dict]:
     sdk_ok = sdk_python_path().is_file()
-    gemini_key = has_gemini_api_key()
+    gemini_key = barista_gemini_auth.available()
     local_info = probe_local_servers()
     agy_bin = find_bin("agy")
     claude_bin = find_bin("claude")
@@ -394,11 +385,6 @@ def wrapper_shell_script(
         "#!/usr/bin/env bash",
         "set -uo pipefail",
         f"export PATH={shlex.quote(path_prefix)}:$PATH",
-        'if [ -z "${GEMINI_API_KEY:-}" ] && [ -f "$HOME/.zshenv" ]; then',
-        "  set +u",
-        '  . "$HOME/.zshenv" >/dev/null 2>&1 || true',
-        "  set -u",
-        "fi",
         f"cd {shlex.quote(cwd)} || exit 1",
         f"PROMPT_TEXT=\"$(cat {shlex.quote(str(prompt_file))})\"",
         exec_line,

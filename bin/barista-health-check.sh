@@ -77,7 +77,10 @@ echo ""
 echo "2. Checking launch agent status..."
 if launchctl print "$LABEL" >/dev/null 2>&1; then
     print_status "OK" "Launch agent is loaded"
-    launchctl print "$LABEL" 2>/dev/null | grep -E "(PID|state|LastExitStatus)" || true
+    launchctl list | awk -v label="$SKETCHYBAR_LABEL" '
+        NF == 3 && $3 == label && $1 ~ /^(-|[0-9]+)$/ && $2 ~ /^-?[0-9]+$/ {
+            printf "   PID: %s, last exit code: %s\n", $1, $2
+        }'
 else
     print_status "FAIL" "Launch agent is not loaded"
     echo "   Try: launchctl bootstrap $DOMAIN ~/Library/LaunchAgents/${SKETCHYBAR_LABEL}.plist"

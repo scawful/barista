@@ -175,7 +175,10 @@ run_test("oracle integration: shared model respects section visibility overrides
   mesen_file:close()
   assert_true(command_ok(os.execute(string.format("chmod +x %q", mesen_run))), "mesen fixture should be executable")
 
-  local model = oracle.build_menu_model(build_ctx({ paths = { mesen_run = mesen_run }, oracle_binding = fixture_binding(root) }))
+  local binding = fixture_binding(root)
+  binding.z3studio_app = root .. "/Z3Studio Fixture.app"
+  assert_true(command_ok(os.execute(string.format("mkdir -p %q", binding.z3studio_app))), "Z3Studio app fixture")
+  local model = oracle.build_menu_model(build_ctx({ paths = { mesen_run = mesen_run }, oracle_binding = binding }))
   local by_id = {}
   for _, section in ipairs(model.sections) do
     by_id[section.id] = section
@@ -193,8 +196,12 @@ run_test("oracle integration: shared model respects section visibility overrides
   for _, section in ipairs(model.sections) do
     for _, entry in ipairs(section.entries) do table.insert(order, entry.id) end
   end
-  assert_equal(table.concat(order, ","), "open_project,stable,roms,atlas,launch_main_test,mesen,z3ed,source,notes",
+  assert_equal(table.concat(order, ","), "open_project,stable,roms,atlas,launch_main_test,mesen,z3studio,z3ed,source,notes",
     "project and stable launchers precede play and tools")
+  local studio = by_id.tools.entries[1]
+  assert_equal(studio.label, "Z3Studio", "first tool opens Z3Studio")
+  assert_equal(studio.action, "/usr/bin/open -n -a '" .. binding.z3studio_app:gsub("'", "'\"'\"'") .. "'",
+    "Z3Studio opens the bound app bundle")
 end)
 
 run_test("oracle integration: triforce-surface extensions are not listed (2026-11-16 yaze hub)", function()

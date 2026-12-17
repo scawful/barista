@@ -6,7 +6,7 @@ local emacs = {}
 local HOME = os.getenv("HOME")
 local CONFIG_DIR = os.getenv("BARISTA_CONFIG_DIR") or (HOME .. "/.config/sketchybar")
 local CODE_DIR = os.getenv("BARISTA_CODE_DIR") or (HOME .. "/src")
-local EMACS_DIR = CODE_DIR .. "/lisp"
+local EMACS_DIR = CODE_DIR .. "/config/emacs"
 local DOCS_DIR = CODE_DIR .. "/docs/workflow"
 local TASKS_DIR = CODE_DIR .. "/folio/tasks"
 local TASK_STATES = {
@@ -314,7 +314,7 @@ function emacs.create_menu_items(ctx)
 
   -- Launch/Focus Emacs
   local emacs_running = emacs.is_running()
-  local emacs_icon = emacs_running and "" or ""
+  local emacs_icon = "󰘔"
   local emacs_label = emacs_running and "Focus Emacs" or "Launch Emacs"
 
   table.insert(items, {
@@ -352,26 +352,39 @@ function emacs.create_menu_items(ctx)
     action = ctx.open_path(emacs.config.dev_workflow),
   })
 
-  -- Recent org files
-  local recent_files = emacs.get_recent_org_files(5)
-  if #recent_files > 0 then
-    local org_items = {}
-    for i, file in ipairs(recent_files) do
-      table.insert(org_items, {
-        type = "item",
-        name = "emacs.org." .. i,
-        icon = "󰈙",
-        label = file.name,
-        action = ctx.open_path(file.path),
-      })
-    end
-
+  local scripts_dir = (ctx.paths and ctx.paths.scripts_dir) or (ctx.CONFIG_DIR or CONFIG_DIR) .. "/scripts"
+  local workbench = scripts_dir .. "/emacs_workbench.sh"
+  local function workbench_action(action)
+    return ctx.call_script(workbench, action)
+  end
+  local workspace_items = {}
+  for _, entry in ipairs({
+    { "zelda", "Zelda Hacking", "󰊕" },
+    { "opxy", "Workstation", "󰎈" },
+    { "studio", "Studio", "󰓃" },
+    { "dev", "Dev Tools", "󰆍" },
+    { "writing", "Writing", "󰈙" },
+  }) do
+    table.insert(workspace_items, {
+      type = "item", name = "emacs.workspace." .. entry[1], label = entry[2],
+      icon = entry[3], action = workbench_action(entry[2]),
+    })
+  end
+  if ctx.call_script then
     table.insert(items, {
       type = "submenu",
-      name = "emacs.recent_org",
-      icon = "󰋜",
-      label = "Recent Org Files",
-      items = org_items,
+      name = "emacs.workspaces",
+      icon = "󰕰",
+      label = "Workspaces",
+      items = workspace_items,
+    })
+    table.insert(items, {
+      type = "item", name = "emacs.projects", icon = "󰉋", label = "Find Project",
+      action = workbench_action("projects"),
+    })
+    table.insert(items, {
+      type = "item", name = "emacs.recent_org", icon = "󰈙", label = "Recent Org Files",
+      action = workbench_action("recent-org"),
     })
   end
 

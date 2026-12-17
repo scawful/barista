@@ -325,6 +325,22 @@ local function build_state(ctx)
     end
   end
 
+  -- Z3Studio native harness & eval app
+  local z3studio_action = ""
+  local home_dir = os.getenv("HOME") or ""
+  local z3studio_candidates = {
+    (ctx and type(ctx.paths) == "table" and ctx.paths.z3studio_app) or "",
+    binding_path(binding, "z3studio_app") or "",
+    home_dir ~= "" and (home_dir .. "/Applications/Z3Studio.app") or "",
+    CODE_DIR .. "/hobby/z3cli/macos/build/Build/Products/Release/Z3Studio.app",
+  }
+  for _, candidate in ipairs(z3studio_candidates) do
+    if candidate ~= "" and path_exists(candidate, true) then
+      z3studio_action = open_app_action(candidate)
+      break
+    end
+  end
+
   -- z3ed opens in a terminal inside the Oracle source folder.
   local z3ed_action = ""
   local z3ed_bin = binding_path(binding, "z3ed")
@@ -383,6 +399,7 @@ local function build_state(ctx)
     repo_ok = repo_ok,
     ui = ui,
     mesen_action = mesen_action,
+    z3studio_action = z3studio_action,
     z3ed_action = z3ed_action,
     main_test_action = main_test_action,
     main_test_label = main_test_label,
@@ -494,6 +511,9 @@ function oracle.build_menu_model(ctx, opts)
   add_section(sections, "play", play_entries)
 
   local tool_entries = {}
+  if state.z3studio_action ~= "" then
+    table.insert(tool_entries, make_entry("z3studio", "Z3Studio", "󰚩", state.z3studio_action))
+  end
   if state.z3ed_action ~= "" then
     table.insert(tool_entries, make_entry("z3ed", "z3ed terminal", "󰆍", state.z3ed_action))
   end

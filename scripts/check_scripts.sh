@@ -19,7 +19,7 @@ Checks:
   - shellcheck (if available, required with --ci)
   - shfmt formatting report (strict with BARISTA_SHFMT_STRICT=1)
   - focused Lua runtime-backend and startup checks
-  - Python TUI configuration and widget regression tests
+  - Python helper and state regression tests
   - smoke checks for setup/update scripts
 EOF
 }
@@ -85,7 +85,6 @@ lint_candidates=(
   scripts/update_work_mac.sh
   scripts/check_scripts.sh
   scripts/install_missing_fonts_and_panel.sh
-  scripts/install-tui.sh
   scripts/configure_work_google_apps.sh
   scripts/task_action.sh
   scripts/task_capture.sh
@@ -154,20 +153,10 @@ printf '{}' > "$tmp_state"
 "$python_bin" scripts/machine_profile.py capabilities --format env >/dev/null
 "$python_bin" tests/test_focus_session.py >/dev/null
 "$python_bin" tests/test_task_snapshot.py >/dev/null
-tui_python="$python_bin"
-if [ -z "${BARISTA_PYTHON:-}" ] && [ -x .venv/bin/python ]; then
-  tui_python=.venv/bin/python
-fi
-if "$tui_python" -c 'import pydantic, textual' 2>/dev/null; then
-  "$tui_python" tests/test_tui_config.py >/dev/null
-  "$tui_python" tests/test_tui_forward_compat.py >/dev/null
-  "$tui_python" tests/test_tui_widgets.py >/dev/null
-else
-  echo "[warn] TUI dependencies missing for $tui_python; skipping TUI tests (scripts/install-tui.sh --venv)"
-fi
 bash tests/test_task_actions.sh >/dev/null
 bash tests/test_task_focus.sh >/dev/null
 "$python_bin" tests/test_agent_sessions.py >/dev/null
+"$python_bin" tests/test_barista_state.py >/dev/null
 "$python_bin" tests/test_dock_oracle.py >/dev/null
 "$python_bin" tests/test_dock_studio.py >/dev/null
 bash tests/test_afs_approvals.sh >/dev/null
@@ -246,10 +235,10 @@ bash tests/test_setup_machine_work_apps.sh >/dev/null
 bash tests/test_setup_machine_shortcuts.sh >/dev/null
 bash tests/test_state_migration.sh >/dev/null
 bash tests/test_work_profile_entrypoints.sh >/dev/null
+bash tests/test_restricted_work_parity.sh >/dev/null
 bash tests/test_portable_bootstrap.sh >/dev/null
 rm -f "$tmp_state" >/dev/null 2>&1 || true
 ./scripts/barista-doctor.sh --help >/dev/null
-./scripts/install-tui.sh --check >/dev/null || true
 ./scripts/work_mac_sync.sh --help >/dev/null
 ./scripts/update_work_mac.sh --help >/dev/null
 ./bin/barista-update --help >/dev/null

@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Stdlib-only locked atomic JSON helper for Barista state files.
+
+Uses an exclusive fcntl.flock on <file>.lock (mode 0600), backs up unreadable
+non-empty JSON to <file>.bak before resetting on write, and commits updates via
+a same-directory temp file + flush + os.fsync + os.replace while preserving the
+target file mode (defaulting to 0600 for newly created files).
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+from typing import Any, Iterator
+
+
+def default_state_file() -> str:
+    explicit = os.environ.get("BARISTA_STATE_FILE", "").strip()
+    if explicit:
+        return explicit
+    config_dir = (
+        os.environ.get("BARISTA_CONFIG_DIR", "").strip()
+        or os.environ.get("CONFIG_DIR", "").strip()
+        or os.path.expanduser("~/.config/sketchybar")
+    )
+    return str(Path(config_dir) / "state.json")
+
+
+def parse_key(raw_key: str) -> list[str]:
+    if not raw_key:
+        raise ValueError("key must not be empty")
+    parts = raw_key.split(".")
+    if any(not part for part in parts):
+        raise ValueError(f"invalid dotted key: {raw_key!r}")
+    return parts
+
+
+def parse_json_arg(raw: str, label: str) -> Any:
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON for {label}: {exc}") from exc
+
+
+def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in patch.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = deep_merge(existing, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def atomic_write_bytes(target: Path, payload: bytes, mode: int) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target.parent),
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def serialize_json(data: dict[str, Any]) -> bytes:
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+@contextmanager
+def exclusive_lock(target: Path) -> Iterator[None]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = Path(f"{target}.lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def read_for_write(target: Path) -> tuple[dict[str, Any], int, bool]:
+    """Return (data, mode, recovered_from_corrupt) while holding the write lock."""
+    try:
+        file_stat = target.stat()
+    except FileNotFoundError:
+        return {}, 0o600, False
+
+    mode = stat.S_IMODE(file_stat.st_mode)
+    raw = target.read_bytes()
+    if not raw.strip():
+        return {}, mode, False
+
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        reason = str(exc)
+    else:
+        if isinstance(decoded, dict):
+            return decoded, mode, False
+        reason = "top-level JSON value must be an object"
+
+    backup_path = Path(f"{target}.bak")
+    atomic_write_bytes(backup_path, raw, 0o600)
+    print(
+        f"barista-state: backed up unreadable state ({reason}) to {backup_path}",
+        file=sys.stderr,
+    )
+    return {}, mode, True
+
+
+def cmd_get(target: Path, args: argparse.Namespace) -> int:
+    parts = parse_key(args.key)
+    has_default = args.default is not None
+    default_value = parse_json_arg(args.default, "--default") if has_default else None
+
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        if has_default:
+            print(json.dumps(default_value, ensure_ascii=False))
+            return 0
+        return 1
+
+    if not raw.strip():
+        data: Any = {}
+    else:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(f"barista-state: cannot read {target}: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(data, dict):
+            print(
+                f"barista-state: cannot read {target}: top-level JSON value must be an object",
+                file=sys.stderr,
+            )
+            return 1
+
+    cursor: Any = data
+    for part in parts:
+        if isinstance(cursor, dict) and part in cursor:
+            cursor = cursor[part]
+        else:
+            if has_default:
+                print(json.dumps(default_value, ensure_ascii=False))
+                return 0
+            return 1
+
+    print(json.dumps(cursor, ensure_ascii=False))
+    return 0
+
+
+def cmd_set(target: Path, args: argparse.Namespace) -> int:
+    parts = parse_key(args.key)
+    value = args.value if args.string else parse_json_arg(args.value, "value")
+    with exclusive_lock(target):
+        data, mode, _ = read_for_write(target)
+        cursor = data
+        for part in parts[:-1]:
+            child = cursor.get(part)
+            if not isinstance(child, dict):
+                child = {}
+                cursor[part] = child
+            cursor = child
+        cursor[parts[-1]] = value
+        atomic_write_bytes(target, serialize_json(data), mode)
+    return 0
+
+
+def cmd_delete(target: Path, args: argparse.Namespace) -> int:
+    parts = parse_key(args.key)
+    if not target.parent.exists():
+        return 0
+    with exclusive_lock(target):
+        data, mode, recovered = read_for_write(target)
+        cursor: Any = data
+        for part in parts[:-1]:
+            if not isinstance(cursor, dict) or part not in cursor:
+                if recovered:
+                    atomic_write_bytes(target, serialize_json(data), mode)
+                return 0
+            cursor = cursor[part]
+        if isinstance(cursor, dict) and parts[-1] in cursor:
+            del cursor[parts[-1]]
+            atomic_write_bytes(target, serialize_json(data), mode)
+        elif recovered:
+            atomic_write_bytes(target, serialize_json(data), mode)
+    return 0
+
+
+def cmd_merge(target: Path, args: argparse.Namespace) -> int:
+    if args.stdin and args.payload is not None:
+        raise ValueError("pass either a JSON object argument or --stdin, not both")
+    if not args.stdin and args.payload is None:
+        raise ValueError("a JSON object argument or --stdin is required")
+    raw_patch = sys.stdin.read() if args.stdin else args.payload
+    patch = parse_json_arg(raw_patch, "merge payload")
+    if not isinstance(patch, dict):
+        raise ValueError("merge payload must be a JSON object")
+    with exclusive_lock(target):
+        data, mode, _ = read_for_write(target)
+        merged = deep_merge(data, patch)
+        atomic_write_bytes(target, serialize_json(merged), mode)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="barista-state",
+        description="Atomically read and update Barista JSON state files.",
+    )
+    parser.add_argument(
+        "-f",
+        "--file",
+        default=default_state_file(),
+        help="Path to state JSON file (default: BARISTA_STATE_FILE or ~/.config/sketchybar/state.json)",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    get_parser = subparsers.add_parser("get", help="Read a dotted key as JSON")
+    get_parser.add_argument("key", help="Dotted key path")
+    get_parser.add_argument(
+        "--default",
+        default=None,
+        help="JSON value returned when the file or key is absent",
+    )
+
+    set_parser = subparsers.add_parser("set", help="Set a dotted key to a JSON value")
+    set_parser.add_argument(
+        "--string",
+        action="store_true",
+        help="Store the raw argument as a JSON string instead of parsing JSON",
+    )
+    set_parser.add_argument("key", help="Dotted key path")
+    set_parser.add_argument("value", help="JSON value (or raw string with --string)")
+
+    delete_parser = subparsers.add_parser("delete", help="Delete a dotted key if present")
+    delete_parser.add_argument("key", help="Dotted key path")
+
+    merge_parser = subparsers.add_parser("merge", help="Deep-merge a JSON object into state")
+    merge_parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help="Read the JSON object from standard input",
+    )
+    merge_parser.add_argument("payload", nargs="?", help="JSON object string to merge")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    target = Path(args.file).expanduser()
+    try:
+        if args.command == "get":
+            return cmd_get(target, args)
+        if args.command == "set":
+            return cmd_set(target, args)
+        if args.command == "delete":
+            return cmd_delete(target, args)
+        if args.command == "merge":
+            return cmd_merge(target, args)
+    except ValueError as exc:
+        print(f"barista-state: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"barista-state: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

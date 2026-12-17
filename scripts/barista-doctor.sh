@@ -25,7 +25,7 @@ Usage: $0 [--fix] [--report] [--onboard] [--offline] [--config-dir <path>] [--st
 
 Checks:
   - sketchybar/yabai/skhd availability and running status
-  - runtime backend and TUI fallback readiness
+  - runtime backend and CLI fallback readiness
   - resolved fonts for icon/text/number families
   - launch agent presence/loading
   - wrapper paths
@@ -296,16 +296,9 @@ check_runtime_backend() {
     lua)
       log_ok "Runtime backend pinned to Lua-only mode"
       if [ -x "$CONFIG_DIR/bin/barista" ]; then
-        log_ok "TUI available for Lua-only debugging"
+        log_ok "barista CLI available for Lua-only workflows"
       else
         log_warn "Lua-only runtime selected but bin/barista is missing"
-      fi
-      if [ -x "$CONFIG_DIR/scripts/install-tui.sh" ]; then
-        if "$CONFIG_DIR/scripts/install-tui.sh" --check >/dev/null 2>&1; then
-          log_ok "TUI Python dependencies are installed"
-        else
-          log_warn "TUI Python dependencies missing; run scripts/install-tui.sh --yes"
-        fi
       fi
       ;;
     auto|"")
@@ -390,7 +383,6 @@ check_script_permissions() {
     "$CONFIG_DIR/scripts/space_action.sh"
     "$CONFIG_DIR/scripts/yabai_control.sh"
     "$CONFIG_DIR/scripts/install.sh"
-    "$CONFIG_DIR/scripts/install-tui.sh"
   )
   for script in "${scripts[@]}"; do
     if [ ! -e "$script" ]; then

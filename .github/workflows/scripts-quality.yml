@@ -4,13 +4,17 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   scripts:
     # Keep the minimum Python 3.9 check on an image with a published x64 build.
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install shell tools
         run: |
@@ -19,20 +23,15 @@ jobs:
           sudo ln -sf /usr/bin/lua5.4 /usr/local/bin/lua
 
       - name: Set up Python 3.9
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.9"
 
-      - name: Install minimum TUI dependencies
+      - name: Configure Python 3.9
         run: |
           python_bin="$(command -v python3)"
           "$python_bin" -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
           echo "BARISTA_PYTHON=$python_bin" >> "$GITHUB_ENV"
-          "$python_bin" -m pip install --disable-pip-version-check \
-            "textual==0.52.1" \
-            "pydantic==2.0.0" \
-            "pyyaml==6.0.0"
-          BARISTA_PYTHON="$python_bin" scripts/install-tui.sh --check
 
       - name: Install shfmt
         run: |

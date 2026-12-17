@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Barista - Unified CLI & SketchyBar Configuration TUI
+Barista - Unified CLI for SketchyBar & Yabai
 
 Usage:
-    barista                        # Launch interactive TUI
+    barista help                   # Show CLI commands (interactive TUI retired)
     barista status [--json]        # Inspect live Yabai + Barista status
     barista spaces [--json]        # List spaces, saved modes, UUIDs, locks
     barista windows [--json]       # List windows, layers, app defaults
@@ -26,14 +26,14 @@ import sys
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_DIR = SCRIPT_DIR.parent
-sys.path.insert(0, str(REPO_DIR))
 
-USAGE = """Usage: barista [command] [args...]
+USAGE = """Usage: barista <command> [args...]
 
-When invoked with no arguments (or `tui` / `--config`), launches the interactive TUI.
+The interactive Python TUI has been retired; use Barista.app
+(bin/open_control_panel.sh) or edit state with bin/barista-state.
 
 Agent & Power-User CLI Commands:
-  tui [--config <path>]                  Launch interactive configuration TUI
+  tui                                    Retired; prints migration note
   status [--json]                        Show live Yabai + Barista space/window/policy status
   spaces [--json]                        List live spaces with layout, saved mode, UUID, and lock state
   windows [--json]                       List live windows with space, layer, floating, and app-default state
@@ -331,27 +331,23 @@ def run_cli(argv):
     return 1
 
 
-def launch_tui(args):
-    # Homebrew points python3 at each new release with no packages installed,
-    # so the TUI runs from the environment install-tui.sh creates when it exists.
-    venv_dir = REPO_DIR / ".venv"
-    venv_python = venv_dir / "bin" / "python"
-    if venv_python.exists() and Path(sys.prefix).resolve() != venv_dir.resolve():
-        os.execv(str(venv_python), [str(venv_python), str(Path(__file__).resolve()), *args])
-    if args and args[0] in ("tui", "--tui"):
-        sys.argv = [sys.argv[0], *args[1:]]
-    try:
-        from tui.app import main
-    except ImportError as error:
-        print(f"barista: the TUI needs {error.name or 'its dependencies'} for {sys.executable}.\n"
-              f"Install them with: {REPO_DIR / 'scripts' / 'install-tui.sh'} --venv", file=sys.stderr)
-        sys.exit(1)
-    main()
+def handle_retired_tui(args):
+    if args and args[0] in ("--version", "-v"):
+        print("barista 2.0.0")
+        sys.exit(0)
+    print(
+        "barista: the interactive Python TUI has been retired.\n"
+        f"Use Barista.app ({REPO_DIR / 'bin' / 'open_control_panel.sh'}) or "
+        f"{REPO_DIR / 'bin' / 'barista-state'} to edit state.json "
+        "(run `barista help` for CLI commands).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args or args[0] in ("tui", "--tui", "--config", "-c", "--version", "-v"):
-        launch_tui(args)
+        handle_retired_tui(args)
     else:
         sys.exit(run_cli(args))

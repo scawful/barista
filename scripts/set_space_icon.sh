@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${BARISTA_CONFIG_DIR:-$HOME/.config/sketchybar}"
 STATE_FILE="$CONFIG_DIR/state.json"
+STATE_BIN="${BARISTA_STATE_BIN:-$SCRIPT_DIR/../bin/barista-state}"
+if [[ ! -x "$STATE_BIN" && -x "$CONFIG_DIR/bin/barista-state" ]]; then
+  STATE_BIN="$CONFIG_DIR/bin/barista-state"
+fi
 
 usage() {
   echo "Usage: set_space_icon.sh <space> <glyph|none>" >&2
@@ -16,41 +21,14 @@ if [[ -z "$space" || -z "$glyph" ]]; then
   exit 1
 fi
 
-mkdir -p "$CONFIG_DIR"
-
-python3 - "$STATE_FILE" "$space" "$glyph" <<'PY'
-import json
-import os
-import sys
-
-state_file = sys.argv[1]
-space = str(sys.argv[2])
-glyph = sys.argv[3]
-
-try:
-    with open(state_file, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-except Exception:
-    data = {}
-
-if not isinstance(data, dict):
-    data = {}
-
-space_icons = data.get("space_icons")
-if not isinstance(space_icons, dict):
-    space_icons = {}
-
-if glyph.lower() in ("none", "null", ""):
-    space_icons.pop(space, None)
-else:
-    space_icons[space] = glyph
-
-data["space_icons"] = space_icons
-
-os.makedirs(os.path.dirname(state_file), exist_ok=True)
-with open(state_file, "w", encoding="utf-8") as fh:
-    json.dump(data, fh, indent=2, ensure_ascii=False)
-PY
+case "$glyph" in
+  [Nn][Oo][Nn][Ee]|[Nn][Uu][Ll][Ll]|"")
+    "$STATE_BIN" --file "$STATE_FILE" delete "space_icons.$space"
+    ;;
+  *)
+    "$STATE_BIN" --file "$STATE_FILE" set --string "space_icons.$space" -- "$glyph"
+    ;;
+esac
 
 if command -v sketchybar >/dev/null 2>&1; then
   sketchybar --trigger space_mode_refresh >/dev/null 2>&1 || true

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${BARISTA_CONFIG_DIR:-$HOME/.config/sketchybar}"
 STATE_FILE="$CONFIG_DIR/state.json"
+STATE_BIN="${BARISTA_STATE_BIN:-$SCRIPT_DIR/../bin/barista-state}"
+if [[ ! -x "$STATE_BIN" && -x "$CONFIG_DIR/bin/barista-state" ]]; then
+  STATE_BIN="$CONFIG_DIR/bin/barista-state"
+fi
 
 usage() {
   cat <<'USAGE' >&2
@@ -238,32 +243,15 @@ if [[ ${#updates[@]} -eq 0 ]]; then
   exit 1
 fi
 
-mkdir -p "$CONFIG_DIR"
-
-python3 - "$STATE_FILE" "${updates[@]}" <<'PY'
+patch="$(
+  python3 - "${updates[@]}" <<'PY'
 import json
-import os
 import sys
 
-state_file = sys.argv[1]
-args = sys.argv[2:]
-
+args = sys.argv[1:]
 if len(args) % 3 != 0:
     print("Invalid update payload", file=sys.stderr)
     sys.exit(1)
-
-try:
-    with open(state_file, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-except Exception:
-    data = {}
-
-if not isinstance(data, dict):
-    data = {}
-
-appearance = data.get("appearance")
-if not isinstance(appearance, dict):
-    appearance = {}
 
 def parse_value(kind, value):
     if kind == "int":
@@ -272,6 +260,7 @@ def parse_value(kind, value):
         return float(value)
     return value
 
+appearance = {}
 for i in range(0, len(args), 3):
     key, kind, value = args[i:i + 3]
     try:
@@ -280,12 +269,11 @@ for i in range(0, len(args), 3):
         print(f"Invalid value for {key}: {value}", file=sys.stderr)
         sys.exit(1)
 
-data["appearance"] = appearance
-
-os.makedirs(os.path.dirname(state_file), exist_ok=True)
-with open(state_file, "w", encoding="utf-8") as fh:
-    json.dump(data, fh, indent=2, ensure_ascii=False)
+print(json.dumps({"appearance": appearance}, ensure_ascii=False))
 PY
+)"
+
+printf '%s\n' "$patch" | "$STATE_BIN" --file "$STATE_FILE" merge --stdin
 
 if command -v sketchybar >/dev/null 2>&1; then
   sketchybar --reload >/dev/null 2>&1 || true

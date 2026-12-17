@@ -1,5 +1,10 @@
 # Barista TUI Configuration Guide
 
+> **Retired:** The interactive Python Textual TUI (`tui/`) has been removed.
+> Use `Barista.app` (`bin/open_control_panel.sh`) for the GUI, `bin/barista-state`
+> for atomic locked edits to `state.json`, or `bin/barista help` for CLI commands.
+> The notes below are retained as historical reference for manual fallback.
+
 The `barista` command provides a terminal-based user interface (TUI) for
 configuring your SketchyBar status bar. No compilation is required; it works on
 machines with Python 3.9 or newer.

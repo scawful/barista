@@ -98,7 +98,7 @@ WORKFLOW_POLICY_VALIDATORS = {
 def update(path, operation, values):
     path = Path(path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Match tui.config._config_lock without importing its UI dependencies.
+    # Serialize concurrent writers with one per-user lock file per canonical path.
     # Canonical paths make symlinked config directories share the same lock.
     lock_root = Path(tempfile.gettempdir()) / f"barista-config-locks-{os.getuid()}"
     lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -7,6 +7,7 @@
 bin/*
 !bin/*.sh
 !bin/barista-debug
+!bin/barista-state
 !bin/barista-update
 !bin/install-launch-agent
 !bin/afs-approvals-review
@@ -52,6 +53,7 @@ imgui.ini
 
 # User configuration (should not be committed)
 state.json
+state.json.lock
 local.json
 barista_config.lua
 component_settings.json

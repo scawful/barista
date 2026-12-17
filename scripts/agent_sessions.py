@@ -27,6 +27,15 @@ Usage:
                                     card never waits on the bar's refresh
   agent_sessions.py focus <target>  jump to a session (app:<bundle>,
                                     pid:<pid>, cursor:<path>, agy:<id>, tmux:<name>)
+
+Environment:
+  BARISTA_AGENT_SESSION_ROOTS       optional `os.pathsep`-delimited (`:`) list
+                                    of discovery roots overriding the defaults
+                                    under BARISTA_AGENTS_HOME/HOME when set.
+                                    Each entry may be `kind=path` (`codex`,
+                                    `claude`, `cursor`, `agy`/`antigravity`,
+                                    `runs`) or a plain `path` auto-detected
+                                    from its on-disk layout.
 """
 
 from __future__ import annotations
@@ -79,6 +88,15 @@ TEXT = "0xffcdd6f4"
 NEEDS = "0xfff38ba8"
 CODEX_QUESTION = b'"request_user_input_async"'
 USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*(?:</user_query>|$)", re.S)
+SESSION_ROOT_KINDS = ("codex", "claude", "cursor", "agy", "runs")
+SESSION_ROOT_ALIASES = {
+    "codex": "codex",
+    "claude": "claude",
+    "cursor": "cursor",
+    "agy": "agy",
+    "antigravity": "agy",
+    "runs": "runs",
+}
 
 
 
@@ -190,33 +208,174 @@ def recent_day_dirs(root: Path, now: float, days: int) -> list[Path]:
     return dirs
 
 
-def codex_threads(paths: list[str]) -> dict[str, tuple[bool, str]]:
+def _looks_like_codex_sessions(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    try:
+        return any(child.is_dir() and len(child.name) == 4 and child.name.isdigit()
+                   for child in path.iterdir())
+    except OSError:
+        return False
+
+
+def _looks_like_claude_sessions(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    try:
+        return any("pid" in read_json(child) for child in path.glob("*.json"))
+    except OSError:
+        return False
+
+
+def _looks_like_cursor_projects(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    if (path / "agent-transcripts").is_dir():
+        return True
+    try:
+        return any(child.is_dir() and (child / "agent-transcripts").is_dir()
+                   for child in path.iterdir())
+    except OSError:
+        return False
+
+
+def _looks_like_runs_dir(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    try:
+        return any(child.is_file() and not child.name.endswith(".tmp") and "run_id" in read_json(child)
+                   for child in path.glob("*.json"))
+    except OSError:
+        return False
+
+
+def detect_session_root_kinds(path: Path) -> list[str]:
+    if not path.is_dir():
+        return []
+    kinds: list[str] = []
+    if (path / "conversation_summaries.db").is_file():
+        kinds.append("agy")
+    projects = path / "projects"
+    if (projects.is_dir() and (path.name == ".cursor" or _looks_like_cursor_projects(projects))) \
+            or _looks_like_cursor_projects(path):
+        kinds.append("cursor")
+    if path.name == ".codex" or any(path.glob("state_*.sqlite")) \
+            or _looks_like_codex_sessions(path) or _looks_like_codex_sessions(path / "sessions"):
+        kinds.append("codex")
+    if path.name == ".claude" or _looks_like_claude_sessions(path) \
+            or _looks_like_claude_sessions(path / "sessions"):
+        kinds.append("claude")
+    if _looks_like_runs_dir(path):
+        kinds.append("runs")
+    return kinds
+
+
+def parse_session_roots(raw: str | None = None) -> dict[str, list[Path]] | None:
+    if raw is None:
+        raw = os.environ.get("BARISTA_AGENT_SESSION_ROOTS")
+    if not raw:
+        return None
+    entries = [part.strip() for part in raw.split(os.pathsep) if part.strip()]
+    if not entries:
+        return None
+    roots: dict[str, list[Path]] = {kind: [] for kind in SESSION_ROOT_KINDS}
+    seen: dict[str, set[str]] = {kind: set() for kind in SESSION_ROOT_KINDS}
+
+    def add(kind: str, path: Path) -> None:
+        try:
+            key = str(path.resolve(strict=False))
+        except OSError:
+            key = str(path)
+        if key not in seen[kind]:
+            seen[kind].add(key)
+            roots[kind].append(path)
+
+    for entry in entries:
+        if "=" in entry:
+            prefix, _, remainder = entry.partition("=")
+            canonical = SESSION_ROOT_ALIASES.get(prefix.strip().lower())
+            if canonical and remainder.strip():
+                add(canonical, Path(remainder.strip()).expanduser())
+                continue
+        path = Path(entry).expanduser()
+        detected = detect_session_root_kinds(path)
+        if not detected and "=" in entry and not path.exists():
+            prefix = entry.partition("=")[0].strip()
+            if prefix and prefix.replace("_", "").replace("-", "").isalnum():
+                print(f"agent_sessions: ignoring unknown session root kind: {prefix}", file=sys.stderr)
+                continue
+        for kind in detected:
+            add(kind, path)
+    return roots
+
+
+def session_roots(kind: str) -> list[Path]:
+    configured = parse_session_roots()
+    if configured is not None:
+        return configured.get(kind, [])
+    defaults = {
+        "codex": HOME / ".codex",
+        "claude": HOME / ".claude",
+        "cursor": HOME / ".cursor" / "projects",
+        "agy": antigravity_root(),
+        "runs": runs_root(),
+    }
+    return [defaults[kind]]
+
+
+def _codex_layout(root: Path) -> tuple[Path, Path]:
+    if (root / "sessions").is_dir() or (root.name == ".codex" and not _looks_like_codex_sessions(root)):
+        return root / "sessions", root
+    state_dir = root.parent if root.name == "sessions" and any(root.parent.glob("state_*.sqlite")) else root
+    return root, state_dir
+
+
+def codex_threads(paths: list[str], base_dirs: list[Path] | None = None) -> dict[str, tuple[bool, str]]:
+    if not paths:
+        return {}
+
     def version(path: Path) -> int:
         suffix = path.stem.removeprefix("state_")
         return int(suffix) if suffix.isdigit() else -1
-    databases = sorted((HOME / ".codex").glob("state_*.sqlite"), key=version)
-    if not databases:
-        return {}
-    rows = sqlite_rows(databases[-1],
-                       "select rollout_path, archived, coalesce(name, '') from threads "
-                       f"where rollout_path in ({placeholders(paths)})", paths)
-    return {path: (bool(archived), name) for path, archived, name in rows}
+
+    dirs = [HOME / ".codex"] if base_dirs is None else base_dirs
+    results: dict[str, tuple[bool, str]] = {}
+    seen_dirs: set[str] = set()
+    for base_dir in dirs:
+        key = str(base_dir.resolve(strict=False))
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        databases = sorted(base_dir.glob("state_*.sqlite"), key=version)
+        if not databases:
+            continue
+        rows = sqlite_rows(databases[-1],
+                           "select rollout_path, archived, coalesce(name, '') from threads "
+                           f"where rollout_path in ({placeholders(paths)})", paths)
+        for path, archived, name in rows:
+            results.setdefault(path, (bool(archived), name))
+    return results
 
 
 def codex_sessions(now: float) -> list[dict]:
     recent = []
-    for day in recent_day_dirs(HOME / ".codex" / "sessions", now, CODEX_SCAN_DAYS):
-        for path in day.glob("*.jsonl"):
-            try:
-                idle = now - path.stat().st_mtime
-            except OSError:
-                continue
-            if idle <= NEEDS_SECONDS:
-                question = codex_question(path)
-                if idle <= ACTIVE_SECONDS or question:
-                    recent.append((path, idle, question))
-    threads = codex_threads([str(path) for path, _, _ in recent])
+    state_dirs: list[Path] = []
+    for root in session_roots("codex"):
+        sessions_dir, state_dir = _codex_layout(root)
+        state_dirs.append(state_dir)
+        for day in recent_day_dirs(sessions_dir, now, CODEX_SCAN_DAYS):
+            for path in day.glob("*.jsonl"):
+                try:
+                    idle = now - path.stat().st_mtime
+                except OSError:
+                    continue
+                if idle <= NEEDS_SECONDS:
+                    question = codex_question(path)
+                    if idle <= ACTIVE_SECONDS or question:
+                        recent.append((path, idle, question))
+    threads = codex_threads([str(path) for path, _, _ in recent], base_dirs=state_dirs)
     sessions = []
+    seen_ids: set[str] = set()
     for path, idle, question in recent:
         archived, name = threads.get(str(path), (False, ""))
         if archived:
@@ -224,9 +383,13 @@ def codex_sessions(now: float) -> list[dict]:
         meta = first_json_line(path).get("payload") or {}
         if meta.get("thread_source") == "subagent":
             continue
+        session_id = f"codex:{path.stem}"
+        if session_id in seen_ids:
+            continue
+        seen_ids.add(session_id)
         cwd = meta.get("cwd") or ""
         sessions.append({
-            "id": f"codex:{path.stem}",
+            "id": session_id,
             "tool": "codex",
             "title": name or Path(cwd).name or "session",
             "detail": age(idle),
@@ -243,14 +406,16 @@ def codex_sessions(now: float) -> list[dict]:
 def codex_quota(now: float) -> dict | None:
     """Use the latest dated plan event, including a resumed chat in an older folder."""
     modified = []
-    for day in recent_day_dirs(HOME / ".codex" / "sessions", now, CODEX_SCAN_DAYS):
-        for path in day.glob("*.jsonl"):
-            try:
-                stamp = path.stat().st_mtime
-            except OSError:
-                continue
-            if now - stamp <= 3600:
-                modified.append((stamp, path))
+    for root in session_roots("codex"):
+        sessions_dir, _ = _codex_layout(root)
+        for day in recent_day_dirs(sessions_dir, now, CODEX_SCAN_DAYS):
+            for path in day.glob("*.jsonl"):
+                try:
+                    stamp = path.stat().st_mtime
+                except OSError:
+                    continue
+                if now - stamp <= 3600:
+                    modified.append((stamp, path))
     newest = None
     for stamp, path in sorted(modified, reverse=True)[:8]:
         try:
@@ -359,21 +524,30 @@ def claude_desktop_records(session_ids: set[str]) -> dict[str, dict]:
 
 def claude_sessions(now: float) -> list[dict]:
     live = []
-    for path in (HOME / ".claude" / "sessions").glob("*.json"):
-        data = read_json(path)
-        pid = data.get("pid")
-        # os.kill(0) and os.kill(-1) succeed, and bool is an int.
-        if type(pid) is int and pid > 0 and pid_alive(pid):
-            if not isinstance(data.get("sessionId"), str):
-                data["sessionId"] = None
-            live.append(data)
+    for root in session_roots("claude"):
+        sessions_dir = root / "sessions" if (root / "sessions").is_dir() or root.name == ".claude" else root
+        for path in sessions_dir.glob("*.json"):
+            data = read_json(path)
+            pid = data.get("pid")
+            # os.kill(0) and os.kill(-1) succeed, and bool is an int.
+            if type(pid) is int and pid > 0 and pid_alive(pid):
+                if not isinstance(data.get("sessionId"), str):
+                    data["sessionId"] = None
+                live.append(data)
+    if not live:
+        return []
     records = claude_desktop_records({data["sessionId"] for data in live} - {None})
     sessions = []
+    seen_ids: set[str] = set()
     for data in live:
         pid = data["pid"]
         record = records.get(data.get("sessionId")) or {}
         if record.get("isArchived"):
             continue
+        session_id = f"claude:{data.get('sessionId') or pid}"
+        if session_id in seen_ids:
+            continue
+        seen_ids.add(session_id)
         desktop = data.get("entrypoint") == "claude-desktop"
         updated_ms = data.get("updatedAt")
         updated = updated_ms / 1000 if isinstance(updated_ms, (int, float)) else 0
@@ -381,7 +555,7 @@ def claude_sessions(now: float) -> list[dict]:
         waiting = status == "waiting"
         cwd = data.get("cwd") or ""
         sessions.append({
-            "id": f"claude:{data.get('sessionId') or pid}",
+            "id": session_id,
             "tool": "claude",
             "title": (record.get("title") or data.get("name")
                       or Path(cwd).name or "session"),
@@ -431,32 +605,41 @@ def cursor_composers(ids: list[str]) -> dict[str, tuple[bool, str]]:
 
 
 def cursor_sessions(now: float) -> list[dict]:
-    projects = HOME / ".cursor" / "projects"
-    if not projects.is_dir():
-        return []
     recent = []
-    for project in projects.iterdir():
-        transcripts = project / "agent-transcripts"
-        if not transcripts.is_dir():
+    for root in session_roots("cursor"):
+        projects = root / "projects" if (root / "projects").is_dir() or root.name == ".cursor" else root
+        if not projects.is_dir():
             continue
-        for path in list(transcripts.glob("*.jsonl")) + list(transcripts.glob("*/*.jsonl")):
-            try:
-                idle = now - path.stat().st_mtime
-            except OSError:
+        project_dirs = [projects] if (projects / "agent-transcripts").is_dir() else list(projects.iterdir())
+        for project in project_dirs:
+            transcripts = project / "agent-transcripts"
+            if not transcripts.is_dir():
                 continue
-            if idle <= NEEDS_SECONDS:
-                question = cursor_plan(path)
-                if idle <= ACTIVE_SECONDS or question:
-                    recent.append((project, path, idle, question))
+            for path in list(transcripts.glob("*.jsonl")) + list(transcripts.glob("*/*.jsonl")):
+                try:
+                    idle = now - path.stat().st_mtime
+                except OSError:
+                    continue
+                if idle <= NEEDS_SECONDS:
+                    question = cursor_plan(path)
+                    if idle <= ACTIVE_SECONDS or question:
+                        recent.append((project, path, idle, question))
+    if not recent:
+        return []
     composers = cursor_composers([path.stem for _, path, _, _ in recent])
     sessions = []
+    seen_ids: set[str] = set()
     for project, path, idle, question in recent:
         archived, name = composers.get(path.stem, (False, ""))
         if archived:
             continue
+        session_id = f"cursor:{path.stem}"
+        if session_id in seen_ids:
+            continue
+        seen_ids.add(session_id)
         root = decode_project(project.name)
         sessions.append({
-            "id": f"cursor:{path.stem}",
+            "id": session_id,
             "tool": "cursor",
             "title": name or cursor_title(path) or Path(root).name or project.name,
             "detail": age(idle),
@@ -519,8 +702,8 @@ def shutil_which(name: str) -> str:
 
 
 def managed_run_sessions(now: float) -> list[dict]:
-    root = runs_root()
-    if not root.is_dir():
+    roots = [root for root in session_roots("runs") if root.is_dir()]
+    if not roots:
         return []
     alive_tmux = live_tmux_sessions()
     provider_tool = {
@@ -532,66 +715,72 @@ def managed_run_sessions(now: float) -> list[dict]:
         "local": "local",
     }
     sessions = []
-    for path in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if not path.is_file() or path.suffix != ".json" or path.name.endswith(".tmp"):
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict) or not data.get("run_id"):
-            continue
-        status = str(data.get("status") or "")
-        needs = str(data.get("needs") or "").strip()
-        tmux_name = str(data.get("tmux") or "")
-        tmux_on = bool(tmux_name and tmux_name in alive_tmux)
-        updated = parse_agy_time(str(data.get("updated_at") or ""))
-        if updated <= 0:
-            try:
-                updated = path.stat().st_mtime
-            except OSError:
-                updated = 0.0
-        idle = max(0, int(now - updated)) if updated else 0
-        if status in ("working", "waiting") and tmux_name and not tmux_on and idle > 5:
-            status = "done"
-            needs = ""
-        if status not in ("working", "waiting"):
-            if needs and idle <= NEEDS_SECONDS:
-                pass
-            elif idle > ACTIVE_SECONDS:
+    seen_ids: set[str] = set()
+    for root in roots:
+        for path in sorted(root.iterdir(), key=mtime, reverse=True):
+            if not path.is_file() or path.suffix != ".json" or path.name.endswith(".tmp"):
                 continue
-        provider = str(data.get("provider") or "agy-sdk")
-        tool = provider_tool.get(provider, "agy")
-        model = str(data.get("model") or "")
-        if status == "waiting":
-            detail = needs or "waiting"
-        elif provider == "agy-sdk":
-            detail = f"sdk · {model or 'gemini'}"
-        elif provider == "local":
-            detail = f"local · {model or str(data.get('backend') or 'lmstudio')}"
-        elif status == "done":
-            detail = "done"
-        elif status == "failed":
-            detail = "failed"
-        else:
-            detail = f"tmux · {age(idle)}"
-        cwd = str(data.get("cwd") or "")
-        log_path = str(data.get("log_path") or "")
-        target = f"tmux:{tmux_name}" if tmux_on else TOOLS[tool]["open"]
-        sessions.append({
-            "id": f"run:{data['run_id']}",
-            "tool": tool,
-            "title": clip(str(data.get("title") or data["run_id"]), 60),
-            "detail": detail,
-            "target": target,
-            "cwd": cwd,
-            "path": log_path if (log_path and Path(log_path).is_file()) else cwd,
-            "idle": idle,
-            "working": status == "working",
-            "needs": needs if status == "waiting" else "",
-            "run_id": str(data["run_id"]),
-            "tmux": tmux_name,
-        })
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or not data.get("run_id"):
+                continue
+            session_id = f"run:{data['run_id']}"
+            if session_id in seen_ids:
+                continue
+            status = str(data.get("status") or "")
+            needs = str(data.get("needs") or "").strip()
+            tmux_name = str(data.get("tmux") or "")
+            tmux_on = bool(tmux_name and tmux_name in alive_tmux)
+            updated = parse_agy_time(str(data.get("updated_at") or ""))
+            if updated <= 0:
+                try:
+                    updated = path.stat().st_mtime
+                except OSError:
+                    updated = 0.0
+            idle = max(0, int(now - updated)) if updated else 0
+            if status in ("working", "waiting") and tmux_name and not tmux_on and idle > 5:
+                status = "done"
+                needs = ""
+            if status not in ("working", "waiting"):
+                if needs and idle <= NEEDS_SECONDS:
+                    pass
+                elif idle > ACTIVE_SECONDS:
+                    continue
+            provider = str(data.get("provider") or "agy-sdk")
+            tool = provider_tool.get(provider, "agy")
+            model = str(data.get("model") or "")
+            if status == "waiting":
+                detail = needs or "waiting"
+            elif provider == "agy-sdk":
+                detail = f"sdk · {model or 'gemini'}"
+            elif provider == "local":
+                detail = f"local · {model or str(data.get('backend') or 'lmstudio')}"
+            elif status == "done":
+                detail = "done"
+            elif status == "failed":
+                detail = "failed"
+            else:
+                detail = f"tmux · {age(idle)}"
+            cwd = str(data.get("cwd") or "")
+            log_path = str(data.get("log_path") or "")
+            target = f"tmux:{tmux_name}" if tmux_on else TOOLS[tool]["open"]
+            seen_ids.add(session_id)
+            sessions.append({
+                "id": session_id,
+                "tool": tool,
+                "title": clip(str(data.get("title") or data["run_id"]), 60),
+                "detail": detail,
+                "target": target,
+                "cwd": cwd,
+                "path": log_path if (log_path and Path(log_path).is_file()) else cwd,
+                "idle": idle,
+                "working": status == "working",
+                "needs": needs if status == "waiting" else "",
+                "run_id": str(data["run_id"]),
+                "tmux": tmux_name,
+            })
     return sessions
 
 
@@ -752,8 +941,7 @@ def agy_workspace_cwd(raw_uris: str) -> str:
     return ""
 
 
-def antigravity_sessions(now: float) -> list[dict]:
-    root = antigravity_root()
+def _antigravity_sessions_from(root: Path, now: float) -> list[dict]:
     db_path = root / "conversation_summaries.db"
     if not db_path.is_file():
         return []
@@ -830,6 +1018,17 @@ def antigravity_sessions(now: float) -> list[dict]:
             "working": working,
             "needs": needs,
         })
+    return sessions
+
+
+def antigravity_sessions(now: float) -> list[dict]:
+    sessions: list[dict] = []
+    seen_ids: set[str] = set()
+    for root in session_roots("agy"):
+        for session in _antigravity_sessions_from(root, now):
+            if session["id"] not in seen_ids:
+                seen_ids.add(session["id"])
+                sessions.append(session)
     return sessions
 
 

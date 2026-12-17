@@ -71,6 +71,7 @@ class AgentSessionsTests(unittest.TestCase):
     def run_script(self, *arguments, extra_env=None):
         env = dict(os.environ, BARISTA_AGENTS_HOME=str(self.home), BARISTA_CONFIG_DIR=str(self.config),
                    BARISTA_AGENT_BADGES_FILE=str(self.home / "badges.json"))
+        env.pop("BARISTA_AGENT_SESSION_ROOTS", None)
         env.update(extra_env or {})
         result = subprocess.run([sys.executable, str(SCRIPT), *arguments], capture_output=True,
                                 text=True, env=env, check=False)
@@ -79,7 +80,10 @@ class AgentSessionsTests(unittest.TestCase):
 
     def load_module(self):
         os.environ["BARISTA_AGENTS_HOME"] = str(self.home)
+        prior_roots = os.environ.pop("BARISTA_AGENT_SESSION_ROOTS", None)
         self.addCleanup(os.environ.pop, "BARISTA_AGENTS_HOME", None)
+        if prior_roots is not None:
+            self.addCleanup(os.environ.__setitem__, "BARISTA_AGENT_SESSION_ROOTS", prior_roots)
         spec = importlib.util.spec_from_file_location("agent_sessions_under_test", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -402,6 +406,178 @@ class AgentSessionsTests(unittest.TestCase):
         self.run_script("badges")
         badges = json.loads((self.home / "badges.json").read_text(encoding="utf-8"))
         self.assertEqual(badges["needs"]["com.google.antigravity"], 1)
+
+    def _write_agy_db(self, root: Path, rows: list[tuple]) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(root / "conversation_summaries.db")) as db:
+            db.execute("""
+                create table conversation_summaries (
+                    conversation_id text, title text, preview text, status text,
+                    not_fully_idle integer, last_modified_time text, workspace_uris text,
+                    parent_conversation_id text, nesting_depth integer, killed integer
+                )
+            """)
+            db.executemany(
+                "insert into conversation_summaries values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            db.commit()
+
+    def test_session_roots_kind_prefixed_overrides_defaults(self):
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        today = dt.date.today()
+        alt = self.home / "alt-roots"
+
+        alt_agy = alt / "agy-store"
+        self._write_agy_db(alt_agy, [
+            ("conv-alt", "Alt Agy", "Running", "CASCADE_RUN_STATUS_RUNNING", 1,
+             now_iso, json.dumps(["file:///work/alpha"]), "", 0, 0),
+        ])
+        alt_codex = alt / "codex-store"
+        alt_rollout = alt_codex / "sessions" / f"{today:%Y}" / f"{today:%m}" / f"{today:%d}" / "rollout-alt.jsonl"
+        resets = int(time.time()) + 3600
+        write_jsonl(
+            alt_rollout,
+            {"type": "session_meta", "payload": {"cwd": "/work/beta", "thread_source": "user"}},
+            {"type": "event_msg", "payload": {"rate_limits": {
+                "primary": {"used_percent": 25.0, "window_minutes": 300, "resets_at": resets},
+            }}},
+        )
+        with contextlib.closing(sqlite3.connect(alt_codex / "state_2.sqlite")) as db:
+            db.execute("create table threads (rollout_path text, archived integer, name text)")
+            db.execute("insert into threads values (?, ?, ?)", (str(alt_rollout), 0, "Alt Codex"))
+            db.commit()
+
+        alt_claude = alt / "claude-store"
+        alt_claude.mkdir(parents=True)
+        (alt_claude / "session.json").write_text(json.dumps({
+            "pid": os.getpid(), "sessionId": "alt-cli", "name": "Alt Claude",
+            "cwd": "/work/gamma", "entrypoint": "cli", "status": "busy",
+            "updatedAt": int(time.time() * 1000),
+        }), encoding="utf-8")
+
+        alt_cursor = alt / "cursor-store"
+        write_jsonl(
+            alt_cursor / "proj-a" / "agent-transcripts" / "cur-alt.jsonl",
+            {"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>Alt Cursor</user_query>"}]}},
+        )
+
+        alt_runs = alt / "runs-store"
+        alt_runs.mkdir(parents=True)
+        (alt_runs / "run-1.json").write_text(json.dumps({
+            "run_id": "run-alt", "provider": "local", "backend": "lmstudio",
+            "model": "qwen", "status": "working", "title": "Alt Run",
+            "cwd": "/work/delta", "updated_at": now_iso,
+        }), encoding="utf-8")
+
+        roots_env = os.pathsep.join([
+            f"antigravity={alt_agy}",
+            f"codex={alt_codex}",
+            f"claude={alt_claude}",
+            f"cursor={alt_cursor}",
+            f"runs={alt_runs}",
+        ])
+        snap = json.loads(self.run_script("json", extra_env={"BARISTA_AGENT_SESSION_ROOTS": roots_env}).stdout)
+        self.assertEqual(snap["counts"], {"codex": 1, "claude": 1, "cursor": 1, "agy": 1, "local": 1})
+        by_id = {s["id"]: s["title"] for s in snap["sessions"]}
+        self.assertEqual(by_id, {
+            "agy:conv-alt": "Alt Agy",
+            "codex:rollout-alt": "Alt Codex",
+            "claude:alt-cli": "Alt Claude",
+            "cursor:cur-alt": "Alt Cursor",
+            "run:run-alt": "Alt Run",
+        })
+        self.assertEqual(snap["usage"]["codex"], "5h 75% left")
+
+    def test_session_roots_plain_paths_auto_detect_and_deduplicate(self):
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        today = dt.date.today()
+        alt = self.home / "plain-roots"
+
+        agy_dir = alt / "one"
+        self._write_agy_db(agy_dir, [
+            ("conv-plain", "Plain Agy", "", "CASCADE_RUN_STATUS_RUNNING", 1, now_iso, "[]", "", 0, 0),
+        ])
+        codex_sessions_dir = alt / "two" / "sessions"
+        write_jsonl(
+            codex_sessions_dir / f"{today:%Y}" / f"{today:%m}" / f"{today:%d}" / "rollout-plain.jsonl",
+            {"type": "session_meta", "payload": {"cwd": "/work/plain-codex", "thread_source": "user"}},
+        )
+        claude_dir = alt / "three"
+        claude_dir.mkdir(parents=True)
+        (claude_dir / "live.json").write_text(json.dumps({
+            "pid": os.getpid(), "sessionId": "plain-claude", "name": "Plain Claude",
+            "status": "idle", "updatedAt": int(time.time() * 1000),
+        }), encoding="utf-8")
+        cursor_dir = alt / "four"
+        write_jsonl(
+            cursor_dir / "proj-x" / "agent-transcripts" / "plain-cur.jsonl",
+            {"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>Plain Cursor</user_query>"}]}},
+        )
+        runs_dir = alt / "five"
+        runs_dir.mkdir(parents=True)
+        (runs_dir / "r.json").write_text(json.dumps({
+            "run_id": "plain-run", "provider": "local", "status": "working",
+            "title": "Plain Run", "updated_at": now_iso,
+        }), encoding="utf-8")
+        empty_dir = alt / "empty"
+        empty_dir.mkdir(parents=True)
+
+        roots_env = os.pathsep.join([
+            str(agy_dir),
+            str(agy_dir),
+            str(codex_sessions_dir),
+            str(claude_dir),
+            str(cursor_dir),
+            str(runs_dir),
+            str(empty_dir),
+            str(alt / "missing"),
+        ])
+        result = self.run_script("json", extra_env={"BARISTA_AGENT_SESSION_ROOTS": roots_env})
+        self.assertEqual(result.stderr, "")
+        snap = json.loads(result.stdout)
+        self.assertEqual(snap["counts"], {"codex": 1, "claude": 1, "cursor": 1, "agy": 1, "local": 1})
+        self.assertEqual(
+            {s["id"] for s in snap["sessions"]},
+            {"agy:conv-plain", "codex:rollout-plain", "claude:plain-claude", "cursor:plain-cur", "run:plain-run"},
+        )
+
+    def test_session_roots_multiple_same_kind_precedence_and_isolation(self):
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        first = self.home / "agy-first"
+        second = self.home / "agy-second"
+        self._write_agy_db(first, [
+            ("shared", "First Wins", "", "CASCADE_RUN_STATUS_RUNNING", 1, now_iso, "[]", "", 0, 0),
+            ("only-1", "Only First", "", "CASCADE_RUN_STATUS_RUNNING", 1, now_iso, "[]", "", 0, 0),
+        ])
+        self._write_agy_db(second, [
+            ("shared", "Second Loses", "", "CASCADE_RUN_STATUS_RUNNING", 1, now_iso, "[]", "", 0, 0),
+            ("only-2", "Only Second", "", "CASCADE_RUN_STATUS_RUNNING", 1, now_iso, "[]", "", 0, 0),
+        ])
+        roots_env = os.pathsep.join([f"agy={first}", f"agy={second}"])
+        snap = json.loads(self.run_script("json", extra_env={"BARISTA_AGENT_SESSION_ROOTS": roots_env}).stdout)
+        self.assertEqual(snap["counts"], {"codex": 0, "claude": 0, "cursor": 0, "agy": 3, "local": 0})
+        self.assertEqual(
+            {s["id"]: s["title"] for s in snap["sessions"]},
+            {"agy:shared": "First Wins", "agy:only-1": "Only First", "agy:only-2": "Only Second"},
+        )
+        self.assertIsNone(snap["codex_quota"])
+
+    def test_session_roots_blank_preserves_defaults_and_unknown_kind_warns(self):
+        for blank in ("", f"  {os.pathsep}  "):
+            snap = json.loads(self.run_script("json", extra_env={"BARISTA_AGENT_SESSION_ROOTS": blank}).stdout)
+            self.assertEqual(snap["counts"], {"codex": 1, "claude": 1, "cursor": 1, "agy": 0, "local": 0})
+
+        alt_agy = self.home / "agy-only"
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        self._write_agy_db(alt_agy, [
+            ("c1", "Valid", "", "CASCADE_RUN_STATUS_RUNNING", 1, now_iso, "[]", "", 0, 0),
+        ])
+        roots_env = os.pathsep.join([f"unknown={self.home / 'nope'}", f"agy={alt_agy}"])
+        result = self.run_script("json", extra_env={"BARISTA_AGENT_SESSION_ROOTS": roots_env})
+        self.assertIn("unknown session root kind: unknown", result.stderr)
+        snap = json.loads(result.stdout)
+        self.assertEqual(snap["counts"], {"codex": 0, "claude": 0, "cursor": 0, "agy": 1, "local": 0})
 
 
 if __name__ == "__main__":

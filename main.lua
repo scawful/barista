@@ -248,8 +248,8 @@ local WINDOW_MANAGER_MODE = binary_resolver.resolve_window_manager_mode(state_mo
 -- Icon helpers
 local function safe_icon(value)
   if type(value) ~= "string" then return nil end
-  local ok = pcall(function() utf8.len(value) end)
-  return ok and value or nil
+  local ok, len = pcall(utf8.len, value)
+  return (ok and len ~= nil) and value or nil
 end
 
 local function icon_for(name, fallback)

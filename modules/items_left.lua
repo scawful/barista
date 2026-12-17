@@ -302,19 +302,22 @@ local function get_layout(ctx)
           popup_ctx = setmetatable({ oracle_menu_model = oracle_menu_model }, { __index = ctx })
         end
         local triforce_popup_items = oracle_module.create_triforce_popup_items(popup_ctx)
+        local triforce_popup_names = {}
+        for _, popup_item in ipairs(triforce_popup_items or {}) do
+          if popup_item.name and popup_item.name ~= "" then
+            table.insert(triforce_popup_names, popup_item.name)
+          end
+        end
         table.insert(layout, {
           action = "call",
           fn = function()
             if not ctx.sbar or type(ctx.sbar.remove) ~= "function" then
               return
             end
-            for _, popup_item in ipairs(triforce_popup_items or {}) do
-              local popup_name = popup_item.name
-              if popup_name and popup_name ~= "" then
-                pcall(function()
-                  ctx.sbar.remove(popup_name)
-                end)
-              end
+            for _, popup_name in ipairs(triforce_popup_names) do
+              pcall(function()
+                ctx.sbar.remove(popup_name)
+              end)
             end
           end,
         })
@@ -393,19 +396,22 @@ local function get_layout(ctx)
         ignore_association = music_ignore,
       })
       if #music_popup_items > 0 then
+        local music_popup_names = {}
+        for _, popup_item in ipairs(music_popup_items) do
+          if popup_item.name and popup_item.name ~= "" then
+            table.insert(music_popup_names, popup_item.name)
+          end
+        end
         table.insert(layout, {
           action = "call",
           fn = function()
             if not ctx.sbar or type(ctx.sbar.remove) ~= "function" then
               return
             end
-            for _, popup_item in ipairs(music_popup_items or {}) do
-              local popup_name = popup_item.name
-              if popup_name and popup_name ~= "" then
-                pcall(function()
-                  ctx.sbar.remove(popup_name)
-                end)
-              end
+            for _, popup_name in ipairs(music_popup_names) do
+              pcall(function()
+                ctx.sbar.remove(popup_name)
+              end)
             end
           end,
         })

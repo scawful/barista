@@ -289,7 +289,7 @@ local function sanitize_state(data)
   local legacy_projects_menu = type(data.menus.projects) == "table" and data.menus.projects or {}
   apps_menu = merge_defaults(apps_menu, legacy_projects_menu)
   data.menus.apps = apps_menu
-  data.menus.projects = apps_menu
+  data.menus.projects = nil
   if type(data.menus.apple.items) ~= "table" then data.menus.apple.items = {} end
   if type(data.menus.apple.custom) ~= "table" then data.menus.apple.custom = {} end
   if type(data.menus.apple.sections) ~= "table" then data.menus.apple.sections = {} end
@@ -407,6 +407,14 @@ function state.load()
     local ok, decoded = pcall(json.decode, contents)
     if ok and type(decoded) == "table" then
       data = decoded
+    elseif contents and contents ~= "" then
+      local backup_path = STATE_FILE .. ".bak"
+      local renamed = os.rename(STATE_FILE, backup_path)
+      if renamed then
+        print("Barista: corrupt state.json backed up to " .. backup_path)
+      else
+        print("Barista: corrupt state.json could not be backed up to " .. backup_path)
+      end
     end
   end
 

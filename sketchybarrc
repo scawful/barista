@@ -23,7 +23,8 @@ local function now_ms()
   local f = io.open(fast_clock, "r")
   if f then
     f:close()
-    local handle = io.popen(string.format("%s ms 2>/dev/null", fast_clock))
+    local quoted_clock = "'" .. fast_clock:gsub("'", "'\\''") .. "'"
+    local handle = io.popen(quoted_clock .. " ms 2>/dev/null")
     if handle then
       local value = (handle:read("*a") or ""):gsub("%s+", "")
       handle:close()

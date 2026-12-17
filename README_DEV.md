@@ -12,7 +12,7 @@ Local SketchyBar configuration plus helper tooling for a macOS menu bar setup. E
 - **Lua config:** `main.lua`, `modules/`, `profiles/`, `themes/`
 - **Helpers:** `scripts/` (deploy, rebuild, toggles)
 - **Optional C helpers:** build via CMake (`CMakeLists.txt`)
-- **TUI:** `tui/` configuration and helpers
+- **CLI & state helper:** `bin/barista`, `bin/barista-state`
 
 ## Quick Start (Local)
 

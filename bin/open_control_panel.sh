@@ -250,27 +250,8 @@ launch_imgui_panel() {
 }
 
 launch_tui_panel() {
-  if ! command -v python3 >/dev/null 2>&1; then
-    return 1
-  fi
-
-  local tui_cmd=""
-  if command -v barista >/dev/null 2>&1; then
-    tui_cmd="$(command -v barista)"
-  elif [[ -x "$CONFIG_DIR/bin/barista" ]]; then
-    tui_cmd="$CONFIG_DIR/bin/barista"
-  elif [[ -x "$SOURCE_DIR/bin/barista" ]]; then
-    tui_cmd="$SOURCE_DIR/bin/barista"
-  fi
-
-  if [[ -z "$tui_cmd" ]]; then
-    return 1
-  fi
-
-  echo "[barista] Launching TUI control panel ($tui_cmd)"
-  nohup "$tui_cmd" >"$LOG_FILE" 2>&1 &
-  disown
-  return 0
+  echo "[barista] The Python TUI has been retired; use Barista.app or bin/barista-state." >&2
+  return 1
 }
 
 launch_manual_fallback() {

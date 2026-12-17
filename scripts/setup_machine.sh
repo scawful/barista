@@ -583,13 +583,7 @@ configure_panel_mode() {
       set_panel_preference native
       ;;
     tui)
-      if [ -x "$ROOT_DIR/scripts/install-tui.sh" ]; then
-        if [ "$DRY_RUN" -eq 1 ]; then
-          note_dry "[panel] would install TUI dependencies"
-        else
-          "$ROOT_DIR/scripts/install-tui.sh" --yes
-        fi
-      fi
+      note_warn "[panel] The Python TUI has been retired; use Barista.app or bin/barista-state to edit state.json"
       set_panel_preference tui
       ;;
     imgui)

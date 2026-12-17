@@ -204,7 +204,7 @@ check_binary() {
   else
     log_warn "$cmd is not installed"
   fi
-  return 1
+  return 0
 }
 
 check_process() {

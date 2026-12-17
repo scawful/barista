@@ -4,6 +4,7 @@ set -u
 PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH:-}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT_DIR/plugins/lib/common.sh"
+resolve_scripts_dir
 
 SCOPE="${1:-}"
 ACTION="${2:-}"

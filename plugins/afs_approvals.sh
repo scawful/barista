@@ -26,6 +26,8 @@ ACTION="${1:-refresh}"
 REQUEST_ID="${2:-}"
 REVIEWER="${BARISTA_AFS_REVIEWER:-${_d}/../bin/afs-approvals-review}"
 MAX_ROWS="${BARISTA_AFS_APPROVALS_ROWS:-5}"
+case "$MAX_ROWS" in ''|*[!0-9]*) MAX_ROWS=5 ;; esac
+CACHE_FILE="${BARISTA_AFS_APPROVALS_CACHE:-${CONFIG_DIR:-$HOME/.config/sketchybar}/cache/afs_approvals.state}"
 SKETCHYBAR_BIN="${BARISTA_SKETCHYBAR_BIN:-${SKETCHYBAR_BIN:-}}"
 [ -n "$SKETCHYBAR_BIN" ] || SKETCHYBAR_BIN="/opt/homebrew/bin/sketchybar"
 
@@ -77,45 +79,93 @@ open_terminal() {
 }
 
 refresh_status() {
-  local pending count
-  pending="$(pending_json)"
-  count="$(printf '%s' "$pending" | jq 'length' 2>/dev/null || printf 0)"
+  local raw="[]"
+  local has_jq=0
+  if command -v jq >/dev/null 2>&1; then
+    has_jq=1
+    raw="$("$REVIEWER" --json 2>/dev/null || printf '[]')"
+  fi
+  [ -n "$raw" ] || raw="[]"
 
-  if [ "${count:-0}" -eq 0 ]; then
-    sb_set "$NAME" drawing=off popup.drawing=off label=""
-    sb_set "${NAME}.summary" label="Nothing pending" icon.color="$COLOR_MUTED"
-    local i=1
-    while [ "$i" -le "$MAX_ROWS" ]; do
-      sb_set "${NAME}.row.${i}" drawing=off
-      i=$((i + 1))
-    done
-    return 0
+  local fields=() field
+  if [ "$has_jq" -eq 1 ]; then
+    while IFS= read -r -d '' field; do
+      fields+=("$field")
+    done < <(
+      printf '%s' "$raw" | jq -rj --argjson max "$MAX_ROWS" '
+        (if type == "array" then . else [] end) as $items
+        | ($items | length | tostring), "\u0000",
+          ((($items[0].timestamp // "") | tostring)[0:10]), "\u0000",
+          (
+            $items[0:$max][]
+            | ((.request_id // "") | tostring), "\u0000",
+              ((.agent // "?") | tostring), "\u0000",
+              ((.action // "?") | tostring), "\u0000",
+              (((.detail // "") | tostring)[0:44]), "\u0000"
+          )
+      ' 2>/dev/null || printf '0\0\0'
+    )
   fi
 
-  local oldest
-  oldest="$(printf '%s' "$pending" | jq -r '.[0].timestamp // "" | .[0:10]')"
-  sb_set "$NAME" drawing=on icon="$ICON" icon.color="$COLOR_PENDING" \
-    label="$count" label.color="$COLOR_TEXT"
-  sb_set "${NAME}.summary" \
-    label="$count pending · oldest $oldest" icon.color="$COLOR_PENDING"
-
+  local count="${fields[0]:-0}"
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  local oldest="${fields[1]:-}"
+  local args=()
   local i=1
-  while [ "$i" -le "$MAX_ROWS" ]; do
-    if [ "$i" -le "$count" ]; then
-      local idx=$((i - 1)) rid agent action detail label
-      rid="$(printf '%s' "$pending" | jq -r ".[$idx].request_id // \"\"")"
-      agent="$(printf '%s' "$pending" | jq -r ".[$idx].agent // \"?\"")"
-      action="$(printf '%s' "$pending" | jq -r ".[$idx].action // \"?\"")"
-      detail="$(printf '%s' "$pending" | jq -r ".[$idx].detail // \"\" | .[0:44]")"
-      label="$agent · $action"
-      [ -n "$detail" ] && label="$label — $detail"
-      sb_set "${NAME}.row.${i}" drawing=on label="$label" \
-        click_script="$0 review $(shell_quote "$rid")" icon.color="$COLOR_PENDING"
-    else
-      sb_set "${NAME}.row.${i}" drawing=off
+
+  if [ "$count" -eq 0 ]; then
+    args=(
+      "$NAME" drawing=off popup.drawing=off label=""
+      --set "${NAME}.summary" label="Nothing pending" icon.color="$COLOR_MUTED"
+    )
+    while [ "$i" -le "$MAX_ROWS" ]; do
+      args+=(--set "${NAME}.row.${i}" drawing=off)
+      i=$((i + 1))
+    done
+  else
+    local self_quoted
+    self_quoted="$(shell_quote "$0")"
+    args=(
+      "$NAME" drawing=on icon="$ICON" icon.color="$COLOR_PENDING"
+      label="$count" label.color="$COLOR_TEXT"
+      --set "${NAME}.summary"
+      label="$count pending · oldest $oldest" icon.color="$COLOR_PENDING"
+    )
+    while [ "$i" -le "$MAX_ROWS" ]; do
+      local base=$((2 + (i - 1) * 4))
+      if [ "$i" -le "$count" ] && [ $((base + 3)) -lt "${#fields[@]}" ]; then
+        local rid="${fields[$base]}"
+        local agent="${fields[$((base + 1))]}"
+        local action="${fields[$((base + 2))]}"
+        local detail="${fields[$((base + 3))]}"
+        local label="$agent · $action"
+        [ -n "$detail" ] && label="$label — $detail"
+        args+=(
+          --set "${NAME}.row.${i}" drawing=on label="$label"
+          click_script="$self_quoted review $(shell_quote "$rid")"
+          icon.color="$COLOR_PENDING"
+        )
+      else
+        args+=(--set "${NAME}.row.${i}" drawing=off)
+      fi
+      i=$((i + 1))
+    done
+  fi
+
+  local signature
+  signature="$(printf '%s\037' "${args[@]}")"
+  if [ "${SENDER:-}" = "routine" ] && [ -f "$CACHE_FILE" ] && [ ! -L "$CACHE_FILE" ] && [ -r "$CACHE_FILE" ]; then
+    local cached=""
+    IFS= read -r -d '' cached < "$CACHE_FILE" || true
+    if [ "$cached" = "$signature" ]; then
+      return 0
     fi
-    i=$((i + 1))
-  done
+  fi
+
+  sb_set "${args[@]}"
+  if mkdir -p "$(dirname "$CACHE_FILE")" 2>/dev/null; then
+    printf '%s' "$signature" > "$CACHE_FILE" 2>/dev/null || true
+  fi
 }
 
 case "${SENDER:-}" in

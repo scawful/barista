@@ -27,7 +27,7 @@ function M.shell_exec(cmd)
   if env_path and env_path ~= "" then
     base_path = base_path .. ":" .. env_path
   end
-  get_sbar().exec(string.format("env PATH=%s bash -lc %s", M.shell_quote(base_path), M.shell_quote(cmd)))
+  get_sbar().exec(string.format("env PATH=%s bash -c %s", M.shell_quote(base_path), M.shell_quote(cmd)))
 end
 
 --- Execute a shell command in the background via sbar.exec.
@@ -38,7 +38,7 @@ function M.shell_exec_background(cmd)
     base_path = base_path .. ":" .. env_path
   end
   get_sbar().exec(string.format(
-    "env PATH=%s bash -lc %s",
+    "env PATH=%s bash -c %s",
     M.shell_quote(base_path),
     M.shell_quote("(" .. tostring(cmd) .. ") >/dev/null 2>&1 &")
   ))
@@ -109,7 +109,7 @@ function M.command_available(name)
   if not name or name == "" then
     return false
   end
-  local handle = io.popen(string.format("command -v %q 2>/dev/null", name))
+  local handle = io.popen(string.format("command -v %s 2>/dev/null", M.shell_quote(name)))
   if not handle then
     return false
   end
@@ -123,7 +123,7 @@ function M.check_service(name)
   if not name or name == "" then
     return false
   end
-  local handle = io.popen(string.format("pgrep -x %s >/dev/null 2>&1 && echo 1 || echo 0", name))
+  local handle = io.popen(string.format("pgrep -x %s >/dev/null 2>&1 && echo 1 || echo 0", M.shell_quote(name)))
   if not handle then return false end
   local result = handle:read("*a")
   handle:close()

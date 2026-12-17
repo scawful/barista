@@ -116,7 +116,8 @@ end
 
 local function focus_emacs_action(ctx)
   local check_cmd = "pgrep -x Emacs > /dev/null"
-  local emacs_running = os.execute(check_cmd) == 0
+  local ok = os.execute(check_cmd)
+  local emacs_running = ok == true or ok == 0
   if emacs_running then
     return ctx.call_script(ctx.scripts.yabai_control, "space-focus-app", "Emacs")
   else

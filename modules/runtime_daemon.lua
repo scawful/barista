@@ -277,13 +277,8 @@ local function ensure_named_daemon(name, command, expected_fragment, opts)
         tracef(trace_prefix .. "_already_running " .. previous_pid)
         return true, "already_running"
       end
-    else
-      local old_alive = running(previous_pid, fragments)
-      if old_alive then
-        killer({ previous_pid }, tracef, "killed_previous", trace_prefix, fragments)
-      elseif existing_command then
-        tracef(trace_prefix .. "_pid_mismatch " .. previous_pid)
-      end
+    elseif existing_command then
+      tracef(trace_prefix .. "_pid_mismatch " .. previous_pid)
     end
   end
 
@@ -377,8 +372,18 @@ local function config_dir(opts)
     or ((os.getenv("HOME") or "") .. "/.config/sketchybar")
 end
 
+local function copy_opts(opts)
+  local copy = {}
+  if type(opts) == "table" then
+    for key, value in pairs(opts) do
+      copy[key] = value
+    end
+  end
+  return copy
+end
+
 function runtime_daemon.stop_widget_daemon(opts)
-  opts = type(opts) == "table" and opts or {}
+  opts = copy_opts(opts)
   local root = config_dir(opts)
   local selected = opts.binary_path or (root .. "/build/bin/widget_manager")
   opts.match_fragments = opts.match_fragments or {
@@ -411,7 +416,7 @@ function runtime_daemon.ensure_runtime_context_daemon(script_path, opts)
   if not script_path or script_path == "" then
     return false, "missing_script"
   end
-  opts = type(opts) == "table" and opts or {}
+  opts = copy_opts(opts)
   local expected_fragment = tostring(script_path) .. " daemon"
   local command
   if opts.lua_only then
@@ -424,7 +429,7 @@ function runtime_daemon.ensure_runtime_context_daemon(script_path, opts)
 end
 
 function runtime_daemon.stop_runtime_context_daemon(opts)
-  opts = type(opts) == "table" and opts or {}
+  opts = copy_opts(opts)
   local script_path = opts.script_path or (config_dir(opts) .. "/scripts/runtime_context.sh")
   opts.match_fragments = opts.match_fragments or runtime_context_fragments(script_path, opts)
   return stop_named_daemon("runtime-context", script_path .. " daemon", opts)

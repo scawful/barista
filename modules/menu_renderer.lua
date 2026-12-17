@@ -2,6 +2,7 @@ local menu_renderer = {}
 local menu_style = require("menu_style")
 local ui = require("ui_builder")
 local locator = require("tool_locator")
+local shell_quote = require("shell_utils").shell_quote
 
 local unpack = table.unpack or _G.unpack
 
@@ -212,8 +213,10 @@ function menu_renderer.create(ctx)
         entry.name or "",
         target_popup or ""
       )
+    elseif popup_name and popup_name ~= "" then
+      return string.format("%s; sketchybar -m --set %s popup.drawing=off", action, shell_quote(popup_name))
     else
-      return string.format("%s; sketchybar -m --set %s popup.drawing=off", action, popup_name or popup)
+      return action
     end
   end
 

@@ -2,14 +2,14 @@
 # Source this from plugin scripts: _d="${0%/*}"; [ -z "$_d" ] && _d="."; [ -r "${_d}/lib/common.sh" ] && . "${_d}/lib/common.sh"
 #
 # Provides:
-#   CONFIG_DIR, STATE_FILE, SCRIPTS_DIR (and expand_path for path resolution)
+#   CONFIG_DIR, STATE_FILE, expand_path, and resolve_scripts_dir (sets SCRIPTS_DIR lazily)
 #   BARISTA_HOVER_COLOR, BARISTA_HOVER_ANIMATION_CURVE, BARISTA_HOVER_ANIMATION_DURATION
 #   HIGHLIGHT, ANIMATION_CURVE, ANIMATION_DURATION (used by animate_set; also from POPUP_* / SUBMENU_* when set by main.lua)
 #   animate_set NAME prop=value ...  (hover animation helper)
 #   run_with_timeout SECONDS cmd [args...]
 #
 # Optional env (caller or main.lua): BARISTA_CONFIG_DIR, CONFIG_DIR, BARISTA_SCRIPTS_DIR.
-# state.json paths.scripts_dir / paths.scripts are read when jq is available.
+# state.json paths.scripts_dir / paths.scripts are read lazily by resolve_scripts_dir.
 
 # Config and paths. Preserve caller PATH first so tests and live wrappers can
 # inject stubs/overrides before Homebrew/system fallbacks.
@@ -99,22 +99,32 @@ PY
   return 1
 }
 
-# SCRIPTS_DIR: env BARISTA_SCRIPTS_DIR or state.json, then fallbacks
-if [ -z "${SCRIPTS_DIR:-}" ]; then
-  SCRIPTS_DIR="${BARISTA_SCRIPTS_DIR:-}"
-fi
-if [ -z "$SCRIPTS_DIR" ] && [ -f "$STATE_FILE" ]; then
-  SCRIPTS_DIR="$(read_state_json_string "$STATE_FILE" "paths.scripts_dir" "paths.scripts" || true)"
-fi
-if [ -n "$SCRIPTS_DIR" ]; then
-  SCRIPTS_DIR="$(expand_path "$SCRIPTS_DIR")"
-fi
-if [ -z "$SCRIPTS_DIR" ]; then
-  SCRIPTS_DIR="$CONFIG_DIR/scripts"
-fi
-if [ ! -d "$SCRIPTS_DIR" ]; then
-  SCRIPTS_DIR="$HOME/.config/scripts"
-fi
+# SCRIPTS_DIR: resolve lazily via resolve_scripts_dir to avoid spawning jq or
+# python3 on every plugin source when the caller does not need SCRIPTS_DIR.
+SCRIPTS_DIR="${SCRIPTS_DIR:-${BARISTA_SCRIPTS_DIR:-}}"
+_BARISTA_SCRIPTS_DIR_RESOLVED=0
+
+resolve_scripts_dir() {
+  if [ "${_BARISTA_SCRIPTS_DIR_RESOLVED:-0}" = "1" ] && [ -n "${SCRIPTS_DIR:-}" ]; then
+    return 0
+  fi
+  if [ -z "${SCRIPTS_DIR:-}" ]; then
+    SCRIPTS_DIR="${BARISTA_SCRIPTS_DIR:-}"
+  fi
+  if [ -z "$SCRIPTS_DIR" ] && [ -f "$STATE_FILE" ]; then
+    SCRIPTS_DIR="$(read_state_json_string "$STATE_FILE" "paths.scripts_dir" "paths.scripts" || true)"
+  fi
+  if [ -n "$SCRIPTS_DIR" ]; then
+    SCRIPTS_DIR="$(expand_path "$SCRIPTS_DIR")"
+  fi
+  if [ -z "$SCRIPTS_DIR" ]; then
+    SCRIPTS_DIR="$CONFIG_DIR/scripts"
+  fi
+  if [ ! -d "$SCRIPTS_DIR" ]; then
+    SCRIPTS_DIR="$HOME/.config/scripts"
+  fi
+  _BARISTA_SCRIPTS_DIR_RESOLVED=1
+}
 
 # Hover/animation defaults (widgets use BARISTA_*; popup/submenu scripts get POPUP_* / SUBMENU_* from main.lua)
 BARISTA_HOVER_COLOR="${BARISTA_HOVER_COLOR:-${POPUP_HOVER_COLOR:-${SUBMENU_HOVER_BG:-0x40f5c2e7}}}"

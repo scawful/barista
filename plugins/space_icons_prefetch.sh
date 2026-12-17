@@ -4,6 +4,7 @@ set -euo pipefail
 PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH:-}"
 
 _d="${0%/*}"; [ -z "$_d" ] && _d="."; [ -r "${_d}/lib/common.sh" ] && . "${_d}/lib/common.sh"
+if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
 
 ICON_CACHE_DIR="$CONFIG_DIR/cache/space_icons"
 ICON_SCRIPT="$SCRIPTS_DIR/app_icon.sh"

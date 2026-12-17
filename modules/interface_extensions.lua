@@ -269,18 +269,68 @@ local function normalize_entry(config_dir, code_dir, entry, index)
   }
 end
 
+local cached_load = nil
+
+function interface_extensions.clear_cache()
+  cached_load = nil
+end
+
 function interface_extensions.load(config_dir, code_dir, state)
   config_dir = config_dir or locator.resolve_config_dir()
   code_dir = code_dir or locator.resolve_code_dir({ state = state })
-  local menus = type(state) == "table" and type(state.menus) == "table" and state.menus or {}
-  local extension_state = type(menus.extensions) == "table" and menus.extensions or {}
+  local machine = type(state) == "table" and type(state.machine) == "table" and state.machine or nil
+  local menus = type(state) == "table" and type(state.menus) == "table" and state.menus or nil
+  local extension_ref = menus and type(menus.extensions) == "table" and menus.extensions or nil
+  local menu_packs_ref = machine and machine.menu_packs or nil
+  local enabled_ref = extension_ref and extension_ref.enabled
+  local file_ref = extension_ref and extension_ref.file or nil
+  local files_ref = extension_ref and extension_ref.files or nil
+  local packs_ref = extension_ref and extension_ref.packs or nil
+  local items_ref = extension_ref and extension_ref.items or nil
+
+  if type(state) == "table" and cached_load
+      and cached_load.state == state
+      and cached_load.config_dir == config_dir
+      and cached_load.code_dir == code_dir
+      and cached_load.machine == machine
+      and cached_load.menu_packs == menu_packs_ref
+      and cached_load.extension_ref == extension_ref
+      and cached_load.enabled == enabled_ref
+      and cached_load.file == file_ref
+      and cached_load.files == files_ref
+      and cached_load.packs == packs_ref
+      and cached_load.items == items_ref then
+    return cached_load.result
+  end
+
+  local function store_cache(result)
+    if type(state) == "table" then
+      cached_load = {
+        state = state,
+        config_dir = config_dir,
+        code_dir = code_dir,
+        machine = machine,
+        menu_packs = menu_packs_ref,
+        extension_ref = extension_ref,
+        enabled = enabled_ref,
+        file = file_ref,
+        files = files_ref,
+        packs = packs_ref,
+        items = items_ref,
+        result = result,
+      }
+    end
+    return result
+  end
+
+  local extension_state = extension_ref or {}
   if extension_state.enabled == false then
-    return {
+    return store_cache({
       enabled = false,
       items = {},
       files = {},
       packs = enabled_packs(state, extension_state),
-    }
+    })
   end
 
   local raw_items = {}
@@ -338,13 +388,13 @@ function interface_extensions.load(config_dir, code_dir, state)
     return a.order < b.order
   end)
 
-  return {
+  return store_cache({
     enabled = true,
     file = extension_state.file or "data/interface_extensions.local.json",
     files = files,
     packs = packs,
     items = normalized,
-  }
+  })
 end
 
 function interface_extensions.for_surface(config_dir, code_dir, state, surface)

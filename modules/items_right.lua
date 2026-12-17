@@ -405,7 +405,7 @@ local function get_layout(ctx)
     table.insert(right_group_children, "afs_approvals")
     table.insert(layout, { action = "subscribe_popup_autoclose", name = "afs_approvals" })
     table.insert(layout, { action = "attach_hover", name = "afs_approvals" })
-    table.insert(layout, { action = "exec", cmd = string.format("sleep %.1f; %s --subscribe afs_approvals system_woke", POST_CONFIG_DELAY, SKETCHYBAR_BIN) })
+    table.insert(layout, { action = "exec", cmd = string.format("sleep %.1f; %s --subscribe afs_approvals system_woke afs_approvals_changed", POST_CONFIG_DELAY, SKETCHYBAR_BIN) })
 
     local add_approval = popup_items.make_add("afs_approvals", { hover_script = hover_script_cmd })
     table.insert(layout, add_approval("afs_approvals.header", {
@@ -517,7 +517,7 @@ local function get_layout(ctx)
 
   -- Calendar popup items (tc = theme color with fallback for themes that omit accent keys)
   local calendar_items = {
-    { name = "clock.calendar.header", icon = "", script = calendar_script, font_style = "Semibold", color = tc("LAVENDER"), ["icon.font"] = font_string(settings.font.icon, settings.font.style_map["Bold"], settings.font.sizes.small) },
+    { name = "clock.calendar.header", icon = "", script = calendar_script, updates = false, font_style = "Semibold", color = tc("LAVENDER"), ["icon.font"] = font_string(settings.font.icon, settings.font.style_map["Bold"], settings.font.sizes.small) },
     { name = "clock.calendar.weekdays", icon = "", font_style = "Bold", color = theme.DARK_WHITE or theme.WHITE },
   }
   for i = 1, 6 do
@@ -552,6 +552,7 @@ local function get_layout(ctx)
     }
     if item.script then opts.script = item.script end
     if item.update_freq then opts.update_freq = item.update_freq end
+    if item.updates ~= nil then opts.updates = item.updates end
     table.insert(layout, { type = "item", name = item.name, props = opts })
   end
 

@@ -7,6 +7,7 @@ PATH="${PATH:-}:$HOME/.lmstudio/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bi
 _d="${0%/*}"
 [ -z "$_d" ] && _d="."
 [ -r "${_d}/lib/common.sh" ] && . "${_d}/lib/common.sh"
+if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
 
 # The Local Models submenu row inside the agents popup; click scripts run with
 # NAME set to the clicked row, so the target is fixed.

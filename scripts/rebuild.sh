@@ -115,8 +115,8 @@ build_helpers() {
     print_info "Building C/C++ helper components..."
     
     if cmake --build build --target clock_widget system_info_widget system_info_popup_helper perf_clock file_lock space_manager \
-        submenu_hover popup_anchor popup_hover popup_manager popup_switch popup_guard \
-        icon_manager state_manager widget_manager menu_renderer menu_action \
+        submenu_hover popup_anchor popup_hover popup_manager popup_switch \
+        widget_manager menu_action \
         volume_popup_helper \
         && cmake --build build --target sync_binaries; then
         print_info "✓ Helpers build successful!"

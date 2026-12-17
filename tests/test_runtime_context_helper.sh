@@ -153,6 +153,7 @@ JSON
 esac
 EOF
 chmod +x "$BIN_DIR/yabai"
+export BARISTA_PGREP_BIN=""
 
 PATH="$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
   BARISTA_RUNTIME_CONTEXT_HELPER_BIN="$HELPER_BIN" \

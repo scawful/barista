@@ -7,6 +7,7 @@ export LC_ALL="${LC_ALL:-en_US.UTF-8}"
 export LANG="${LANG:-en_US.UTF-8}"
 
 _d="${0%/*}"; [ -z "$_d" ] && _d="."; [ -r "${_d}/lib/common.sh" ] && . "${_d}/lib/common.sh"
+if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
 
 NAME="${NAME:-front_app}"
 
@@ -248,10 +249,17 @@ menu_action() {
   CLICK_SCRIPT="$ACTION_PREFIX '$1' '$2' $Q_WINDOW $Q_APP"
 }
 
+# On focus switches in unmerged mode, refresh only the bar chip and popup
+# header; click_script runs SENDER=popup_refresh to rebuild hidden menu rows.
+UPDATE_POPUP_ROWS=1
+if [ "${SENDER:-}" = "front_app_switched" ]; then
+  UPDATE_POPUP_ROWS=0
+fi
+
 SAVED_MODE="unknown"
 SAVED_LEVEL="unknown"
 SAVED_LABEL="Saved default unavailable"
-if [ -n "$JQ_BIN" ] && [ -r "$STATE_FILE" ]; then
+if [ "$UPDATE_POPUP_ROWS" = "1" ] && [ -n "$JQ_BIN" ] && [ -r "$STATE_FILE" ]; then
   # One jq on the focus hot path; each field fails closed on its own.
   IFS=$'\t' read -r SAVED_MODE SAVED_LEVEL < <("$JQ_BIN" -r --arg app "$APP_NAME" '
     if type != "object" then error("invalid state") else . end
@@ -337,10 +345,14 @@ else
 fi
 FRONT_APP_UPDATE+=(
   --set front_app.header "label=$DISPLAY_NAME"
-  --set front_app.state "icon=$STATE_ICON" "label=$STATE_LABEL"
-  --set front_app.location "label=$LOCATION_LABEL"
 )
-if [ "$FRONT_APP_ACTION_ROWS" = "1" ]; then
+if [ "$UPDATE_POPUP_ROWS" = "1" ]; then
+  FRONT_APP_UPDATE+=(
+    --set front_app.state "icon=$STATE_ICON" "label=$STATE_LABEL"
+    --set front_app.location "label=$LOCATION_LABEL"
+  )
+fi
+if [ "$UPDATE_POPUP_ROWS" = "1" ] && [ "$FRONT_APP_ACTION_ROWS" = "1" ]; then
   FRONT_APP_UPDATE+=(
     --set front_app.window.float "label=$FLOAT_ACTION_LABEL"
     --set front_app.window.fullscreen "label=$FULLSCREEN_ACTION_LABEL"

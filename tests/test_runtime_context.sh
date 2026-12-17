@@ -109,6 +109,7 @@ fi
 exit 1
 EOF2
 chmod +x "$BIN_DIR/SwitchAudioSource"
+export BARISTA_PGREP_BIN=""
 
 PATH="$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
   BARISTA_YABAI_BIN="$BIN_DIR/yabai" \

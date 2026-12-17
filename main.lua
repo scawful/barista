@@ -75,33 +75,12 @@ local function report_post_config_action_error(kind, err)
   print("Barista: post-config " .. tostring(kind) .. " failed; continuing startup: " .. tostring(err))
 end
 
--- Initialize component switcher for C/Lua hybrid architecture
-local component_switcher = require("component_switcher")
-
 -- Runtime backend selection: environment overrides state, which lets managed
 -- machines persist a Lua-only fallback without depending on shell env.
 local runtime_backend = binary_resolver.resolve_runtime_backend(
   binary_resolver.read_runtime_backend_from_state(CONFIG_DIR)
 )
 local LUA_ONLY = runtime_backend == "lua"
-local c_bridge = nil
-
-if not LUA_ONLY then
-  local ok, mod = pcall(require, "c_bridge")
-  if ok then
-    c_bridge = mod
-    if c_bridge.check_components then
-      local status = c_bridge.check_components()
-      if status and not status.all_present then
-        print(string.format("Barista: missing C helpers (%s); switching to Lua-only fallback", table.concat(status.missing, ", ")))
-        LUA_ONLY = true
-      end
-    end
-  else
-    print("Barista: c_bridge unavailable; switching to Lua-only fallback")
-    LUA_ONLY = true
-  end
-end
 
 local function publish_runtime_marker_or_warn(mode)
   local ok, err = binary_resolver.ensure_resolved_runtime_backend(CONFIG_DIR, mode)
@@ -112,20 +91,7 @@ end
 
 if LUA_ONLY then
   publish_runtime_marker_or_warn("lua")
-end
-
-component_switcher.init()
-component_switcher.set_mode(LUA_ONLY and "lua" or "auto")
-
-if not LUA_ONLY and c_bridge then
-  c_bridge.init()
-else
-  c_bridge = c_bridge or { init = function() end }
-  if runtime_backend == "lua" then
-    print("Barista: runtime_backend=lua; running in Lua-only mode")
-  else
-    print("Barista: running in Lua-only mode (no compiled helpers)")
-  end
+  print("Barista: runtime_backend=lua; running in Lua-only mode")
 end
 
 -- Import existing icons into icon_manager for backwards compatibility
@@ -133,7 +99,6 @@ icon_manager.import_from_module(icons_module)
 
 -- Resolve paths
 local PLUGIN_DIR = CONFIG_DIR .. "/plugins"
-local EVENT_DIR  = CONFIG_DIR .. "/helpers/event_providers"
 
 -- Load state and profile
 local state = state_module.load()
@@ -248,7 +213,6 @@ local POPUP_MANAGER_SCRIPT_CMD = shell_utils.env_prefix({
   BARISTA_SKETCHYBAR_BIN = SKETCHYBAR_BIN,
   DISMISS_ON_APP_SWITCH = "0",
 }) .. POPUP_MANAGER_SCRIPT
-local POPUP_GUARD_SCRIPT   = compiled_script("popup_guard",    PLUGIN_DIR .. "/popup_guard.sh")
 local WIDGET_MANAGER_BIN   = compiled_script("widget_manager", "")
 local SPACE_VISUALS_SCRIPT = PLUGIN_DIR .. "/space_visuals.sh"
 local STATS_BIN            = CONFIG_DIR .. "/bin/barista-stats.sh"
@@ -284,8 +248,8 @@ local WINDOW_MANAGER_MODE = binary_resolver.resolve_window_manager_mode(state_mo
 -- Icon helpers
 local function safe_icon(value)
   if type(value) ~= "string" then return nil end
-  local ok = pcall(function() utf8.len(value) end)
-  return ok and value or nil
+  local ok, len = pcall(utf8.len, value)
+  return (ok and len ~= nil) and value or nil
 end
 
 local function icon_for(name, fallback)
@@ -666,6 +630,7 @@ for _, event_name in ipairs({
   "display_added",
   "display_removed",
   "task_state_changed",
+  "afs_approvals_changed",
 }) do
   sbar.add("event", event_name)
 end
@@ -808,6 +773,9 @@ local popup_manager_items = {
 }
 if type(state.widgets) == "table" and state.widgets.agents == true then
   table.insert(popup_manager_items, "agents")
+end
+if type(state.widgets) == "table" and state.widgets.afs_approvals == true then
+  table.insert(popup_manager_items, "afs_approvals")
 end
 for _, item_name in ipairs((left_layout_metadata and left_layout_metadata.popup_parents) or {}) do
   table.insert(popup_manager_items, item_name)

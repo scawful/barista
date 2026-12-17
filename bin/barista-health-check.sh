@@ -323,7 +323,7 @@ echo ""
 
 # Check 8: Required binaries
 echo "8. Checking required binaries..."
-BINARIES=("popup_hover" "popup_anchor" "submenu_hover" "popup_manager" "popup_guard" "menu_action")
+BINARIES=("popup_hover" "popup_anchor" "submenu_hover" "popup_manager" "menu_action")
 for bin in "${BINARIES[@]}"; do
     BIN_PATH="$CONFIG_DIR/bin/$bin"
     if [ -x "$BIN_PATH" ]; then

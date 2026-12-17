@@ -141,6 +141,6 @@ class Barista < Formula
   test do
     # Test that binaries were installed
     assert_predicate bin/"config_menu_v2", :exist?
-    assert_predicate bin/"icon_manager", :exist?
+    assert_predicate bin/"widget_manager", :exist?
   end
 end

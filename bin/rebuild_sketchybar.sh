@@ -27,9 +27,9 @@ if [[ $RELOAD_ONLY -eq 0 ]]; then
     }
   fi
 
-  if [[ -d "$GUI_DIR" ]]; then
+  if [[ -d "$GUI_DIR" && -x "$CONFIG_DIR/scripts/rebuild_gui.sh" ]]; then
     log "Building GUI tools..."
-    /usr/bin/make -C "$GUI_DIR" all >/tmp/barista_build_gui.log 2>&1 || {
+    "$CONFIG_DIR/scripts/rebuild_gui.sh" >/tmp/barista_build_gui.log 2>&1 || {
       cat /tmp/barista_build_gui.log >&2
       exit 1
     }

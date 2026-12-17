@@ -38,7 +38,6 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 # Include directories
 include_directories(
   ${CMAKE_SOURCE_DIR}/helpers
-  ${CMAKE_SOURCE_DIR}/helpers/event_providers
 )
 
 # Add subdirectories
@@ -66,21 +65,14 @@ set(BARISTA_SYNC_BINARY_TARGETS
   popup_hover
   popup_manager
   popup_switch
-  popup_guard
-  icon_manager
-  state_manager
   widget_manager
-  menu_renderer
   menu_action
   runtime_context_helper
   space_visual_helper
   volume_popup_helper
-  cpu_load
-  network_load
 )
 if(APPLE)
   list(APPEND BARISTA_SYNC_BINARY_TARGETS
-    menus
     barista_control_panel_app
     icon_browser
     help_center

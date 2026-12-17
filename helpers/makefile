@@ -10,10 +10,10 @@ INSTALL_DIR = $(HOME)/.config/sketchybar/bin
 
 # Original targets
 ORIGINAL_TARGETS = clock_widget system_info_widget system_info_popup_helper perf_clock space_manager submenu_hover \
-                   popup_anchor popup_hover popup_manager popup_switch popup_guard menu_action
+                   popup_anchor popup_hover popup_manager popup_switch menu_action
 
 # New enhanced targets
-NEW_TARGETS = icon_manager state_manager widget_manager menu_renderer space_visual_helper volume_popup_helper
+NEW_TARGETS = widget_manager space_visual_helper volume_popup_helper
 
 TARGETS = $(ORIGINAL_TARGETS) $(NEW_TARGETS)
 
@@ -50,24 +50,12 @@ popup_manager: popup_manager.c
 popup_switch: popup_manager.c
 	$(CC) $(CFLAGS) -o $@ $<
 
-popup_guard: popup_guard.c
-	$(CC) $(CFLAGS) -o $@ $<
-
 menu_action: menu_action.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 # New enhanced programs
-icon_manager: icon_manager.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-state_manager: state_manager.c
-	$(CC) $(CFLAGS) -lpthread -o $@ $<
-
 widget_manager: widget_manager.c
 	$(CC) $(CFLAGS) -lpthread -o $@ $<
-
-menu_renderer: menu_renderer.c
-	$(CC) $(CFLAGS) -o $@ $<
 
 space_visual_helper: space_visual_helper.m
 	$(CC) -O2 -Wall -Wextra -fobjc-arc -framework Foundation -o $@ $<
@@ -88,13 +76,9 @@ install: $(TARGETS)
 	install -m 755 popup_hover $(INSTALL_DIR)/
 	install -m 755 popup_manager $(INSTALL_DIR)/
 	install -m 755 popup_switch $(INSTALL_DIR)/
-	install -m 755 popup_guard $(INSTALL_DIR)/
 	install -m 755 menu_action $(INSTALL_DIR)/
 	@echo "Installing enhanced components..."
-	install -m 755 icon_manager $(INSTALL_DIR)/
-	install -m 755 state_manager $(INSTALL_DIR)/
 	install -m 755 widget_manager $(INSTALL_DIR)/
-	install -m 755 menu_renderer $(INSTALL_DIR)/
 	install -m 755 space_visual_helper $(INSTALL_DIR)/
 	install -m 755 volume_popup_helper $(INSTALL_DIR)/
 	@echo ""
@@ -103,17 +87,12 @@ install: $(TARGETS)
 	@echo "Enhanced C components installed to $(INSTALL_DIR)"
 	@echo ""
 	@echo "New features available:"
-	@echo "  • icon_manager    - Fast icon lookups and management"
-	@echo "  • state_manager   - Shared memory state with real-time updates"
 	@echo "  • widget_manager  - High-performance widget updates and daemon mode"
-	@echo "  • menu_renderer   - Cached menu rendering with batch operations"
 	@echo "  • space_visual_helper - Batched visible-space app lookups"
 	@echo "  • volume_popup_helper - Native batched volume popup refresh"
 	@echo ""
 	@echo "To use the new components:"
-	@echo "  1. Initialize state: $(INSTALL_DIR)/state_manager init"
-	@echo "  2. Start widget daemon: $(INSTALL_DIR)/widget_manager daemon &"
-	@echo "  3. Update your main.lua to use the new C APIs"
+	@echo "  1. Start widget daemon: $(INSTALL_DIR)/widget_manager daemon &"
 	@echo ""
 
 clean:
@@ -121,13 +100,6 @@ clean:
 
 # Development targets
 test: $(TARGETS)
-	@echo "Testing icon manager..."
-	./icon_manager categories
-	@echo ""
-	@echo "Testing state manager..."
-	./state_manager init
-	./state_manager stats
-	@echo ""
 	@echo "Testing widget manager..."
 	./widget_manager stats
 	@echo ""

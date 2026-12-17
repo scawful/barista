@@ -26,11 +26,7 @@ set(HELPER_SOURCES
   popup_anchor.c
   popup_hover.c
   popup_manager.c
-  popup_guard.c
-  icon_manager.c
-  state_manager.c
   widget_manager.c
-  menu_renderer.c
 )
 
 # C++ helper
@@ -57,7 +53,7 @@ foreach(SOURCE ${HELPER_SOURCES})
     )
     
     # Special handling for specific binaries
-    if(NAME STREQUAL "state_manager" OR NAME STREQUAL "widget_manager"
+    if(NAME STREQUAL "widget_manager"
         OR NAME STREQUAL "system_info_widget")
       target_link_libraries(${NAME} PRIVATE pthread)
     endif()
@@ -144,16 +140,6 @@ foreach(SOURCE ${HELPER_OBJC_SOURCES})
   )
 endforeach()
 
-# Event providers subdirectory
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/event_providers/CMakeLists.txt)
-  add_subdirectory(event_providers)
-endif()
-
-# Menus subdirectory
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/menus/CMakeLists.txt)
-  add_subdirectory(menus)
-endif()
-
 # Installation
 install(TARGETS
   clock_widget
@@ -167,11 +153,7 @@ install(TARGETS
   popup_hover
   popup_manager
   popup_switch
-  popup_guard
-  icon_manager
-  state_manager
   widget_manager
-  menu_renderer
   menu_action
   runtime_context_helper
   space_visual_helper

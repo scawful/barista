@@ -176,6 +176,16 @@ esac
 EOF_HELPER
 chmod +x "$BIN_DIR/runtime_context_helper"
 
+cat > "$BIN_DIR/pgrep" <<'EOF_PGREP'
+#!/bin/bash
+set -euo pipefail
+if [ "${BARISTA_TEST_MEDIA_SCENARIO:-playing}" = "none" ]; then
+  exit 1
+fi
+[ "${2:-}" = "Spotify" ]
+EOF_PGREP
+chmod +x "$BIN_DIR/pgrep"
+
 base_env=(
   "PATH=$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
   "CONFIG_DIR=$TMP_DIR/config"
@@ -183,6 +193,7 @@ base_env=(
   "BARISTA_RUNTIME_CONTEXT_HELPER_BIN=$TMP_DIR/missing-helper"
   "BARISTA_YABAI_BIN=/usr/bin/false"
   "BARISTA_JQ_BIN=/usr/bin/false"
+  "BARISTA_PGREP_BIN=$BIN_DIR/pgrep"
   "BARISTA_OSASCRIPT_BIN=$BIN_DIR/osascript"
   "BARISTA_SWITCH_AUDIO_SOURCE_BIN=$BIN_DIR/SwitchAudioSource"
   "BARISTA_TEST_OSASCRIPT_LOG=$OSASCRIPT_LOG"
@@ -353,11 +364,13 @@ run_context switch-output 2
 run_cadence_case() {
   local scenario="$1"
   local expected="$2"
+  local expected_lists="${3:-2}"
   local cadence_state="$TMP_DIR/cadence-$scenario"
   local pid=""
   rm -rf "$cadence_state"
   mkdir -p "$cadence_state"
   : > "$OSASCRIPT_LOG"
+  : > "$AUDIO_LOG"
 
   env "${base_env[@]}" \
     "BARISTA_RUNTIME_CONTEXT_DIR=$cadence_state" \
@@ -368,6 +381,7 @@ run_cadence_case() {
     BARISTA_RUNTIME_CONTEXT_MEDIA_PLAYING_TICKS=1 \
     BARISTA_RUNTIME_CONTEXT_MEDIA_RUNNING_TICKS=2 \
     BARISTA_RUNTIME_CONTEXT_MEDIA_IDLE_TICKS=3 \
+    BARISTA_RUNTIME_CONTEXT_OUTPUTS_TICKS=5 \
     "$SCRIPT" daemon >/dev/null 2>&1 &
   pid=$!
 
@@ -385,14 +399,22 @@ run_cadence_case() {
   wait "$pid" || fail "bounded daemon cadence fixture should exit successfully"
   stop_helpers
 
-  local actual
+  local actual actual_lists
   actual="$(grep -c '^media$' "$OSASCRIPT_LOG" || true)"
   [ "$actual" = "$expected" ] \
     || fail "$scenario cadence expected $expected media probes across 7 ticks, got $actual"
+  actual_lists="$(grep -c '^list$' "$AUDIO_LOG" || true)"
+  [ "$actual_lists" = "$expected_lists" ] \
+    || fail "$scenario cadence expected $expected_lists output enumerations across 7 ticks, got $actual_lists"
+  if [ "$scenario" = "none" ]; then
+    grep -Fxq $'player\t' "$cadence_state/media.tsv" \
+      && grep -Fxq $'state\tstopped' "$cadence_state/media.tsv" \
+      || fail "idle cadence should still write a stopped media snapshot without calling osascript"
+  fi
 }
 
-run_cadence_case playing 7
-run_cadence_case paused 4
-run_cadence_case none 3
+run_cadence_case playing 7 2
+run_cadence_case paused 4 2
+run_cadence_case none 0 2
 
 printf 'test_runtime_context_media_efficiency.sh: ok\n'

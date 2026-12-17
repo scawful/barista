@@ -190,6 +190,7 @@ if [[ "$WM_ENABLED" == "1" && "$LAYOUT_ROWS" == "1" ]]; then
     esac
     action=""
     if [[ -n "$SPACE_INDEX" ]]; then
+      if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
       printf -v action 'BARISTA_CONFIG_DIR=%q BARISTA_SCRIPTS_DIR=%q %q arrange %s %s %s %q' \
         "$CONFIG_DIR" "$SCRIPTS_DIR" "$CONFIG_DIR/scripts/space_menu_action.sh" "$SPACE_INDEX" "$SPACE_ID" "$command_name" "$NAME"
     fi

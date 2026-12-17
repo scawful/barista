@@ -14,6 +14,11 @@ YABAI_BIN="${BARISTA_YABAI_BIN:-$(command -v yabai 2>/dev/null || true)}"
 JQ_BIN="${BARISTA_JQ_BIN:-$(command -v jq 2>/dev/null || true)}"
 OSASCRIPT_BIN="${BARISTA_OSASCRIPT_BIN:-$(command -v osascript 2>/dev/null || true)}"
 SWITCH_AUDIO_SOURCE_BIN="${BARISTA_SWITCH_AUDIO_SOURCE_BIN:-$(command -v SwitchAudioSource 2>/dev/null || true)}"
+if [ -n "${BARISTA_PGREP_BIN+x}" ]; then
+  PGREP_BIN="$BARISTA_PGREP_BIN"
+else
+  PGREP_BIN="$(command -v pgrep 2>/dev/null || true)"
+fi
 STATE_DIR="${BARISTA_RUNTIME_CONTEXT_DIR:-$CONFIG_DIR/cache/runtime_context}"
 FRONT_APP_FILE="$STATE_DIR/front_app.tsv"
 MEDIA_FILE="$STATE_DIR/media.tsv"
@@ -26,6 +31,7 @@ AUDIO_SOURCE_TIMEOUT_SECONDS="${BARISTA_RUNTIME_CONTEXT_AUDIO_SOURCE_TIMEOUT:-1}
 MEDIA_PLAYING_TICKS="${BARISTA_RUNTIME_CONTEXT_MEDIA_PLAYING_TICKS:-1}"
 MEDIA_RUNNING_TICKS="${BARISTA_RUNTIME_CONTEXT_MEDIA_RUNNING_TICKS:-2}"
 MEDIA_IDLE_TICKS="${BARISTA_RUNTIME_CONTEXT_MEDIA_IDLE_TICKS:-3}"
+OUTPUTS_TICKS="${BARISTA_RUNTIME_CONTEXT_OUTPUTS_TICKS:-5}"
 MAX_ITERATIONS="${BARISTA_RUNTIME_CONTEXT_MAX_ITERATIONS:-0}"
 MEDIA_SNAPSHOT_VERSION="barista-media-v1"
 OUTPUT_ROUTE_LIMIT=4
@@ -33,6 +39,7 @@ OUTPUT_ROUTE_LIMIT=4
 case "$MEDIA_PLAYING_TICKS" in ''|*[!0-9]*|0) MEDIA_PLAYING_TICKS=1 ;; esac
 case "$MEDIA_RUNNING_TICKS" in ''|*[!0-9]*|0) MEDIA_RUNNING_TICKS=2 ;; esac
 case "$MEDIA_IDLE_TICKS" in ''|*[!0-9]*|0) MEDIA_IDLE_TICKS=3 ;; esac
+case "$OUTPUTS_TICKS" in ''|*[!0-9]*|0) OUTPUTS_TICKS=5 ;; esac
 case "$MAX_ITERATIONS" in ''|*[!0-9]*) MAX_ITERATIONS=0 ;; esac
 
 read -r -d '' MEDIA_SNAPSHOT_APPLESCRIPT <<'APPLESCRIPT' || true
@@ -783,11 +790,19 @@ capture_legacy_media_snapshot() {
   MEDIA_ARTIST="$(sanitize_tsv_field "$MEDIA_ARTIST" 512)"
 }
 
+media_player_process_running() {
+  [ -n "$PGREP_BIN" ] || return 0
+  "$PGREP_BIN" -x Spotify >/dev/null 2>&1 || "$PGREP_BIN" -x Music >/dev/null 2>&1
+}
+
 capture_media_snapshot() {
   MEDIA_PLAYER=""
   MEDIA_STATE="stopped"
   MEDIA_TRACK=""
   MEDIA_ARTIST=""
+  if ! media_player_process_running; then
+    return 0
+  fi
   capture_combined_media_snapshot || capture_legacy_media_snapshot
 }
 
@@ -900,6 +915,9 @@ daemon_loop() {
   local helper_output=""
   local media_countdown=0
   local media_cadence="$MEDIA_IDLE_TICKS"
+  local outputs_countdown=0
+  local last_current_output=""
+  local last_current_output_set=0
   local iterations=0
   local current_output=""
   local current_output_ready=0
@@ -955,10 +973,21 @@ daemon_loop() {
       media_countdown=$((media_countdown - 1))
     fi
 
-    if [ "$current_output_ready" -eq 0 ]; then
-      current_output="$(current_output_name)"
+    if [ "$outputs_countdown" -le 0 ] \
+        || { [ "$current_output_ready" -eq 1 ] && [ "$last_current_output_set" -eq 1 ] && [ "$current_output" != "$last_current_output" ]; }; then
+      if [ "$current_output_ready" -eq 0 ]; then
+        current_output="$(current_output_name)"
+        current_output_ready=1
+      fi
+      write_outputs_cache "$current_output" >/dev/null 2>&1 || true
+      outputs_countdown=$((OUTPUTS_TICKS - 1))
+    else
+      outputs_countdown=$((outputs_countdown - 1))
     fi
-    write_outputs_cache "$current_output" >/dev/null 2>&1 || true
+    if [ "$current_output_ready" -eq 1 ]; then
+      last_current_output="$current_output"
+      last_current_output_set=1
+    fi
 
     iterations=$((iterations + 1))
     if [ "$MAX_ITERATIONS" -gt 0 ] && [ "$iterations" -ge "$MAX_ITERATIONS" ]; then

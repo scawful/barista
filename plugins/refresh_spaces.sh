@@ -123,6 +123,7 @@ update_external_bar_if_needed() {
   local should_update=0
 
   [ -n "$bar_height" ] || return 0
+  if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
   [ -x "$SCRIPTS_DIR/update_external_bar.sh" ] || return 0
 
   cached_height="$(cat "$EXTERNAL_BAR_HEIGHT_CACHE_FILE" 2>/dev/null || true)"

@@ -28,12 +28,33 @@ cat > "$CONFIG_DIR/state.json" <<EOF
 }
 EOF
 
+POISON_LOG="$TMP_DIR/poison.log"
+cat > "$BIN_DIR/jq" <<EOF
+#!/bin/bash
+printf 'jq\n' >> "$POISON_LOG"
+exit 1
+EOF
+chmod +x "$BIN_DIR/jq"
+
+lazy_resolved="$(
+  BARISTA_JQ_BIN="$BIN_DIR/jq" \
+  CONFIG_DIR="$CONFIG_DIR" \
+  STATE_FILE="$CONFIG_DIR/state.json" \
+  HOME="$TMP_DIR/home" \
+  bash -c '. "$1"; printf "%s|%s" "${SCRIPTS_DIR:-}" "$BARISTA_HOVER_ANIMATION_DURATION"' _ \
+    "$ROOT_DIR/plugins/lib/common.sh"
+)"
+[ "$lazy_resolved" = "|8" ] && [ ! -s "$POISON_LOG" ] || {
+  echo "FAIL: sourcing common.sh should not read state.json for SCRIPTS_DIR: $lazy_resolved" >&2
+  exit 1
+}
+
 resolved="$(
   BARISTA_JQ_BIN="" \
   CONFIG_DIR="$CONFIG_DIR" \
   STATE_FILE="$CONFIG_DIR/state.json" \
   HOME="$TMP_DIR/home" \
-  bash -c '. "$1"; printf "%s|%s" "$SCRIPTS_DIR" "$BARISTA_HOVER_ANIMATION_DURATION"' _ \
+  bash -c '. "$1"; resolve_scripts_dir; printf "%s|%s" "$SCRIPTS_DIR" "$BARISTA_HOVER_ANIMATION_DURATION"' _ \
     "$ROOT_DIR/plugins/lib/common.sh"
 )"
 [ "$resolved" = "$SCRIPTS_PATH|8" ] || {

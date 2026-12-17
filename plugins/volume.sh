@@ -4,6 +4,7 @@
 # Handles volume updates and hover effects
 
 _d="${0%/*}"; [ -z "$_d" ] && _d="."; [ -r "${_d}/lib/common.sh" ] && . "${_d}/lib/common.sh"
+if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
 
 if [ -z "$NAME" ]; then
   NAME="volume"

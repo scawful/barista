@@ -9,6 +9,7 @@ _d="${0%/*}"
 [ -z "$_d" ] && _d="."
 ROOT_DIR="$(cd "$_d/.." && pwd)"
 [ -r "$ROOT_DIR/plugins/lib/common.sh" ] && . "$ROOT_DIR/plugins/lib/common.sh"
+if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
 
 YABAI_BIN="${BARISTA_YABAI_BIN:-$(command -v yabai 2>/dev/null || true)}"
 JQ_BIN="${BARISTA_JQ_BIN:-$(command -v jq 2>/dev/null || true)}"

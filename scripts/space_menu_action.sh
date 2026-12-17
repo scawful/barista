@@ -6,6 +6,7 @@ _d="${0%/*}"
 [ -z "$_d" ] && _d="."
 [ -r "$_d/../plugins/lib/common.sh" ] && . "$_d/../plugins/lib/common.sh"
 CONFIG_DIR="${BARISTA_CONFIG_DIR:-${CONFIG_DIR:-$HOME/.config/sketchybar}}"
+if command -v resolve_scripts_dir >/dev/null 2>&1; then resolve_scripts_dir; fi
 SCRIPTS_DIR="${BARISTA_SCRIPTS_DIR:-${SCRIPTS_DIR:-$CONFIG_DIR/scripts}}"
 SKETCHYBAR_BIN="${BARISTA_SKETCHYBAR_BIN:-${SKETCHYBAR_BIN:-$(command -v sketchybar 2>/dev/null || true)}}"
 

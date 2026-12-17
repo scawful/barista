@@ -54,6 +54,10 @@ class ReviewerTest(unittest.TestCase):
         self.log = base / "calls.log"
         self.fixture = base / "pending.json"
         self.fixture.write_text(json.dumps(PENDING))
+        self.sb_log = base / "sketchybar.log"
+        self.fake_sb = base / "fake_sketchybar.sh"
+        self.fake_sb.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{self.sb_log}'\n")
+        self.fake_sb.chmod(self.fake_sb.stat().st_mode | stat.S_IXUSR)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -62,6 +66,7 @@ class ReviewerTest(unittest.TestCase):
         env = dict(os.environ)
         env.update({
             "BARISTA_AFS_REVIEW_CMD": f"{sys.executable} {self.fake}",
+            "BARISTA_SKETCHYBAR_BIN": str(self.fake_sb),
             "FAKE_AFS_LOG": str(self.log),
             "FAKE_AFS_FIXTURE": str(self.fixture),
         })
@@ -103,6 +108,7 @@ class ReviewerTest(unittest.TestCase):
         ])
         # The queue was re-read after the decision.
         self.assertEqual(sum(1 for c in self.calls() if c[:2] == ["approvals", "list"]), 2)
+        self.assertEqual(self.sb_log.read_text().splitlines(), ["--trigger afs_approvals_changed"])
 
     def test_preselected_request_from_badge_click(self) -> None:
         result = self.run_reviewer("reject\nstale since July\nq\n", "--request-id", "gate_older000000")
@@ -112,18 +118,21 @@ class ReviewerTest(unittest.TestCase):
         self.assertEqual(decisions, [
             ["approvals", "reject", "--request-id", "gate_older000000", "--because", "stale since July"],
         ])
+        self.assertEqual(self.sb_log.read_text().splitlines(), ["--trigger afs_approvals_changed"])
 
     def test_empty_rationale_changes_nothing(self) -> None:
         result = self.run_reviewer("approve 1\n\nq\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("rationale is required", result.stdout)
         self.assertEqual([c for c in self.calls() if c[1] != "list"], [])
+        self.assertFalse(self.sb_log.exists())
 
     def test_bad_input_is_explained_not_executed(self) -> None:
         result = self.run_reviewer("approve 9\nyes\nq\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Type `approve 2`", result.stdout)
         self.assertEqual([c for c in self.calls() if c[1] != "list"], [])
+        self.assertFalse(self.sb_log.exists())
 
     def test_custom_queue_path_is_forwarded(self) -> None:
         env_backup = os.environ.get("AFS_APPROVALS_FILE")
@@ -132,6 +141,7 @@ class ReviewerTest(unittest.TestCase):
             env = dict(os.environ)
             env.update({
                 "BARISTA_AFS_REVIEW_CMD": f"{sys.executable} {self.fake}",
+                "BARISTA_SKETCHYBAR_BIN": "",
                 "FAKE_AFS_LOG": str(self.log),
                 "FAKE_AFS_FIXTURE": str(self.fixture),
             })

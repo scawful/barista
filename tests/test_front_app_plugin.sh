@@ -611,6 +611,30 @@ assert_log_contains "--set front_app.header label=Ghostty"
   exit 1
 }
 
+# Unmerged mode updates only the chip and header on focus changes; popup rows
+# wait for SENDER=popup_refresh.
+: > "$LOG_FILE"
+: > "$ARGV_LOG"
+PATH="$POISON_BIN_DIR:$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
+  BARISTA_CONFIG_DIR="$TMP_DIR/custom config's" \
+  BARISTA_SCRIPTS_DIR="$SCRIPTS_DIR" \
+  BARISTA_SKETCHYBAR_BIN="$BIN_DIR/sketchybar" \
+  BARISTA_JQ_BIN="$BIN_DIR/missing-jq" \
+  BARISTA_FRONT_APP_CONTEXT_SCRIPT="$SCRIPTS_DIR/front_app_context.sh" \
+  BARISTA_APP_ICON_SCRIPT="$SCRIPTS_DIR/app_icon.sh" \
+  BARISTA_FRONT_APP_CHIP=1 \
+  NAME=front_app \
+  SENDER=front_app_switched \
+  INFO="Ghostty" \
+  "$SCRIPT"
+assert_call_count 1
+assert_log_contains "--set front_app icon=󰊠"
+assert_log_contains "--set front_app.header label=Ghostty"
+if grep -Fq "front_app.window.float" "$LOG_FILE"; then
+  echo 'FAIL: unmerged focus change should not rewrite hidden popup action rows' >&2
+  exit 1
+fi
+
 [ ! -s "$POISON_LOG" ] || {
   echo "FAIL: front_app should use BARISTA_SKETCHYBAR_BIN instead of the PATH poison" >&2
   cat "$POISON_LOG" >&2

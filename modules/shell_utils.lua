@@ -27,7 +27,7 @@ function M.shell_exec(cmd)
   if env_path and env_path ~= "" then
     base_path = base_path .. ":" .. env_path
   end
-  get_sbar().exec(string.format("env PATH=%s bash -lc %s", M.shell_quote(base_path), M.shell_quote(cmd)))
+  get_sbar().exec(string.format("env PATH=%s bash -c %s", M.shell_quote(base_path), M.shell_quote(cmd)))
 end
 
 --- Execute a shell command in the background via sbar.exec.
@@ -38,7 +38,7 @@ function M.shell_exec_background(cmd)
     base_path = base_path .. ":" .. env_path
   end
   get_sbar().exec(string.format(
-    "env PATH=%s bash -lc %s",
+    "env PATH=%s bash -c %s",
     M.shell_quote(base_path),
     M.shell_quote("(" .. tostring(cmd) .. ") >/dev/null 2>&1 &")
   ))

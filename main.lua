@@ -630,6 +630,7 @@ for _, event_name in ipairs({
   "display_added",
   "display_removed",
   "task_state_changed",
+  "afs_approvals_changed",
 }) do
   sbar.add("event", event_name)
 end
@@ -772,6 +773,9 @@ local popup_manager_items = {
 }
 if type(state.widgets) == "table" and state.widgets.agents == true then
   table.insert(popup_manager_items, "agents")
+end
+if type(state.widgets) == "table" and state.widgets.afs_approvals == true then
+  table.insert(popup_manager_items, "afs_approvals")
 end
 for _, item_name in ipairs((left_layout_metadata and left_layout_metadata.popup_parents) or {}) do
   table.insert(popup_manager_items, item_name)

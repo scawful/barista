@@ -223,6 +223,14 @@ run_test("music integration: progressive disclosure preserves every launcher", f
         },
       },
       {
+        id = "devices",
+        label = "TE Devices",
+        color = "0xfffab387",
+        entries = {
+          entry("tp7"), entry("opz"), entry("opxy"), entry("openxy_machines"),
+        },
+      },
+      {
         id = "kits",
         label = "Kits + Folders",
         color = "0xffcba6f7",
@@ -237,37 +245,49 @@ run_test("music integration: progressive disclosure preserves every launcher", f
   local by_name = {}
   local root_rows = 0
   local more_apps_rows = 0
+  local devices_rows = 0
   local kits_rows = 0
   local action_rows = 0
   for _, item in ipairs(items) do
     by_name[item.name] = item
     if item.position == "popup.music_studio" then root_rows = root_rows + 1 end
     if item.position == "popup.music.studio.more_apps" then more_apps_rows = more_apps_rows + 1 end
+    if item.position == "popup.music.studio.devices" then devices_rows = devices_rows + 1 end
     if item.position == "popup.music.studio.kits" then kits_rows = kits_rows + 1 end
     if type(item.click_script) == "string" and item.click_script:find("open%-", 1, false) then
       action_rows = action_rows + 1
     end
   end
 
-  assert_equal(root_rows, 13, "Music should render only primary actions and nested entry points initially")
+  assert_equal(root_rows, 14, "Music should render only primary actions and nested entry points initially")
   assert_equal(more_apps_rows, 8, "More Apps should contain one header and seven launchers")
+  assert_equal(devices_rows, 5, "TE Devices should contain one header and four launchers")
   assert_equal(kits_rows, 5, "Kits should contain one header and four launchers")
-  assert_equal(action_rows, 18, "progressive disclosure should preserve all launcher actions")
-  assert_equal(table.concat(metadata.submenu_parents, "|"), "music.studio.more_apps|music.studio.kits",
-    "Music should register both click-open nested popups")
+  assert_equal(action_rows, 22, "progressive disclosure should preserve all launcher actions")
+  assert_equal(table.concat(metadata.submenu_parents, "|"),
+    "music.studio.more_apps|music.studio.devices|music.studio.kits",
+    "Music should register More Apps, TE Devices, and Kits nested popups")
   assert_equal(by_name["music.studio.more_apps"].position, "popup.music_studio",
     "More Apps entry point should remain on the root popup")
+  assert_equal(by_name["music.studio.devices"].position, "popup.music_studio",
+    "TE Devices entry point should remain on the root popup")
   assert_equal(by_name["music.studio.kits"].position, "popup.music_studio",
     "Kits entry point should remain on the root popup")
   assert_equal(by_name["music.studio.more_apps"].click_script,
-    "/custom/sketchybar -m --set music.studio.kits popup.drawing=off --set music.studio.more_apps popup.drawing=toggle",
-    "More Apps should close its sibling and toggle directly")
+    "/custom/sketchybar -m --set music.studio.devices popup.drawing=off --set music.studio.kits popup.drawing=off --set music.studio.more_apps popup.drawing=toggle",
+    "More Apps should close its siblings and toggle directly")
+  assert_equal(by_name["music.studio.devices"].click_script,
+    "/custom/sketchybar -m --set music.studio.more_apps popup.drawing=off --set music.studio.kits popup.drawing=off --set music.studio.devices popup.drawing=toggle",
+    "TE Devices should close its siblings and toggle directly")
   assert_equal(by_name["music.studio.kits"].click_script,
-    "/custom/sketchybar -m --set music.studio.more_apps popup.drawing=off --set music.studio.kits popup.drawing=toggle",
-    "Kits should close its sibling and toggle directly")
+    "/custom/sketchybar -m --set music.studio.more_apps popup.drawing=off --set music.studio.devices popup.drawing=off --set music.studio.kits popup.drawing=toggle",
+    "Kits should close its siblings and toggle directly")
   assert_true(by_name["music.studio.apps.roland_cloud_manager"].click_script:find(
     "open%-roland_cloud_manager; /custom/sketchybar %-m %-%-set music%.studio%.more_apps popup%.drawing=off %-%-set music_studio popup%.drawing=off"
   ) ~= nil, "nested launcher should retain its action and close both popup levels")
+  assert_true(by_name["music.studio.devices.tp7"].click_script:find(
+    "open%-tp7; /custom/sketchybar %-m %-%-set music%.studio%.devices popup%.drawing=off %-%-set music_studio popup%.drawing=off"
+  ) ~= nil, "TE device launchers should close Devices and Music together")
 
   local sparse_model = {
     title = "Studio",
@@ -337,4 +357,106 @@ run_test("music integration: exposes configured popup parent name", function()
   local model = music.build_menu_model(ctx)
   local popup_items = music.create_popup_items(setmetatable({ music_menu_model = model }, { __index = ctx }))
   assert_equal(popup_items[1].position, "popup.studio_menu", "popup rows should attach to the configured item name")
+end)
+
+run_test("music integration: YAMS Takes opens without starting capture", function()
+  local root = make_fixture_root()
+  local app = root .. "/Test YAMS.app"
+  local ctx = build_ctx(root)
+  ctx.state.menus.music.app_paths.yams = app
+  for _, row in ipairs(music.create_popup_items(ctx)) do
+    assert_true(row.name ~= "music.studio.takes", "absent YAMS should hide Takes")
+  end
+  mkdir(app)
+  local items, metadata = music.create_popup_items(ctx)
+  local rows = {}
+  for _, item in ipairs(items) do rows[item.name] = item end
+  local anchor = rows["music.studio.takes"]
+  assert_equal(anchor.position, "popup.music_studio")
+  assert_true(table.concat(metadata.submenu_parents, "|"):find("music.studio.takes", 1, true))
+  assert_true(anchor.click_script:find("jam-status", 1, true))
+  assert_true(not anchor.click_script:find("yams-jam", 1, true))
+  assert_true(anchor.click_script:find('armed) title="Armed"', 1, true))
+  assert_equal(rows["music.studio.takes.sep"].position, "popup.music.studio.takes")
+  local actions = {
+    show = "YAMS Quick Record", start = "Start take", stop = "Stop & save",
+    mark = "Mark favorite", reveal = "Reveal takes", arm = "Arm rolling capture",
+    last30 = "Save last 30 seconds", last120 = "Save last 2 minutes",
+    last300 = "Save last 5 minutes", disarm = "Disarm rolling capture",
+  }
+  for verb, label in pairs(actions) do
+    local item = rows["music.studio.takes." .. verb]
+    assert_equal(item.position, "popup.music.studio.takes")
+    assert_equal(item.label, label)
+    local script = item.click_script
+    assert_true(script:find("'" .. app .. "/Contents/Resources/yams-jam' " .. verb .. ";", 1, true))
+    assert_true(script:find("music.studio.takes popup.drawing=off --set music_studio popup.drawing=off", 1, true))
+    local _, calls = script:gsub("yams%-jam' %w+;", "")
+    assert_equal(calls, 1, "each take row sends exactly one command")
+  end
+end)
+
+run_test("music integration: TR-1000 submenu, Jam Triage, TP-7 Companion, and YAMS Hub", function()
+  local root = make_fixture_root()
+  local app = root .. "/yams.app"
+  local helper = root .. "/scripts/tr1000_web_open.sh"
+  mkdir(app)
+  mkdir(root .. "/scripts")
+  mkdir(root .. "/Ghostty.app")
+  assert_true(command_ok(os.execute(string.format("printf '#!/bin/sh\\n' > %q && chmod +x %q", helper, helper))),
+    "create executable tr1000_web_open.sh fixture")
+
+  local ctx = build_ctx(root, { CONFIG_DIR = root, SKETCHYBAR_BIN = "/custom/sketchybar" })
+  ctx.state.menus.music.app_paths.yams = app
+
+  local items, metadata = music.create_popup_items(ctx)
+  local rows = {}
+  for _, item in ipairs(items) do rows[item.name] = item end
+
+  assert_equal(rows["music.studio.apps.yams"].label, "YAMS Studio Hub",
+    "YAMS primary launcher should use YAMS Studio Hub label")
+  assert_true(rows["music.studio.apps.yams"].click_script:find("yams%.app", 1, false) ~= nil,
+    "YAMS Studio Hub should open yams.app")
+
+  local tr1000 = rows["music.studio.tr1000"]
+  assert_true(tr1000 ~= nil, "TR-1000 submenu anchor should exist")
+  assert_equal(tr1000.position, "popup.music_studio", "TR-1000 submenu should sit on root popup")
+  assert_true(table.concat(metadata.submenu_parents, "|"):find("music.studio.tr1000", 1, true) ~= nil,
+    "TR-1000 should register as a nested popup")
+
+  assert_true(rows["music.studio.tr1000.web"] ~= nil, "TR-1000 Remote Web UI row should exist")
+  assert_equal(rows["music.studio.tr1000.web"].position, "popup.music.studio.tr1000")
+  assert_true(rows["music.studio.tr1000.web"].click_script:find("tr1000_web_open.sh", 1, true) ~= nil,
+    "TR-1000 Remote Web UI should invoke tr1000_web_open.sh helper")
+  assert_true(rows["music.studio.tr1000.web"].click_script:find(
+    "--set music.studio.tr1000 popup.drawing=off --set music_studio popup.drawing=off", 1, true) ~= nil,
+    "TR-1000 Remote Web UI should close nested and parent popups")
+
+  assert_true(rows["music.studio.tr1000.tui"] ~= nil, "TR-1000 Terminal Controller row should exist")
+  assert_true(rows["music.studio.tr1000.tui"].click_script:find("studio tr1000 ui", 1, true) ~= nil,
+    "TR-1000 Terminal Controller should launch studio tr1000 ui")
+
+  assert_true(rows["music.studio.tr1000.audit"] ~= nil, "TR-1000 Project Audit / Status row should exist")
+  assert_true(rows["music.studio.tr1000.audit"].click_script:find("studio tr1000 status", 1, true) ~= nil,
+    "TR-1000 audit row should check studio tr1000 status")
+  assert_true(rows["music.studio.tr1000.audit"].click_script:find("studio tr1000 organize", 1, true) ~= nil,
+    "TR-1000 audit row should run studio tr1000 organize")
+
+  assert_true(rows["music.studio.tr1000.yams_surface"] ~= nil, "YAMS TR-1000 Surface row should exist")
+  assert_true(rows["music.studio.tr1000.yams_surface"].click_script:find("--panel tr1000", 1, true) ~= nil,
+    "YAMS TR-1000 Surface should open YAMS with --panel tr1000")
+
+  assert_true(rows["music.studio.workflow.studio_triage"] ~= nil, "Studio Jam Triage row should exist")
+  assert_equal(rows["music.studio.workflow.studio_triage"].position, "popup.music_studio")
+  assert_true(rows["music.studio.workflow.studio_triage"].click_script:find("studio triage", 1, true) ~= nil,
+    "Studio Jam Triage should run studio triage")
+
+  assert_true(rows["music.studio.devices.tp7_companion"] ~= nil, "TP-7 Companion row should exist")
+  assert_equal(rows["music.studio.devices.tp7_companion"].position, "popup.music.studio.devices")
+  assert_true(rows["music.studio.devices.tp7_companion"].click_script:find("studio tp7 ports", 1, true) ~= nil,
+    "TP-7 Companion should run studio tp7 ports")
+
+  assert_true(rows["music.studio.devices.yams_triage"] ~= nil, "YAMS Audio Triage row should exist")
+  assert_true(rows["music.studio.devices.yams_triage"].click_script:find("--panel triage", 1, true) ~= nil,
+    "YAMS Audio Triage should open YAMS with --panel triage")
 end)

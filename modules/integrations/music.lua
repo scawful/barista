@@ -188,7 +188,7 @@ end
 local app_specs = {
   {
     id = "yams",
-    label = "yams",
+    label = "YAMS Studio Hub",
     icon = "󰆼",
     color_key = "MAUVE",
     primary = true,
@@ -340,26 +340,28 @@ function music.build_menu_model(ctx)
   local ui = ui_config(ctx)
   local sections = {}
   local app_entries = {}
+  local app_paths = {}
+  local config_dir = ctx and ctx.CONFIG_DIR or HOME .. "/.config/sketchybar"
+  local workbench = config_dir .. "/scripts/emacs_workbench.sh"
+  local has_workbench = locator.path_is_executable(workbench)
+  local tr1000_web_helper = config_dir .. "/scripts/tr1000_web_open.sh"
+  local has_tr1000_web_helper = locator.path_is_executable(tr1000_web_helper)
 
   for _, spec in ipairs(app_specs) do
     local path = resolve_app(ctx, ui, spec)
     if path then
-      table.insert(app_entries, make_entry(spec.id, spec.label, spec.icon, open_path_action(path), {
-        icon_color = theme_color(ctx, spec.color_key, "WHITE"),
-        primary = spec.primary,
-      }))
+      app_paths[spec.id] = path
+      if spec.id ~= "audio_midi_setup" then
+        table.insert(app_entries, make_entry(spec.id, spec.label, spec.icon, open_path_action(path), {
+          icon_color = theme_color(ctx, spec.color_key, "WHITE"),
+          primary = spec.primary,
+        }))
+      end
     end
   end
 
   -- If sp-xcx (StemDesk/YamsSP1) is missing, keep stock SP-1 Utility on the Music root.
-  local has_sp_xcx = false
-  for _, entry in ipairs(app_entries) do
-    if entry.id == "yams_sp1" then
-      has_sp_xcx = true
-      break
-    end
-  end
-  if not has_sp_xcx then
+  if not app_paths.yams_sp1 then
     for _, entry in ipairs(app_entries) do
       if entry.id == "sp1_utility" then
         entry.primary = true
@@ -376,14 +378,45 @@ function music.build_menu_model(ctx)
     })
   end
 
+  if app_paths.yams then
+    local helper = bash_literal(app_paths.yams .. "/Contents/Resources/yams-jam")
+    local function jam_action(verb)
+      return "if [ -x " .. helper .. " ]; then " .. helper .. " " .. verb
+        .. [[; else /usr/bin/osascript -e 'display notification "Install the YAMS build with yams-jam." with title "Quick Record"'; fi]]
+    end
+    table.insert(sections, {
+      id = "takes",
+      label = "YAMS Takes",
+      color = theme_color(ctx, "PEACH", "WHITE"),
+      entries = {
+        make_entry("show", "YAMS Quick Record", "󰎆", jam_action("show")),
+        make_entry("start", "Start take", "󰑋", jam_action("start"), { icon_color = theme_color(ctx, "RED") }),
+        make_entry("stop", "Stop & save", "󰓛", jam_action("stop")),
+        make_entry("mark", "Mark favorite", "󰓎", jam_action("mark"), { icon_color = theme_color(ctx, "YELLOW") }),
+        make_entry("reveal", "Reveal takes", "󰉋", jam_action("reveal")),
+        make_entry("arm", "Arm rolling capture", "󰑋", jam_action("arm"), { icon_color = theme_color(ctx, "RED") }),
+        make_entry("last30", "Save last 30 seconds", "󰋚", jam_action("last30")),
+        make_entry("last120", "Save last 2 minutes", "󰋚", jam_action("last120")),
+        make_entry("last300", "Save last 5 minutes", "󰋚", jam_action("last300")),
+        make_entry("disarm", "Disarm rolling capture", "󰓛", jam_action("disarm")),
+      },
+    })
+  end
+
   local workflow_entries = {}
+  if has_workbench then
+    table.insert(workflow_entries, make_entry("emacs_workspaces", "Emacs Workspaces",
+      "󰕰", shell_quote(workbench) .. " workspaces", { icon_color = theme_color(ctx, "MAUVE") }))
+  end
   local studio_cli = STUDIO_ROOT .. "/Tools/studio/bin/studio"
   if locator.path_is_executable(studio_cli) then
+    local studio_start = "cd ~/Music && { Studio/Tools/studio/bin/studio doctor; "
+      .. "Studio/Tools/studio/bin/studio devices; Studio/Tools/studio/bin/studio song next; }"
     table.insert(workflow_entries, make_entry(
       "studio_start",
       "Studio Start",
       "󰐊",
-      terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio start", ctx),
+      terminal_action(studio_start, ctx),
       { icon_color = theme_color(ctx, "GREEN"), prominent = true }
     ))
     table.insert(workflow_entries, make_entry(
@@ -392,6 +425,13 @@ function music.build_menu_model(ctx)
       "󰒋",
       terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio devices", ctx),
       { icon_color = theme_color(ctx, "SAPPHIRE") }
+    ))
+    table.insert(workflow_entries, make_entry(
+      "studio_triage",
+      "Studio Jam Triage",
+      "󰎆",
+      terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio triage", ctx),
+      { icon_color = theme_color(ctx, "PEACH") }
     ))
   end
 
@@ -473,6 +513,211 @@ function music.build_menu_model(ctx)
       label = "Kits + Folders",
       color = theme_color(ctx, "MAUVE", "WHITE"),
       entries = kit_entries,
+    })
+  end
+
+  local tr1000_entries = {}
+  if locator.path_is_executable(studio_cli) then
+    table.insert(tr1000_entries, make_entry(
+      "web",
+      "TR-1000 Remote Web UI",
+      "󰖟",
+      has_tr1000_web_helper and shell_quote(tr1000_web_helper)
+        or terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio tr1000 web --open", ctx),
+      { icon_color = theme_color(ctx, "TEAL"), prominent = true }
+    ))
+    table.insert(tr1000_entries, make_entry(
+      "tui",
+      "TR-1000 Terminal Controller",
+      "󰆍",
+      terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio tr1000 ui", ctx),
+      { icon_color = theme_color(ctx, "MAUVE") }
+    ))
+    table.insert(tr1000_entries, make_entry(
+      "audit",
+      "TR-1000 Project Audit / Status",
+      "󰓅",
+      terminal_action(
+        "cd ~/Music && { Studio/Tools/studio/bin/studio tr1000 status || true; echo; Studio/Tools/studio/bin/studio tr1000 organize; }",
+        ctx
+      ),
+      { icon_color = theme_color(ctx, "PEACH") }
+    ))
+  end
+  if app_paths.yams then
+    table.insert(tr1000_entries, make_entry(
+      "yams_surface",
+      "YAMS TR-1000 Surface",
+      "󰆼",
+      string.format("open -a %s --args --panel tr1000", shell_quote(app_paths.yams)),
+      { icon_color = theme_color(ctx, "LAVENDER") }
+    ))
+  end
+  local roland_tr1000_app = "/Applications/Roland/TR-1000 App.app"
+  if path_exists(roland_tr1000_app, true) then
+    table.insert(tr1000_entries, make_entry(
+      "roland_app",
+      "Roland TR-1000 App",
+      "󰟴",
+      open_path_action(roland_tr1000_app),
+      { icon_color = theme_color(ctx, "RED") }
+    ))
+  end
+  if #tr1000_entries > 0 then
+    table.insert(sections, {
+      id = "tr1000",
+      label = "TR-1000",
+      color = theme_color(ctx, "RED", "WHITE"),
+      entries = tr1000_entries,
+    })
+  end
+
+  local device_entries = {}
+  local studio_doc = STUDIO_ROOT .. "/Reference/docs/DESKTOP-STUDIO.md"
+  local cuemix = "/Applications/CueMix 5.app"
+  if path_exists(cuemix, true) then
+    table.insert(device_entries, make_entry("motu_cuemix", "MOTU 828 · CueMix 5",
+      "󰕾", open_path_action(cuemix), { icon_color = theme_color(ctx, "SAPPHIRE") }))
+  end
+  if has_workbench and locator.path_is_executable(studio_cli) then
+    table.insert(device_entries, make_entry("motu_status", "MOTU 828 Status",
+      "󰓃", shell_quote(workbench) .. " motu-status", { icon_color = theme_color(ctx, "TEAL") }))
+  end
+  if app_paths.audio_midi_setup then
+    table.insert(device_entries, make_entry("audio_midi_setup", "Audio MIDI Setup",
+      "󰒋", open_path_action(app_paths.audio_midi_setup), { icon_color = theme_color(ctx, "SKY") }))
+  end
+  local patch_codec = MUSIC_ROOT .. "/Gear/Patches/hydrasynth-reorg/hydra_syx.py"
+  local has_patch_codec = path_exists(patch_codec, false)
+  if has_workbench and has_patch_codec then
+    table.insert(device_entries, make_entry("hydrasynth_patches", "Hydrasynth Patch Browser",
+      "󰌌", shell_quote(workbench) .. " hydrasynth", { icon_color = theme_color(ctx, "MAUVE") }))
+  end
+  local user_asm_manager = HOME .. "/Applications/ASM Manager.app"
+  local asm_manager = path_exists(user_asm_manager, true)
+    and user_asm_manager or "/Applications/ASM Manager.app"
+  local manager_installed = path_exists(asm_manager, true)
+  if has_patch_codec then
+    table.insert(device_entries, make_entry("asm_manager",
+      manager_installed and "ASM Manager" or "ASM Manager Download", "󰇚",
+      open_path_action(manager_installed and asm_manager or "https://www.ashunsoundmachines.com/downloads"),
+      { icon_color = theme_color(ctx, "LAVENDER") }))
+  end
+  if has_workbench and path_exists(studio_doc, false) then
+    table.insert(device_entries, make_entry("studio_desktop", "Studio Workspace in Emacs",
+      "󰘔", shell_quote(workbench) .. " Studio", { icon_color = theme_color(ctx, "GREEN") }))
+  end
+  -- TP-7 opens the real YAMS library panel (not a Finder shortcut).
+  local yams_for_tp7 = app_paths.yams
+  if yams_for_tp7 then
+    table.insert(device_entries, make_entry(
+      "tp7",
+      "TP-7 Library",
+      "󰝚",
+      string.format("open -na %s --args --panel tp7", shell_quote(yams_for_tp7)),
+      { icon_color = theme_color(ctx, "PEACH", "WHITE"), prominent = true }
+    ))
+  elseif path_exists(STUDIO_ROOT .. "/Hardware/tp-7", true) then
+    table.insert(device_entries, make_entry(
+      "tp7",
+      "TP-7 (install yams)",
+      "󰝚",
+      open_path_action(STUDIO_ROOT .. "/Hardware/tp-7"),
+      { icon_color = theme_color(ctx, "PEACH", "WHITE") }
+    ))
+  end
+  if locator.path_is_executable(studio_cli) then
+    table.insert(device_entries, make_entry(
+      "tp7_companion",
+      "TP-7 Companion",
+      "󰒋",
+      terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio tp7 ports", ctx),
+      { icon_color = theme_color(ctx, "YELLOW", "WHITE") }
+    ))
+  end
+
+  local device_folder_specs = {
+    { id = "opz", label = "OP-Z", icon = "󰓃", path = STUDIO_ROOT .. "/Hardware/op-z", color = "YELLOW" },
+    { id = "opz_backups", label = "OP-Z Backups", icon = "󰁯", path = STUDIO_ROOT .. "/Hardware/op-z/backups", color = "YELLOW" },
+    { id = "opxy", label = "OP-XY", icon = "󰎈", path = STUDIO_ROOT .. "/Hardware/op-xy", color = "MAUVE" },
+    { id = "opxy_samples", label = "OP-XY Samples", icon = "󰐑", path = MUSIC_ROOT .. "/Samples/OP-XY", color = "MAUVE" },
+  }
+  for _, spec in ipairs(device_folder_specs) do
+    if path_exists(spec.path, true) then
+      table.insert(device_entries, make_entry(spec.id, spec.label, spec.icon, open_path_action(spec.path), {
+        icon_color = theme_color(ctx, spec.color, "WHITE"),
+      }))
+    end
+  end
+
+  local openxy_machines = HOME .. "/.codex/worktrees/opxy-maestro-recovery/halext-audio/instruments/op-xy"
+  if not path_exists(openxy_machines, true) then
+    openxy_machines = HOME .. "/src/hobby/halext-audio-worktrees/openxy-sdk-20261112/instruments/op-xy"
+  end
+  if not path_exists(openxy_machines, true) then
+    openxy_machines = HOME .. "/src/hobby/halext-audio-worktrees/opxy-midi-desk-20261209/instruments/op-xy"
+  end
+  if path_exists(openxy_machines, true) then
+    table.insert(device_entries, make_entry(
+      "openxy_machines",
+      "Open-XY Machines",
+      "󰘳",
+      has_workbench and shell_quote(workbench) .. " Workstation"
+        or open_path_action(openxy_machines),
+      { icon_color = theme_color(ctx, "LAVENDER", "WHITE") }
+    ))
+  end
+
+  local atlas_serve = HOME .. "/src/hobby/halext-audio-worktrees/browser-dsp/atlas/tools/serve_atlas.py"
+  if path_exists(atlas_serve, false) then
+    local python = "/opt/homebrew/opt/python@3.15/bin/python3.15"
+    if not locator.path_is_executable(python) then
+      python = "python3"
+    end
+    table.insert(device_entries, make_entry(
+      "openxy_atlas",
+      "Open-XY Atlas",
+      "󰖟",
+      string.format("%s -B %s --open", shell_quote(python), shell_quote(atlas_serve)),
+      { icon_color = theme_color(ctx, "TEAL", "WHITE") }
+    ))
+  end
+
+  local yams_app = app_paths.yams
+  if yams_app then
+    table.insert(device_entries, make_entry(
+      "yams_te_desk",
+      "YAMS TE Desk",
+      "󰆼",
+      open_path_action(yams_app),
+      { icon_color = theme_color(ctx, "MAUVE", "WHITE"), prominent = true }
+    ))
+    table.insert(device_entries, make_entry(
+      "yams_triage",
+      "YAMS Audio Triage",
+      "󰎆",
+      string.format("open -a %s --args --panel triage", shell_quote(yams_app)),
+      { icon_color = theme_color(ctx, "PEACH", "WHITE") }
+    ))
+  end
+
+  local te_studio_cli = STUDIO_ROOT .. "/Tools/studio/bin/studio"
+  if locator.path_is_executable(te_studio_cli) then
+    table.insert(device_entries, make_entry(
+      "studio_devices_te",
+      "Plugged In",
+      "󰒋",
+      terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio devices", ctx),
+      { icon_color = theme_color(ctx, "SAPPHIRE") }
+    ))
+  end
+
+  if #device_entries > 0 then
+    table.insert(sections, {
+      id = "devices",
+      label = "Instruments + Audio",
+      color = theme_color(ctx, "PEACH", "WHITE"),
+      entries = device_entries,
     })
   end
 
@@ -590,7 +835,7 @@ function music.create_popup_items(ctx)
     if type(entries) ~= "table" or #entries == 0 then
       return
     end
-    ui.submenu(items, parent_popup, name, {
+    local anchor = ui.submenu(items, parent_popup, name, {
       style = style,
       icon = { string = icon, color = section.color },
       label = label,
@@ -601,6 +846,15 @@ function music.create_popup_items(ctx)
       popup_topology_token = ctx and ctx.popup_topology_token or nil,
       close_popups = close_popups,
     })
+    if section.id == "takes" then
+      -- Refresh on disclosure only. Reading this cache never launches YAMS.
+      local bin = bash_literal(ctx.SKETCHYBAR_BIN or ctx.sketchybar_bin or "sketchybar")
+      anchor.click_script = anchor.click_script
+        .. [[; state=; cache="$HOME/Library/Caches/yams/jam-status"; ]]
+        .. [[if [ -f "$cache" ]; then IFS= read -r state < "$cache" || :; fi; ]]
+        .. [[case "$state" in recording) title="Recording" ;; armed) title="Armed" ;; idle) title="Idle" ;; *) title="YAMS Takes" ;; esac; ]]
+        .. bin .. [[ --set music.studio.takes.header label="$title"]]
+    end
     table.insert(submenu_parents, name)
     ui.header(items, name, header_name, label, {
       style = style,
@@ -608,6 +862,9 @@ function music.create_popup_items(ctx)
       color = section.color,
     })
     for _, entry in ipairs(entries) do
+      if section.id == "takes" and entry.id == "arm" then
+        ui.separator(items, name, "music.studio.takes.sep", { style = style, font = row_font })
+      end
       add_entry(name, section, entry)
     end
   end
@@ -621,16 +878,47 @@ function music.create_popup_items(ctx)
 
   local apps = sections.apps
   local kits = sections.kits
-  local has_kits_submenu = kits and #(kits.entries or {}) > 0 or false
-  local has_more_apps_submenu = false
-  local has_root_section = false
+  local tr1000 = sections.tr1000
+  local devices = sections.devices
+  local takes = sections.takes
+  local primary_apps = {}
+  local secondary_apps = {}
   if apps and #(apps.entries or {}) > 0 then
-    local primary_apps = {}
-    local secondary_apps = {}
     for _, entry in ipairs(apps.entries or {}) do
       table.insert(entry.primary and primary_apps or secondary_apps, entry)
     end
-    has_more_apps_submenu = #secondary_apps > 0
+  end
+
+  local nested_names = {}
+  if takes then table.insert(nested_names, "music.studio.takes") end
+  if #secondary_apps > 0 then
+    table.insert(nested_names, "music.studio.more_apps")
+  end
+  if tr1000 and #(tr1000.entries or {}) > 0 then
+    table.insert(nested_names, "music.studio.tr1000")
+  end
+  if devices and #(devices.entries or {}) > 0 then
+    table.insert(nested_names, "music.studio.devices")
+  end
+  if kits and #(kits.entries or {}) > 0 then
+    table.insert(nested_names, "music.studio.kits")
+  end
+
+  local function siblings_of(name)
+    local siblings = {}
+    for _, nested in ipairs(nested_names) do
+      if nested ~= name then
+        table.insert(siblings, nested)
+      end
+    end
+    if #siblings == 0 then
+      return nil
+    end
+    return siblings
+  end
+
+  local has_root_section = false
+  if apps and #(apps.entries or {}) > 0 then
     ui.header(items, parent_popup, "music.studio.apps.header", apps.label, {
       style = style,
       font = title_font,
@@ -639,6 +927,10 @@ function music.create_popup_items(ctx)
     for _, entry in ipairs(primary_apps) do
       add_entry(parent_popup, apps, entry)
     end
+    if takes then
+      add_submenu("music.studio.takes", takes.label, "󰑋", takes, takes.entries,
+        "music.studio.takes.header", siblings_of("music.studio.takes"))
+    end
     add_submenu(
       "music.studio.more_apps",
       "More Apps",
@@ -646,7 +938,7 @@ function music.create_popup_items(ctx)
       apps,
       secondary_apps,
       "music.studio.more_apps.header",
-      has_kits_submenu and { "music.studio.kits" } or nil
+      siblings_of("music.studio.more_apps")
     )
     has_root_section = true
   end
@@ -670,6 +962,30 @@ function music.create_popup_items(ctx)
     has_root_section = true
   end
 
+  if tr1000 then
+    add_submenu(
+      "music.studio.tr1000",
+      tr1000.label,
+      "󰟴",
+      tr1000,
+      tr1000.entries or {},
+      "music.studio.tr1000.header",
+      siblings_of("music.studio.tr1000")
+    )
+  end
+
+  if devices then
+    add_submenu(
+      "music.studio.devices",
+      devices.label,
+      "󰎈",
+      devices,
+      devices.entries or {},
+      "music.studio.devices.header",
+      siblings_of("music.studio.devices")
+    )
+  end
+
   if kits then
     add_submenu(
       "music.studio.kits",
@@ -678,7 +994,7 @@ function music.create_popup_items(ctx)
       kits,
       kits.entries or {},
       "music.studio.kits.header",
-      has_more_apps_submenu and { "music.studio.more_apps" } or nil
+      siblings_of("music.studio.kits")
     )
   end
 

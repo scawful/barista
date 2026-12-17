@@ -432,6 +432,17 @@ run_test("music integration: TR-1000 submenu, Jam Triage, TP-7 Companion, and YA
     "--set music.studio.tr1000 popup.drawing=off --set music_studio popup.drawing=off", 1, true) ~= nil,
     "TR-1000 Remote Web UI should close nested and parent popups")
 
+  assert_true(rows["music.studio.tr1000.web_lan"] ~= nil, "TR-1000 Portable Web UI (LAN + QR) row should exist")
+  assert_equal(rows["music.studio.tr1000.web_lan"].position, "popup.music.studio.tr1000")
+  assert_equal(rows["music.studio.tr1000.web_lan"].label, "TR-1000 Portable Web UI (LAN + QR)")
+  assert_true(rows["music.studio.tr1000.web_lan"].click_script:find('tr1000_web_open.sh" --lan', 1, true) ~= nil,
+    "TR-1000 Portable Web UI should invoke tr1000_web_open.sh --lan")
+
+  assert_true(rows["music.studio.tr1000.app_bridge"] ~= nil, "TR-1000 App Bridge Doctor row should exist")
+  assert_equal(rows["music.studio.tr1000.app_bridge"].position, "popup.music.studio.tr1000")
+  assert_true(rows["music.studio.tr1000.app_bridge"].click_script:find("tr1000_app_bridge.py doctor", 1, true) ~= nil,
+    "TR-1000 App Bridge Doctor should run tr1000_app_bridge.py doctor")
+
   assert_true(rows["music.studio.tr1000.tui"] ~= nil, "TR-1000 Terminal Controller row should exist")
   assert_true(rows["music.studio.tr1000.tui"].click_script:find("studio tr1000 ui", 1, true) ~= nil,
     "TR-1000 Terminal Controller should launch studio tr1000 ui")

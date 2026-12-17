@@ -523,8 +523,16 @@ function music.build_menu_model(ctx)
       "TR-1000 Remote Web UI",
       "󰖟",
       has_tr1000_web_helper and shell_quote(tr1000_web_helper)
-        or terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio tr1000 web --open", ctx),
+        or terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio tr1000 web --port 55280 --open", ctx),
       { icon_color = theme_color(ctx, "TEAL"), prominent = true }
+    ))
+    table.insert(tr1000_entries, make_entry(
+      "web_lan",
+      "TR-1000 Portable Web UI (LAN + QR)",
+      "󰖩",
+      has_tr1000_web_helper and (shell_quote(tr1000_web_helper) .. " --lan")
+        or terminal_action("cd ~/Music && Studio/Tools/studio/bin/studio tr1000 web --lan --qr --port 55280 --open", ctx),
+      { icon_color = theme_color(ctx, "SKY") }
     ))
     table.insert(tr1000_entries, make_entry(
       "tui",
@@ -542,6 +550,16 @@ function music.build_menu_model(ctx)
         ctx
       ),
       { icon_color = theme_color(ctx, "PEACH") }
+    ))
+  end
+  local tr1000_app_bridge = STUDIO_ROOT .. "/Hardware/tr-1000/tools/tr1000_app_bridge.py"
+  if path_exists(tr1000_app_bridge, false) then
+    table.insert(tr1000_entries, make_entry(
+      "app_bridge",
+      "TR-1000 App Bridge Doctor",
+      "󰒋",
+      terminal_action("cd ~/Music && python3 Studio/Hardware/tr-1000/tools/tr1000_app_bridge.py doctor", ctx),
+      { icon_color = theme_color(ctx, "GREEN") }
     ))
   end
   if app_paths.yams then

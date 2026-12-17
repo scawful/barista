@@ -6,23 +6,36 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$ROOT_DIR/helpers/menu_action.cpp"
 SHELL_FALLBACK="$ROOT_DIR/plugins/menu_action.sh"
 TMP_DIR="$(mktemp -d)"
+HOME_DIR="$TMP_DIR/home"
 BIN_DIR="$TMP_DIR/bin with spaces"
 SKETCHYBAR="$BIN_DIR/sketchybar"
 HELPER="$TMP_DIR/menu_action"
 LOG="$TMP_DIR/sketchybar.log"
+ACTION_TMP="$TMP_DIR/action.tmp"
 ACTION_FLAG="$TMP_DIR/action.done"
+WAIT_SECONDS="${MENU_ACTION_TEST_TIMEOUT:-10}"
 CXX_BIN="${CXX:-$(command -v c++ 2>/dev/null || true)}"
+
+[[ "$WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]] || WAIT_SECONDS=10
 
 cleanup() {
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
 
+log_lines() {
+  if [ -f "$LOG" ]; then
+    wc -l < "$LOG" | tr -d '[:space:]'
+  else
+    printf '0\n'
+  fi
+}
+
 [ -n "$CXX_BIN" ] || {
   echo "FAIL: a C++ compiler is required" >&2
   exit 1
 }
-mkdir -p "$BIN_DIR"
+mkdir -p "$BIN_DIR" "$HOME_DIR"
 cat > "$SKETCHYBAR" <<EOF
 #!/bin/bash
 {
@@ -36,17 +49,30 @@ chmod +x "$SKETCHYBAR"
 
 ITEM='menu row;not shell'
 POPUP='popup name $(literal)'
+HOME="$HOME_DIR" \
+BASH_ENV="" \
 BARISTA_SKETCHYBAR_BIN="$SKETCHYBAR" \
 MENU_ACTION_RESET_DELAY=0 \
-MENU_ACTION_CMD="printf done > '$ACTION_FLAG'" \
+MENU_ACTION_CMD="printf done > '$ACTION_TMP' && mv '$ACTION_TMP' '$ACTION_FLAG'" \
   "$HELPER" "$ITEM" "$POPUP"
 
-for _ in $(seq 1 100); do
-  [ -f "$ACTION_FLAG" ] && [ "$(wc -l < "$LOG")" -ge 2 ] && break
-  sleep 0.01
+deadline=$((SECONDS + WAIT_SECONDS))
+while :; do
+  if [ -s "$ACTION_FLAG" ] && [ "$(log_lines)" -ge 2 ]; then
+    break
+  fi
+  [ "$SECONDS" -ge "$deadline" ] && break
+  sleep 0.02
 done
-[ -f "$ACTION_FLAG" ] || { echo "FAIL: native menu action command did not run" >&2; exit 1; }
-[ "$(wc -l < "$LOG")" -eq 2 ] || { echo "FAIL: native helper should issue one batch and one reset" >&2; cat "$LOG" >&2; exit 1; }
+[ -s "$ACTION_FLAG" ] && [ "$(cat "$ACTION_FLAG")" = "done" ] || {
+  echo "FAIL: native menu action command did not run" >&2
+  exit 1
+}
+[ "$(log_lines)" -eq 2 ] || {
+  echo "FAIL: native helper should issue one batch and one reset" >&2
+  [ -f "$LOG" ] && cat "$LOG" >&2
+  exit 1
+}
 first_call="$(sed -n '1p' "$LOG")"
 [[ "$first_call" == *$'<--set>\t<menu row;not shell>\t<background.drawing=on>'* ]] || {
   echo "FAIL: native helper did not preserve the item argv" >&2
@@ -64,12 +90,14 @@ if BARISTA_SKETCHYBAR_BIN="$SKETCHYBAR" "$HELPER" "$oversized" ""; then
 fi
 
 : > "$LOG"
+HOME="$HOME_DIR" \
+BASH_ENV="" \
 BARISTA_SKETCHYBAR_BIN="$SKETCHYBAR" \
 MENU_ACTION_RESET_DELAY=0 \
 MENU_ACTION_CMD="" \
   bash "$SHELL_FALLBACK" "$ITEM" "$POPUP"
 
-[ "$(wc -l < "$LOG")" -eq 2 ] || { echo "FAIL: shell fallback should issue one batch and one reset" >&2; cat "$LOG" >&2; exit 1; }
+[ "$(log_lines)" -eq 2 ] || { echo "FAIL: shell fallback should issue one batch and one reset" >&2; cat "$LOG" >&2; exit 1; }
 shell_first="$(sed -n '1p' "$LOG")"
 [[ "$shell_first" == *$'<--set>\t<menu row;not shell>\t<background.drawing=on>'* \
   && "$shell_first" == *$'<--set>\t<popup name $(literal)>\t<popup.drawing=off>'* ]] || {

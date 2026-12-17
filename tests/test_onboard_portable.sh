@@ -19,15 +19,17 @@ cat >"$BIN_DIR/sketchybar" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-cat >"$BIN_DIR/jq" <<'EOF'
+chmod +x "$BIN_DIR/sketchybar"
+# Prefer real jq when available; avoid chmod on a symlink to a root-owned binary.
+if command -v jq >/dev/null 2>&1; then
+  ln -sf "$(command -v jq)" "$BIN_DIR/jq"
+else
+  cat >"$BIN_DIR/jq" <<'EOF'
 #!/usr/bin/env bash
 exec /usr/bin/jq "$@"
 EOF
-# Prefer real jq when available.
-if command -v jq >/dev/null 2>&1; then
-  ln -sf "$(command -v jq)" "$BIN_DIR/jq"
+  chmod +x "$BIN_DIR/jq"
 fi
-chmod +x "$BIN_DIR/sketchybar" "$BIN_DIR/jq"
 
 # Minimal items_left and workflow runner for doctor source checks.
 printf 'local shortcut_mode = true\n' >"$RUNTIME/modules/items_left.lua"

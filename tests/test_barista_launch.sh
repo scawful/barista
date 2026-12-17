@@ -37,6 +37,7 @@ printf 'fixture\n' > "$PLIST_DIR/com.example.sketchybar.plist"
 run_launcher() {
   : > "$LOG"
   HOME="$HOME_DIR" BARISTA_CONFIG_DIR="$CONFIG_FIXTURE" \
+    PATH="$BIN_DIR:/usr/bin:/bin:/opt/homebrew/bin" \
     HOMEBREW_PREFIX=/opt/homebrew \
     BARISTA_PATH="$BIN_DIR:/usr/bin:/bin:/opt/homebrew/bin" \
     BARISTA_AGENT_HELPER="${TEST_HELPER:-$BIN_DIR/helper}" \

@@ -246,6 +246,7 @@ bash tests/test_setup_machine_work_apps.sh >/dev/null
 bash tests/test_setup_machine_shortcuts.sh >/dev/null
 bash tests/test_state_migration.sh >/dev/null
 bash tests/test_work_profile_entrypoints.sh >/dev/null
+bash tests/test_restricted_work_parity.sh >/dev/null
 bash tests/test_portable_bootstrap.sh >/dev/null
 rm -f "$tmp_state" >/dev/null 2>&1 || true
 ./scripts/barista-doctor.sh --help >/dev/null

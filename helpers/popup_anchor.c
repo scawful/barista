@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <time.h>
+#include "barista_core.h"
 
 static double CLOSE_DELAY = 0.18;
 static double HOVER_TIMEOUT = 0.55;
@@ -373,7 +374,7 @@ static void schedule_highlight_clear(const char *name, const char *token) {
   _exit(0);
 }
 
-int main(void) {
+int BARISTA_CORE_ENTRY(popup_anchor)(void) {
   const char *tmpdir = getenv("TMPDIR");
   if (!tmpdir) tmpdir = "/tmp";
   snprintf(state_dir, sizeof(state_dir), "%s/sketchybar_popup_state", tmpdir);

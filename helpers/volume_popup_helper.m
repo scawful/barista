@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "barista_core.h"
 
 static const NSUInteger kMaxCacheBytes = 64 * 1024;
 static const NSUInteger kMaxCacheLineBytes = 4 * 1024;
@@ -1187,7 +1188,7 @@ static void usage(const char *program) {
   fprintf(stderr, "Usage: %s [popup_refresh] [--dump0]\n", program);
 }
 
-int main(int argc, const char *argv[]) {
+int BARISTA_CORE_ENTRY(volume_popup_helper)(int argc, const char *argv[]) {
   @autoreleasepool {
     BOOL dumpPayload = NO;
     for (int index = 1; index < argc; index++) {

@@ -1,5 +1,12 @@
 bin
+*.o
+barista-core
 clock_widget
+file_lock
+popup_switch
+system_info_popup_helper
+runtime_context_helper
+volume_popup_helper
 system_info_widget
 perf_clock
 space_manager

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <sys/file.h>
 #include <time.h>
+#include "barista_core.h"
 
 enum {
   EXIT_USAGE_ERROR = 64,
@@ -25,7 +26,7 @@ static int64_t monotonic_milliseconds(void) {
   return (int64_t)timestamp.tv_sec * 1000 + timestamp.tv_nsec / 1000000;
 }
 
-int main(int argc, char **argv) {
+int BARISTA_CORE_ENTRY(file_lock)(int argc, char **argv) {
   char *end = NULL;
   long fd_value;
   long wait_milliseconds = 0;

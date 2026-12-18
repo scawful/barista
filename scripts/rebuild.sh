@@ -112,12 +112,9 @@ build_gui() {
 # Function to build helper binaries
 build_helpers() {
     print_section "Building Helper Binaries"
-    print_info "Building C/C++ helper components..."
+    print_info "Building barista-core and helper links..."
     
-    if cmake --build build --target clock_widget system_info_widget system_info_popup_helper perf_clock file_lock space_manager \
-        submenu_hover popup_anchor popup_hover popup_manager popup_switch \
-        widget_manager menu_action \
-        volume_popup_helper \
+    if cmake --build build --target barista-core \
         && cmake --build build --target sync_binaries; then
         print_info "✓ Helpers build successful!"
     else

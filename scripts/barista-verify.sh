@@ -53,6 +53,7 @@ echo "${YELLOW}▸ Binary Checks${RESET}"
 
 # 2. Check compiled binaries
 BINARIES=(
+  "barista-core"
   "popup_hover"
   "popup_anchor"
   "submenu_hover"

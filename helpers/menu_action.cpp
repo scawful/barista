@@ -6,6 +6,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+#include "barista_core.h"
+
+#ifdef BARISTA_CORE_MULTICALL
+extern "C" int barista_core_menu_action_main(int argc, char *argv[]);
+#endif
 
 static double RESET_DELAY = 0.04;
 static const char *DEFAULT_HILITE = "0x60cba6f7";
@@ -75,7 +80,7 @@ static void reset_background_async(const char *item) {
   }
 }
 
-int main(int argc, char *argv[]) {
+int BARISTA_CORE_ENTRY(menu_action)(int argc, char *argv[]) {
   if (argc < 3) {
     return 1;
   }

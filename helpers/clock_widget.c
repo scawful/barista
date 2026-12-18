@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "barista_core.h"
 
 #define BUFFER_SIZE 128
 
@@ -32,7 +33,7 @@ void get_formatted_time(char *buffer, size_t size) {
     }
 }
 
-int main(int argc, char *argv[]) {
+int BARISTA_CORE_ENTRY(clock_widget)(int argc, char *argv[]) {
     char time_str[BUFFER_SIZE];
     char command[BUFFER_SIZE * 2];
     const char *sender = getenv("SENDER");

@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <limits.h>
+#include "barista_core.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -53,7 +54,7 @@ static int exec_sketchybar(const char* name,
     return 1;
 }
 
-int main(void) {
+int BARISTA_CORE_ENTRY(popup_hover)(void) {
     const char *name = getenv("NAME");
     if (!name || !*name) return 0;
 

@@ -101,11 +101,24 @@ jobs:
         run: |
           set -euo pipefail
           export BARISTA_NATIVE_BIN="$PWD/build/bin/barista-core"
+          # Run every test, then fail; on a failure, re-run it with tracing so
+          # the log shows which command failed.
+          failed=""
           for test_script in $BARISTA_NATIVE_TESTS; do
             echo "::group::$test_script"
-            bash "$test_script"
+            if bash "$test_script"; then
+              echo "::endgroup::"
+              continue
+            fi
             echo "::endgroup::"
+            echo "::error::$test_script failed; re-running with bash -x"
+            bash -x "$test_script" 2>&1 | tail -n 80 || true
+            failed="$failed $test_script"
           done
+          if [ -n "$failed" ]; then
+            echo "Failed:$failed"
+            exit 1
+          fi
 
   helper-tests-source:
     name: helper tests (compiled from source)
@@ -118,8 +131,21 @@ jobs:
         run: |
           set -euo pipefail
           unset BARISTA_NATIVE_BIN BARISTA_SKIP_NATIVE_COMPILE
+          # Run every test, then fail; on a failure, re-run it with tracing so
+          # the log shows which command failed.
+          failed=""
           for test_script in $BARISTA_NATIVE_TESTS; do
             echo "::group::$test_script"
-            bash "$test_script"
+            if bash "$test_script"; then
+              echo "::endgroup::"
+              continue
+            fi
             echo "::endgroup::"
+            echo "::error::$test_script failed; re-running with bash -x"
+            bash -x "$test_script" 2>&1 | tail -n 80 || true
+            failed="$failed $test_script"
           done
+          if [ -n "$failed" ]; then
+            echo "Failed:$failed"
+            exit 1
+          fi

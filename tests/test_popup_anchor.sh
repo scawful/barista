@@ -34,6 +34,19 @@ exit 0
 EOF
 chmod +x "$BIN_DIR/custom-sketchybar"
 
+wait_for_log_pattern() {
+  local pattern="$1"
+  local attempts="${2:-50}"
+  local i
+  for ((i = 0; i < attempts; i++)); do
+    if grep -Fq -- "$pattern" "$LOG_FILE" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.02
+  done
+  return 1
+}
+
 run_target_checks() {
   local target="$1"
   local BARISTA_HOVER_TIMEOUT="0"
@@ -62,9 +75,7 @@ run_target_checks() {
     BARISTA_HOVER_TIMEOUT="0.01" \
     "$target"
 
-  sleep 0.05
-
-  if ! grep -Fq -- 'background.drawing=off background.border_width=0' "$LOG_FILE"; then
+  if ! wait_for_log_pattern 'background.drawing=off background.border_width=0'; then
     echo "FAIL: popup anchor hover highlight should auto-clear after timeout ($target)" >&2
     exit 1
   fi
@@ -112,9 +123,7 @@ run_target_checks() {
     POPUP_CLOSE_DELAY="0" \
     "$target"
 
-  sleep 0.05
-
-  if ! grep -Fq -- 'popup.drawing=off' "$LOG_FILE"; then
+  if ! wait_for_log_pattern 'popup.drawing=off'; then
     echo "FAIL: popup anchor should close popup on global exit ($target)" >&2
     exit 1
   fi
@@ -208,8 +217,7 @@ run_target_checks() {
   PATH="$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
     TMPDIR="$TMP_DIR" NAME="apple_menu" SENDER="mouse.exited.global" \
     POPUP_CLOSE_DELAY="0" "$target"
-  sleep 0.05
-  if ! grep -Fq -- 'popup.drawing=off' "$LOG_FILE"; then
+  if ! wait_for_log_pattern 'popup.drawing=off'; then
     echo "FAIL: global exit should still close after local exit ($target)" >&2
     exit 1
   fi

@@ -79,13 +79,13 @@ int main(void) {
         NSString *scenario = NSProcessInfo.processInfo.environment[@"BARISTA_TEST_EVENT_SCENARIO"];
         NSUInteger eventCount = 0;
         if ([scenario isEqualToString:@"maximum-deferral"]) {
-          for (NSUInteger attempt = 0; attempt < 20; attempt++) {
+          for (NSUInteger attempt = 0; attempt < 40; attempt++) {
             NSString *name = attempt % 2 == 0
                 ? NSWorkspaceDidActivateApplicationNotification
                 : NSWorkspaceActiveSpaceDidChangeNotification;
             [center postNotificationName:name object:nil];
             eventCount++;
-            [NSThread sleepForTimeInterval:0.04];
+            [NSThread sleepForTimeInterval:0.02];
             if (test_query_count(queryLogPath) >= 3) {
               break;
             }

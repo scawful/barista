@@ -16,6 +16,7 @@ HELPER="$TMP_DIR/space_visual_helper"
 YABAI="$TMP_DIR/yabai"
 QUERY_LOG="$TMP_DIR/yabai.log"
 TIMEOUT_PID_LOG="$TMP_DIR/timeout.pid"
+LARGE_JSON="$TMP_DIR/large.json"
 
 cleanup() {
   rm -rf "$TMP_DIR"
@@ -36,6 +37,30 @@ if ! barista_native_use_prebuilt space_visual_helper "$HELPER"; then
     "$SOURCE" \
     -o "$HELPER"
 fi
+
+python3 - "$LARGE_JSON" <<'PY'
+import json
+import sys
+
+windows = [
+    {
+        "id": index,
+        "app": "Ignored " + ("x" * 48),
+        "has-focus": False,
+        "is-minimized": True,
+    }
+    for index in range(5000)
+]
+windows.append({
+    "id": 999999,
+    "app": "Large Winner",
+    "has-focus": False,
+    "is-minimized": False,
+})
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(windows, handle, separators=(",", ":"))
+    handle.write("\n")
+PY
 
 cat > "$YABAI" <<'EOF'
 #!/bin/bash
@@ -93,26 +118,7 @@ case "${BARISTA_TEST_SCENARIO:-success}:$space_index" in
     exit 0
     ;;
   large:*)
-    exec /usr/bin/python3 - <<'PY'
-import json
-
-windows = [
-    {
-        "id": index,
-        "app": "Ignored " + ("x" * 48),
-        "has-focus": False,
-        "is-minimized": True,
-    }
-    for index in range(5000)
-]
-windows.append({
-    "id": 999999,
-    "app": "Large Winner",
-    "has-focus": False,
-    "is-minimized": False,
-})
-print(json.dumps(windows, separators=(",", ":")))
-PY
+    exec /bin/cat "$BARISTA_TEST_LARGE_JSON"
     ;;
   *)
     printf '[]\n'
@@ -128,6 +134,7 @@ run_helper() {
     BARISTA_YABAI_BIN="$YABAI" \
     BARISTA_TEST_QUERY_LOG="$QUERY_LOG" \
     BARISTA_TEST_TIMEOUT_PID_LOG="$TIMEOUT_PID_LOG" \
+    BARISTA_TEST_LARGE_JSON="$LARGE_JSON" \
     BARISTA_TEST_SCENARIO="${BARISTA_TEST_SCENARIO:-success}" \
     "$HELPER" "$@"
 }

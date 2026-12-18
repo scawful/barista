@@ -19,20 +19,24 @@ trap cleanup EXIT
 mkdir -p "$BIN_DIR"
 
 cat > "$BIN_DIR/sketchybar" <<EOF
-#!/bin/bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 printf '%s\n' "\$*" >> "$LOG_FILE"
 exit 0
 EOF
 chmod +x "$BIN_DIR/sketchybar"
 
 cat > "$BIN_DIR/custom-sketchybar" <<EOF
-#!/bin/bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 printf 'custom\t%s\n' "\$*" >> "$LOG_FILE"
 exit 0
 EOF
 chmod +x "$BIN_DIR/custom-sketchybar"
+
+# Hosted macOS VMs can briefly stall past the 0.5s live hover dispatch budget
+# when spawning perl + stub shell scripts.
+export BARISTA_HOVER_DISPATCH_TIMEOUT="2.0"
 
 wait_for_log_pattern() {
   local pattern="$1"
@@ -142,6 +146,7 @@ run_target_checks() {
   fi
   if ! grep -Fq -- "custom	--animate sin $default_duration --set apple_menu" "$LOG_FILE"; then
     echo "FAIL: popup anchor should honor BARISTA_SKETCHYBAR_BIN ($target)" >&2
+    cat "$LOG_FILE" >&2
     exit 1
   fi
 

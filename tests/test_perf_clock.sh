@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/perf_clock.c"
 CC_BIN="${CC:-$(command -v cc 2>/dev/null || true)}"
 TMP_DIR="$(mktemp -d)"
@@ -13,12 +15,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -n "$CC_BIN" ] || {
-  echo "FAIL: a C compiler is required" >&2
-  exit 1
-}
+if ! barista_native_use_prebuilt perf_clock "$BIN"; then
+  barista_native_require_compile
+  [ -n "$CC_BIN" ] || {
+    echo "FAIL: a C compiler is required" >&2
+    exit 1
+  }
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
 
-"$CC_BIN" -std=c99 -Wall -Wextra -Werror "$SOURCE" -o "$BIN"
+  "$CC_BIN" -std=c99 -Wall -Wextra -Werror "$SOURCE" -o "$BIN"
+fi
 
 before_seconds="$(date +%s)"
 first="$("$BIN")"

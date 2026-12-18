@@ -1,0 +1,125 @@
+name: Native macOS
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  # Every helper name that build/bin/<name> must link to barista-core.
+  BARISTA_CORE_HELPERS: >-
+    clock_widget system_info_widget system_info_popup_helper space_manager
+    submenu_hover popup_anchor popup_hover popup_manager popup_switch
+    widget_manager menu_action runtime_context_helper space_visual_helper
+    volume_popup_helper file_lock perf_clock
+  # Shell tests that build native helpers (they source tests/lib/native.sh).
+  BARISTA_NATIVE_TESTS: >-
+    tests/test_file_lock.sh tests/test_perf_clock.sh tests/test_menu_action.sh
+    tests/test_popup_anchor.sh tests/test_popup_hover.sh
+    tests/test_hover_serialization.sh tests/test_popup_manager.sh
+    tests/test_space_visual_helper.sh tests/test_space_visuals.sh
+    tests/test_system_info_widget.sh tests/test_volume_popup_helper.sh
+    tests/test_runtime_context_helper_publication.sh
+    tests/test_runtime_context_helper_subprocess.sh
+
+jobs:
+  barista-core:
+    name: barista-core (prebuilt)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build barista-core
+        run: cmake --build build --target barista-core --parallel
+
+      - name: Check helper links
+        run: |
+          set -euo pipefail
+          core="build/bin/barista-core"
+          [ -f "$core" ] && [ -x "$core" ] || { echo "::error::missing $core"; exit 1; }
+          count=0
+          for name in $BARISTA_CORE_HELPERS; do
+            link="build/bin/$name"
+            if [ ! -L "$link" ]; then
+              echo "::error::$link is not a symlink"
+              exit 1
+            fi
+            target="$(readlink "$link")"
+            if [ "${target##*/}" != "barista-core" ] || [ ! "$link" -ef "$core" ]; then
+              echo "::error::$link points to $target, not barista-core"
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          [ "$count" -eq 16 ] || { echo "::error::expected 16 helper links, checked $count"; exit 1; }
+          echo "all $count helper links resolve to barista-core"
+
+      - name: Smoke test dispatch
+        run: |
+          set -euo pipefail
+          # argv[0] dispatch and explicit "barista-core <name>" dispatch.
+          [ "$(build/bin/popup_manager protocol)" = "barista-popup-switch-v1" ]
+          [ "$(build/bin/barista-core popup_manager protocol)" = "barista-popup-switch-v1" ]
+          if build/bin/barista-core no_such_helper >/dev/null 2>&1; then
+            echo "::error::barista-core must reject unknown helper names"
+            exit 1
+          fi
+
+          # menu_action against a stub sketchybar, as in tests/test_menu_action.sh.
+          smoke="$(mktemp -d)"
+          trap 'rm -rf "$smoke"' EXIT
+          cat > "$smoke/sketchybar" <<EOF
+          #!/bin/bash
+          printf '%s\n' "\$*" >> "$smoke/sketchybar.log"
+          EOF
+          chmod +x "$smoke/sketchybar"
+          HOME="$smoke" \
+            BASH_ENV="" \
+            BARISTA_SKETCHYBAR_BIN="$smoke/sketchybar" \
+            MENU_ACTION_RESET_DELAY=0 \
+            MENU_ACTION_CMD="" \
+            build/bin/menu_action smoke.item smoke.popup
+          for _ in $(seq 1 100); do
+            grep -Fq -- '--set smoke.item background.drawing=on' "$smoke/sketchybar.log" 2>/dev/null && break
+            sleep 0.1
+          done
+          cat "$smoke/sketchybar.log"
+          grep -Fq -- '--set smoke.item background.drawing=on' "$smoke/sketchybar.log"
+          grep -Fq -- '--set smoke.popup popup.drawing=off' "$smoke/sketchybar.log"
+
+      - name: Helper tests against barista-core
+        run: |
+          set -euo pipefail
+          export BARISTA_NATIVE_BIN="$PWD/build/bin/barista-core"
+          for test_script in $BARISTA_NATIVE_TESTS; do
+            echo "::group::$test_script"
+            bash "$test_script"
+            echo "::endgroup::"
+          done
+
+  helper-tests-source:
+    name: helper tests (compiled from source)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Helper tests with throwaway compiles
+        run: |
+          set -euo pipefail
+          unset BARISTA_NATIVE_BIN BARISTA_SKIP_NATIVE_COMPILE
+          for test_script in $BARISTA_NATIVE_TESTS; do
+            echo "::group::$test_script"
+            bash "$test_script"
+            echo "::endgroup::"
+          done

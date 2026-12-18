@@ -8,6 +8,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/volume_popup_helper.m"
 TMP_DIR="$(mktemp -d)"
 HELPER="$TMP_DIR/volume_popup_helper"
@@ -19,19 +21,24 @@ cleanup() {
 trap cleanup EXIT
 
 CC_BIN="${CC:-$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)}"
-if [[ -z "$CC_BIN" ]]; then
-  printf 'test_volume_popup_helper.sh: skipped (Objective-C compiler unavailable)\n'
-  exit 0
+if ! barista_native_use_prebuilt volume_popup_helper "$HELPER"; then
+  barista_native_require_compile
+  if [[ -z "$CC_BIN" ]]; then
+    printf 'test_volume_popup_helper.sh: skipped (Objective-C compiler unavailable)\n'
+    exit 0
+  fi
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
+
+  "$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
+    -framework Foundation \
+    -framework CoreAudio \
+    -framework AudioToolbox \
+    "$SOURCE" \
+    -o "$HELPER"
 fi
 
-"$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
-  -framework Foundation \
-  -framework CoreAudio \
-  -framework AudioToolbox \
-  "$SOURCE" \
-  -o "$HELPER"
-
-cat > "$TMP_DIR/test_response.m" <<EOF
+if barista_native_harness_allowed "response_is_success harness"; then
+  cat > "$TMP_DIR/test_response.m" <<EOF
 #define main barista_volume_popup_helper_main
 #include "$SOURCE"
 #undef main
@@ -52,13 +59,14 @@ int main(void) {
   return 0;
 }
 EOF
-"$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
-  -framework Foundation \
-  -framework CoreAudio \
-  -framework AudioToolbox \
-  "$TMP_DIR/test_response.m" \
-  -o "$TMP_DIR/test_response"
-"$TMP_DIR/test_response"
+  "$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
+    -framework Foundation \
+    -framework CoreAudio \
+    -framework AudioToolbox \
+    "$TMP_DIR/test_response.m" \
+    -o "$TMP_DIR/test_response"
+  "$TMP_DIR/test_response"
+fi
 
 mkdir -p "$CACHE_DIR"
 cat > "$CACHE_DIR/media.tsv" <<'EOF'

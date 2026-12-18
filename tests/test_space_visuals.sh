@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SCRIPT="$ROOT_DIR/plugins/space_visuals.sh"
 STATS_SCRIPT="$ROOT_DIR/bin/barista-stats.sh"
 TMP_DIR="$(mktemp -d)"
@@ -30,8 +32,12 @@ cp "$STATS_SCRIPT" "$CONFIG_DIR/bin/barista-stats.sh"
 chmod +x "$CONFIG_DIR/bin/barista-stats.sh"
 
 CC_BIN="${CC:-$(command -v cc 2>/dev/null || true)}"
-[ -n "$CC_BIN" ] || { echo "FAIL: a C compiler is required for the native lock test boundary" >&2; exit 1; }
-"$CC_BIN" -std=c99 -Wall -Wextra -Werror "$ROOT_DIR/helpers/file_lock.c" -o "$BIN_DIR/file_lock"
+if ! barista_native_use_prebuilt file_lock "$BIN_DIR/file_lock"; then
+  barista_native_require_compile
+  [ -n "$CC_BIN" ] || { echo "FAIL: a C compiler is required for the native lock test boundary" >&2; exit 1; }
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
+  "$CC_BIN" -std=c99 -Wall -Wextra -Werror "$ROOT_DIR/helpers/file_lock.c" -o "$BIN_DIR/file_lock"
+fi
 
 cat > "$BIN_DIR/perf_clock" <<'EOF'
 #!/bin/bash

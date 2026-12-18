@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "${ROOT_DIR}/tests/lib/native.sh"
 TMP_ROOT="$(mktemp -d)"
 REGISTRY_DIR="${TMP_ROOT}/registry"
 LOG_FILE="${TMP_ROOT}/sketchybar.log"
@@ -28,11 +30,17 @@ set -euo pipefail
 EOF
 chmod +x "${FAKE_SKETCHYBAR}"
 
-"${CC:-cc}" -std=c99 -Wall -Wextra -Werror \
-  "${ROOT_DIR}/helpers/popup_manager.c" -o "${NATIVE_MANAGER}"
-"${CC:-cc}" -std=c99 -Wall -Wextra -Werror \
-  "${ROOT_DIR}/tests/test_popup_manager_dispatch.c" -o "${DISPATCH_TEST}"
-"${DISPATCH_TEST}"
+if ! barista_native_use_prebuilt popup_manager "${NATIVE_MANAGER}"; then
+  barista_native_require_compile
+  barista_native_exec_probe "${CC:-cc}" "${TMP_ROOT}"
+  "${CC:-cc}" -std=c99 -Wall -Wextra -Werror \
+    "${ROOT_DIR}/helpers/popup_manager.c" -o "${NATIVE_MANAGER}"
+fi
+if barista_native_harness_allowed "popup_manager_dispatch"; then
+  "${CC:-cc}" -std=c99 -Wall -Wextra -Werror \
+    "${ROOT_DIR}/tests/test_popup_manager_dispatch.c" -o "${DISPATCH_TEST}"
+  "${DISPATCH_TEST}"
+fi
 test "$("${NATIVE_MANAGER}" protocol)" = "barista-popup-switch-v1"
 test "$("${ROOT_DIR}/plugins/popup_manager.sh" protocol)" = "barista-popup-switch-v1"
 

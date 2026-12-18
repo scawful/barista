@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SHELL_SCRIPT="$ROOT_DIR/plugins/popup_anchor.sh"
 HELPER_SOURCE="$ROOT_DIR/helpers/popup_anchor.c"
 TMP_DIR="$(mktemp -d)"
@@ -215,8 +217,12 @@ run_target_checks() {
 
 run_target_checks "$SHELL_SCRIPT"
 
-if command -v clang >/dev/null 2>&1; then
-  HELPER_BIN="$TMP_DIR/popup_anchor"
+HELPER_BIN="$TMP_DIR/popup_anchor"
+if barista_native_use_prebuilt popup_anchor "$HELPER_BIN"; then
+  run_target_checks "$HELPER_BIN"
+elif command -v clang >/dev/null 2>&1; then
+  barista_native_require_compile
+  barista_native_exec_probe clang "$TMP_DIR"
   clang -O2 -Wall -Wextra -o "$HELPER_BIN" "$HELPER_SOURCE"
   run_target_checks "$HELPER_BIN"
 fi

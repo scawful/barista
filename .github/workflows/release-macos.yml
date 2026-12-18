@@ -1,0 +1,213 @@
+name: Release macOS
+
+# Builds, signs, notarizes and publishes barista-core for tags like v1.2.3.
+#
+# Create these secrets in the protected `release` environment:
+#   MACOS_DEVELOPER_ID_APPLICATION_P12       base64 .p12 with the "Developer ID Application" cert and key
+#   MACOS_DEVELOPER_ID_APPLICATION_PASSWORD  password for that .p12
+#   MACOS_DEVELOPER_ID_INSTALLER_P12         base64 .p12 with the "Developer ID Installer" cert and key (productsign)
+#   MACOS_DEVELOPER_ID_INSTALLER_PASSWORD    password for that .p12
+#   APP_STORE_CONNECT_API_KEY_P8             base64 App Store Connect API private key (AuthKey_XXXX.p8)
+#   APP_STORE_CONNECT_API_KEY_ID             App Store Connect API key ID
+#   APP_STORE_CONNECT_ISSUER_ID              App Store Connect issuer ID
+# Optional environment variable (not secret):
+#   MACOS_BUNDLE_ID_PREFIX                   reverse-DNS prefix for identifiers (default: io.github.scawful)
+#
+# Protect the `release` environment with required reviewers and restrict it to
+# v*.*.* tags so the signing secrets are only exposed to reviewed releases.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      BUNDLE_PREFIX: ${{ vars.MACOS_BUNDLE_ID_PREFIX || 'io.github.scawful' }}
+      VERSION: ${{ github.ref_name }}
+      INSTALL_DIR: /usr/local/libexec/barista
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure (universal)
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build barista-core
+        run: cmake --build build --target barista-core --parallel
+
+      - name: Check architectures
+        run: |
+          set -euo pipefail
+          lipo -info build/bin/barista-core
+          for arch in arm64 x86_64; do
+            lipo build/bin/barista-core -verify_arch "$arch" \
+              || { echo "::error::barista-core is missing $arch"; exit 1; }
+          done
+
+      - name: Import signing identities
+        env:
+          APP_P12: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_P12 }}
+          APP_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_PASSWORD }}
+          INSTALLER_P12: ${{ secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 }}
+          INSTALLER_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_INSTALLER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/barista-release.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+
+          umask 077
+          printf '%s' "$APP_P12" | base64 --decode > "$RUNNER_TEMP/app.p12"
+          printf '%s' "$INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/app.p12" -k "$keychain" -f pkcs12 \
+            -P "$APP_P12_PASSWORD" -T /usr/bin/codesign
+          security import "$RUNNER_TEMP/installer.p12" -k "$keychain" -f pkcs12 \
+            -P "$INSTALLER_P12_PASSWORD" -T /usr/bin/productsign
+          rm -f "$RUNNER_TEMP/app.p12" "$RUNNER_TEMP/installer.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" >/dev/null
+          # Put the temp keychain first in the search list.
+          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$keychain" $existing
+
+          app_identity="$(security find-identity -v -p codesigning "$keychain" \
+            | awk -F'"' '/Developer ID Application:/ { split($1, f, " "); print f[2]; exit }')"
+          installer_identity="$(security find-identity -v -p basic "$keychain" \
+            | awk -F'"' '/Developer ID Installer:/ { split($1, f, " "); print f[2]; exit }')"
+          [ -n "$app_identity" ] || { echo "::error::no Developer ID Application identity"; exit 1; }
+          [ -n "$installer_identity" ] || { echo "::error::no Developer ID Installer identity"; exit 1; }
+          {
+            echo "KEYCHAIN=$keychain"
+            echo "APP_IDENTITY=$app_identity"
+            echo "INSTALLER_IDENTITY=$installer_identity"
+          } >> "$GITHUB_ENV"
+
+      - name: Sign barista-core (hardened runtime)
+        run: |
+          set -euo pipefail
+          codesign --force --options runtime --timestamp \
+            --identifier "$BUNDLE_PREFIX.barista-core" \
+            --keychain "$KEYCHAIN" \
+            --sign "$APP_IDENTITY" \
+            build/bin/barista-core
+          codesign --verify --strict --verbose=2 build/bin/barista-core
+          codesign --display --verbose=4 build/bin/barista-core 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+          grep -Eq '^CodeDirectory .*flags=.*\(runtime\)' "$RUNNER_TEMP/codesign.txt"
+          grep -Fqx "Identifier=$BUNDLE_PREFIX.barista-core" "$RUNNER_TEMP/codesign.txt"
+
+      - name: Build and sign the installer package
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/pkgroot"
+          dest="$root$INSTALL_DIR"
+          mkdir -p "$dest" dist
+          cp -p build/bin/barista-core "$dest/barista-core"
+          # Recreate every helper link that the build pointed at barista-core.
+          links=0
+          for link in build/bin/*; do
+            [ -L "$link" ] && [ "$link" -ef build/bin/barista-core ] || continue
+            ln -s barista-core "$dest/${link##*/}"
+            links=$((links + 1))
+          done
+          [ "$links" -gt 0 ] || { echo "::error::no helper links found in build/bin"; exit 1; }
+          ls -l "$dest"
+
+          pkgbuild --root "$root" \
+            --identifier "$BUNDLE_PREFIX.barista-core.pkg" \
+            --version "${VERSION#v}" \
+            --install-location / \
+            "$RUNNER_TEMP/barista-core-unsigned.pkg"
+          productsign --sign "$INSTALLER_IDENTITY" \
+            --keychain "$KEYCHAIN" \
+            --timestamp \
+            "$RUNNER_TEMP/barista-core-unsigned.pkg" \
+            "dist/barista-core-$VERSION.pkg"
+          pkgutil --check-signature "dist/barista-core-$VERSION.pkg"
+
+      - name: Notarize and staple
+        env:
+          ASC_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          pkg="dist/barista-core-$VERSION.pkg"
+          key="$RUNNER_TEMP/AuthKey.p8"
+          umask 077
+          printf '%s' "$ASC_KEY_P8" | base64 --decode > "$key"
+          xcrun notarytool submit "$pkg" \
+            --key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
+            --wait --timeout 30m --output-format json > "$RUNNER_TEMP/notary.json"
+          cat "$RUNNER_TEMP/notary.json"
+          status="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$RUNNER_TEMP/notary.json")"
+          if [ "$status" != "Accepted" ]; then
+            submission="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$RUNNER_TEMP/notary.json")"
+            if [ -n "$submission" ]; then
+              xcrun notarytool log "$submission" \
+                --key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" || true
+            fi
+            echo "::error::notarization status: ${status:-unknown}"
+            exit 1
+          fi
+          xcrun stapler staple "$pkg"
+          xcrun stapler validate "$pkg"
+          spctl --assess --type install --verbose=2 "$pkg"
+
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          shasum -a 256 barista-core-*.pkg > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            dist/*.pkg
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$VERSION" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$VERSION" \
+              --generate-notes \
+              --verify-tag
+          fi
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then
+            security delete-keychain "$KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/app.p12" "$RUNNER_TEMP/installer.p12"

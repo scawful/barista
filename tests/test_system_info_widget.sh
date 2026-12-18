@@ -7,22 +7,32 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 TMP_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
 
-clang -std=c99 -Wall -Wextra -Werror -O2 \
-  "$ROOT_DIR/tests/test_system_info_widget.c" \
-  -framework CoreFoundation -framework IOKit -framework SystemConfiguration \
-  -o "$TMP_DIR/system_info_widget_test"
-"$TMP_DIR/system_info_widget_test"
+if ! barista_native_prebuilt; then
+  barista_native_require_compile
+  barista_native_exec_probe clang "$TMP_DIR"
+fi
+if barista_native_harness_allowed "system_info_widget_test"; then
+  clang -std=c99 -Wall -Wextra -Werror -O2 \
+    "$ROOT_DIR/tests/test_system_info_widget.c" \
+    -framework CoreFoundation -framework IOKit -framework SystemConfiguration \
+    -o "$TMP_DIR/system_info_widget_test"
+  "$TMP_DIR/system_info_widget_test"
+fi
 
-clang -std=c99 -Wall -Wextra -Werror -O2 \
-  "$ROOT_DIR/helpers/system_info_widget.c" \
-  -framework CoreFoundation -framework IOKit -framework SystemConfiguration \
-  -o "$TMP_DIR/system_info_popup_helper"
+if ! barista_native_use_prebuilt system_info_popup_helper "$TMP_DIR/system_info_popup_helper"; then
+  clang -std=c99 -Wall -Wextra -Werror -O2 \
+    "$ROOT_DIR/helpers/system_info_widget.c" \
+    -framework CoreFoundation -framework IOKit -framework SystemConfiguration \
+    -o "$TMP_DIR/system_info_popup_helper"
+fi
 
 if grep -Fq -- "-listallhardwareports" "$ROOT_DIR/helpers/system_info_widget.c"; then
   echo "FAIL: native source must not probe networksetup hardware ports" >&2

@@ -8,6 +8,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/space_visual_helper.m"
 TMP_DIR="$(mktemp -d)"
 HELPER="$TMP_DIR/space_visual_helper"
@@ -21,15 +23,19 @@ cleanup() {
 trap cleanup EXIT
 
 CC_BIN="${CC:-$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)}"
-if [[ -z "$CC_BIN" ]]; then
-  printf 'test_space_visual_helper.sh: skipped (Objective-C compiler unavailable)\n'
-  exit 0
-fi
+if ! barista_native_use_prebuilt space_visual_helper "$HELPER"; then
+  barista_native_require_compile
+  if [[ -z "$CC_BIN" ]]; then
+    printf 'test_space_visual_helper.sh: skipped (Objective-C compiler unavailable)\n'
+    exit 0
+  fi
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
 
-"$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
-  -framework Foundation \
-  "$SOURCE" \
-  -o "$HELPER"
+  "$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
+    -framework Foundation \
+    "$SOURCE" \
+    -o "$HELPER"
+fi
 
 cat > "$YABAI" <<'EOF'
 #!/bin/bash

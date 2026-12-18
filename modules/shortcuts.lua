@@ -387,10 +387,6 @@ local function open_app_command(app_path, app_name)
 end
 
 local function help_center_action()
-  local help_center_bin, help_center_ok = locator.resolve_help_center_bin(CONFIG_DIR)
-  if help_center_ok and help_center_bin then
-    return shell_quote(help_center_bin)
-  end
   local fallback_doc = CONFIG_DIR .. "/docs/features/ICONS_AND_SHORTCUTS.md"
   if locator.path_exists(fallback_doc, false) then
     return open_path_command(fallback_doc)
@@ -399,10 +395,6 @@ local function help_center_action()
 end
 
 local function icon_browser_action()
-  local icon_browser_bin, icon_browser_ok = locator.resolve_icon_browser_bin(CONFIG_DIR)
-  if icon_browser_ok and icon_browser_bin then
-    return shell_quote(icon_browser_bin)
-  end
   local fallback_doc = CONFIG_DIR .. "/docs/features/ICON_REFERENCE.md"
   if locator.path_exists(fallback_doc, false) then
     return open_path_command(fallback_doc)

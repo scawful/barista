@@ -1,11 +1,10 @@
 #!/bin/bash
-# Rebuild helpers/GUI and reload SketchyBar safely.
+# Rebuild helpers and reload SketchyBar safely.
 
 set -euo pipefail
 
 CONFIG_DIR="${CONFIG_DIR:-$HOME/.config/sketchybar}"
 HELPERS_DIR="$CONFIG_DIR/helpers"
-GUI_DIR="$CONFIG_DIR/gui"
 LAUNCH_HELPER="$CONFIG_DIR/helpers/launch_agent_manager.sh"
 SKETCHYBAR_BIN="${SKETCHYBAR_BIN:-/opt/homebrew/opt/sketchybar/bin/sketchybar}"
 
@@ -23,14 +22,6 @@ if [[ $RELOAD_ONLY -eq 0 ]]; then
     log "Building helpers..."
     /usr/bin/make -C "$HELPERS_DIR" all >/tmp/barista_build_helpers.log 2>&1 || {
       cat /tmp/barista_build_helpers.log >&2
-      exit 1
-    }
-  fi
-
-  if [[ -d "$GUI_DIR" && -x "$CONFIG_DIR/scripts/rebuild_gui.sh" ]]; then
-    log "Building GUI tools..."
-    "$CONFIG_DIR/scripts/rebuild_gui.sh" >/tmp/barista_build_gui.log 2>&1 || {
-      cat /tmp/barista_build_gui.log >&2
       exit 1
     }
   fi

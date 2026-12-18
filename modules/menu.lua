@@ -499,18 +499,18 @@ function menu.render_all_menus(ctx)
       name = "menu.tools.help_center",
       icon = "󰘥",
       label = "Help Center",
-      action = help_center,
+      action = ctx.open_path(help_center),
     })
   end
 
-  local icon_browser = (ctx.paths and ctx.paths.config_dir) and (ctx.paths.config_dir .. "/gui/bin/icon_browser") or nil
+  local icon_browser = (ctx.paths and ctx.paths.config_dir) and (ctx.paths.config_dir .. "/docs/features/ICON_REFERENCE.md") or nil
   if icon_browser and path_exists(icon_browser, false) then
     table.insert(apple_menu_items, {
       type = "item",
       name = "menu.tools.icon_browser",
       icon = "󰈙",
       label = "Icon Browser",
-      action = icon_browser,
+      action = ctx.open_path(icon_browser),
     })
   end
 

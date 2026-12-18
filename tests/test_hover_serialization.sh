@@ -2,15 +2,23 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 CC_BIN="${CC:-$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)}"
-if [ -z "$CC_BIN" ]; then
-  printf 'test_hover_serialization.sh: skipped (C compiler unavailable)\n'
-  exit 0
+if barista_native_use_prebuilt popup_anchor "$TMP_DIR/popup_anchor"; then
+  barista_native_use_prebuilt file_lock "$TMP_DIR/file_lock"
+else
+  barista_native_require_compile
+  if [ -z "$CC_BIN" ]; then
+    printf 'test_hover_serialization.sh: skipped (C compiler unavailable)\n'
+    exit 0
+  fi
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
+  "$CC_BIN" -O2 -Wall -Wextra -o "$TMP_DIR/popup_anchor" "$ROOT_DIR/helpers/popup_anchor.c"
+  "$CC_BIN" -O2 -Wall -Wextra -o "$TMP_DIR/file_lock" "$ROOT_DIR/helpers/file_lock.c"
 fi
-"$CC_BIN" -O2 -Wall -Wextra -o "$TMP_DIR/popup_anchor" "$ROOT_DIR/helpers/popup_anchor.c"
-"$CC_BIN" -O2 -Wall -Wextra -o "$TMP_DIR/file_lock" "$ROOT_DIR/helpers/file_lock.c"
 
 python3 - "$ROOT_DIR" "$TMP_DIR" <<'PY'
 import fcntl

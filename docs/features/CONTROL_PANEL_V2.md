@@ -1,5 +1,10 @@
 # SketchyBar Control Panel V2
 
+> Historical: this describes the Objective-C V2 panel, which has been removed.
+> The current panel is the SwiftUI app in `native/BaristaControlPanel`; build it
+> with `scripts/barista_control_panel.sh bundle` and open it with
+> `bin/open_control_panel.sh`. See `BARISTA_CONTROL_PANEL.md`.
+
 A comprehensive macOS native control panel for managing your SketchyBar configuration with a modern tabbed interface.
 
 ## Features
@@ -122,7 +127,7 @@ With `menus.apple.enabled=false` there is no Apple chip; use `⌘⌥P` or the
 #### 3. Command Line
 ```bash
 # From an installed config
-~/.config/sketchybar/gui/bin/config_menu_v2
+~/.config/sketchybar/bin/open_control_panel.sh
 
 # From the Barista repo
 BARISTA_CONFIG_DIR=/path/to/barista ./bin/open_control_panel.sh
@@ -131,19 +136,13 @@ BARISTA_CONFIG_DIR=/path/to/barista ./bin/open_control_panel.sh
 #### 4. Programmatic Launch
 ```lua
 -- From sketchybar configuration
-os.execute("~/.config/sketchybar/gui/bin/config_menu_v2 &")
+os.execute("~/.config/sketchybar/bin/open_control_panel.sh &")
 ```
 
 ### Building from Source
 ```bash
-cd ~/.config/sketchybar/gui  # or /path/to/barista/gui
-make config_v2
-```
-
-Or build all GUI tools:
-```bash
-cd ~/.config/sketchybar/gui
-make all
+cd /path/to/barista
+scripts/barista_control_panel.sh bundle
 ```
 
 ### Configuration File Structure
@@ -284,11 +283,10 @@ To add custom features:
 ### Control Panel Won't Launch
 ```bash
 # Check build status
-cd ~/.config/sketchybar/gui
-make config_v2
+scripts/barista_control_panel.sh bundle
 
 # Check logs
-tail -f /tmp/sketchybar_config_menu.log
+tail -f "${TMPDIR:-/tmp}/barista_control_panel.log"
 ```
 
 ### Changes Not Applying

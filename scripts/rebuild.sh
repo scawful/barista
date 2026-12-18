@@ -1,6 +1,6 @@
 #!/bin/bash
 # Master rebuild script for Barista
-# Rebuilds all components: helpers, GUI, and everything else
+# Rebuilds all components: helpers, the SwiftUI control panel, and everything else
 # Usage: ./rebuild.sh [clean|rebuild|gui|helpers|all|help]
 
 set -e
@@ -43,7 +43,7 @@ Usage: ./rebuild.sh [OPTION]
 Options:
   clean       Clean build directory and rebuild everything from scratch
   rebuild     Rebuild all components (default)
-  gui         Rebuild only GUI components (config_menu, icon_browser, help_center)
+  gui         Rebuild only the SwiftUI control panel (scripts/barista_control_panel.sh bundle)
   helpers     Rebuild only helper binaries (C/C++ components)
   all         Rebuild everything (same as rebuild)
   help        Show this help message
@@ -51,7 +51,7 @@ Options:
 Examples:
   ./rebuild.sh           # Quick rebuild everything
   ./rebuild.sh clean     # Clean rebuild everything
-  ./rebuild.sh gui       # Rebuild only GUI
+  ./rebuild.sh gui       # Rebuild only the control panel
   ./rebuild.sh helpers   # Rebuild only helpers
 
 The script will:
@@ -96,15 +96,15 @@ clean_build() {
     mkdir -p build
 }
 
-# Function to build GUI components
+# Function to build the SwiftUI control panel (outside the repo build dir)
 build_gui() {
-    print_section "Building GUI Components"
-    print_info "Building config_menu, Barista.app, icon_browser, help_center..."
-    
-    if cmake --build build --target config_menu barista_control_panel_app icon_browser help_center; then
-        print_info "✓ GUI build successful!"
+    print_section "Building Control Panel"
+    print_info "Building Barista.app via scripts/barista_control_panel.sh bundle..."
+
+    if "$SCRIPT_DIR/barista_control_panel.sh" bundle; then
+        print_info "✓ Control panel build successful!"
     else
-        print_error "GUI build failed!"
+        print_error "Control panel build failed!"
         return 1
     fi
 }
@@ -112,12 +112,9 @@ build_gui() {
 # Function to build helper binaries
 build_helpers() {
     print_section "Building Helper Binaries"
-    print_info "Building C/C++ helper components..."
+    print_info "Building barista-core and helper links..."
     
-    if cmake --build build --target clock_widget system_info_widget system_info_popup_helper perf_clock file_lock space_manager \
-        submenu_hover popup_anchor popup_hover popup_manager popup_switch \
-        widget_manager menu_action \
-        volume_popup_helper \
+    if cmake --build build --target barista-core \
         && cmake --build build --target sync_binaries; then
         print_info "✓ Helpers build successful!"
     else
@@ -198,10 +195,7 @@ main() {
             show_summary
             ;;
         gui)
-            check_prerequisites
-            configure_cmake
             build_gui
-            show_summary
             ;;
         helpers)
             check_prerequisites

@@ -14,6 +14,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <pthread.h>
+#include "barista_core.h"
 
 // Widget types
 typedef enum {
@@ -477,7 +478,7 @@ void daemon_mode() {
 }
 
 // Main function
-int main(int argc, char* argv[]) {
+int BARISTA_CORE_ENTRY(widget_manager)(int argc, char* argv[]) {
     if (argc < 2) {
         printf("Usage: %s <command> [args]\n", argv[0]);
         printf("Commands:\n");

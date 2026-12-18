@@ -7,8 +7,6 @@ helpers/*.h
 helpers/event_providers/**/*.c
 helpers/event_providers/**/*.h
 helpers/menus/*.c
-gui/*.m
-gui/*.h
 
 # Lua files
 *.lua

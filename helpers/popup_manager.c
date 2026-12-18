@@ -19,6 +19,8 @@
 #include <mach/message.h>
 #endif
 
+#include "barista_core.h"
+
 /*
  * Global Popup Manager
  *
@@ -824,7 +826,7 @@ static void print_usage(const char *program) {
   fprintf(stderr, "Usage: %s [protocol|switch|submenu <item>]\n", program);
 }
 
-int main(int argc, char **argv) {
+int BARISTA_CORE_ENTRY(popup_manager)(int argc, char **argv) {
   int status = 0;
 
   if (argc == 2 && strcmp(argv[1], "protocol") == 0) {

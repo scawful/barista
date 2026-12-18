@@ -24,7 +24,7 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
    network or EventKit APIs.
 2. Lua owns layout. The agent does not create SketchyBar items; it fills items
    that Lua declared.
-3. Native windows that SketchyBar cannot draw well (the dock, rich panels) belong to the agent, not to the `gui/` control panel, which stays a
+3. Native windows that SketchyBar cannot draw well (the dock, rich panels) belong to the agent, not to the control panel (`native/BaristaControlPanel`), which stays a
    settings window.
 4. One process holds a secret or API session. Shell plugins ask the agent
    (CLI or cached file) instead of reading keychain items themselves.

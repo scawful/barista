@@ -457,11 +457,6 @@ Reload: `sketchybar --reload`
 - [Font Awesome Gallery](https://fontawesome.com/icons)
 - [Material Design Icons](https://materialdesignicons.com/)
 
-### Using Icon Browser (Recommended)
-```bash
-~/.config/sketchybar/gui/bin/icon_browser
-```
-
 ### Command Line Search
 ```bash
 ~/.config/sketchybar/bin/icon_manager search apple

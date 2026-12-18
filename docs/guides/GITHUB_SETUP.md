@@ -180,7 +180,7 @@ barista/
 │   └── work.lua
 ├── plugins/              # Shell scripts
 ├── helpers/              # C/C++ performance
-├── gui/                  # Objective-C control panel
+├── native/               # SwiftUI control panel and dock app
 ├── docs/                 # Documentation
 ├── install.sh            # Installer
 ├── README.md

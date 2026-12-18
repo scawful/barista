@@ -61,8 +61,8 @@ cd barista
 brew install sketchybar lua jq
 
 # Build
-make -C helpers clean && make -C helpers
-make -C gui clean && make -C gui all
+cmake -B build -S . && cmake --build build
+scripts/barista_control_panel.sh bundle   # SwiftUI control panel (optional)
 
 # Test
 sketchybar --reload
@@ -82,7 +82,7 @@ sketchybar --reload
 ├── profiles/             # User profiles
 ├── plugins/              # Shell script plugins
 ├── helpers/              # C/C++ performance helpers
-├── gui/                  # Objective-C control panel
+├── native/               # SwiftUI control panel and dock app
 └── docs/                 # Documentation
 ```
 
@@ -279,10 +279,8 @@ To add a new integration:
    ```
 
 6. **Add to control panel** (optional):
-   ```objc
-   // gui/config_menu_v2.m
-   // Add section to IntegrationsTabViewController
-   ```
+   Add a row to the matching surface in
+   `native/BaristaControlPanel/Sources/BaristaControlPanel/Surfaces/`.
 
 7. **Document**:
    - Add to README.md

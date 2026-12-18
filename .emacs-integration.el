@@ -44,7 +44,7 @@
 (defun barista-open-control-panel ()
   "Open the Barista control panel"
   (interactive)
-  (async-shell-command (format "%s/bin/config_menu_v2" barista-config-dir)))
+  (async-shell-command (format "%s/bin/open_control_panel.sh" barista-config-dir)))
 
 ;; Integration with yaze
 (defun barista-open-yaze ()

@@ -2,8 +2,11 @@ cmake_minimum_required(VERSION 3.20)
 project(Barista
   VERSION 2.0.0
   DESCRIPTION "Brewing the perfect macOS status bar experience"
-  LANGUAGES C CXX OBJC OBJCXX
+  LANGUAGES C CXX
 )
+if(APPLE)
+  enable_language(OBJC OBJCXX)
+endif()
 
 # Set C/C++ standards
 set(CMAKE_C_STANDARD 99)
@@ -42,43 +45,27 @@ include_directories(
 
 # Add subdirectories
 add_subdirectory(helpers)
-add_subdirectory(gui)
 
-# Post-build: sync binaries from build/bin/ to project bin/
-# This keeps the deployed location up to date after each build
+# Post-build: put barista-core and one symlink per helper in the project
+# bin/, where the bar looks for them. The binary is copied to a temp name and
+# renamed, so a running copy is never overwritten in place.
 file(MAKE_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
-add_custom_target(sync_binaries ALL
-  COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_BINARY_DIR}/bin
-    ${CMAKE_SOURCE_DIR}/bin
-  COMMENT "Syncing binaries to bin/"
+set(BARISTA_SYNC_COMMANDS
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:barista-core> ${CMAKE_SOURCE_DIR}/bin/.barista-core.tmp
+  COMMAND ${CMAKE_COMMAND} -E rename ${CMAKE_SOURCE_DIR}/bin/.barista-core.tmp ${CMAKE_SOURCE_DIR}/bin/barista-core
 )
-set(BARISTA_SYNC_BINARY_TARGETS
-  clock_widget
-  system_info_widget
-  system_info_popup_helper
-  perf_clock
-  file_lock
-  space_manager
-  submenu_hover
-  popup_anchor
-  popup_hover
-  popup_manager
-  popup_switch
-  widget_manager
-  menu_action
-  runtime_context_helper
-  space_visual_helper
-  volume_popup_helper
-)
-if(APPLE)
-  list(APPEND BARISTA_SYNC_BINARY_TARGETS
-    barista_control_panel_app
-    icon_browser
-    help_center
+foreach(HELPER ${BARISTA_CORE_HELPERS})
+  list(APPEND BARISTA_SYNC_COMMANDS
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_SOURCE_DIR}/bin/${HELPER}
+    COMMAND ${CMAKE_COMMAND} -E create_symlink barista-core ${CMAKE_SOURCE_DIR}/bin/${HELPER}
   )
-endif()
-add_dependencies(sync_binaries ${BARISTA_SYNC_BINARY_TARGETS})
+endforeach()
+add_custom_target(sync_binaries ALL
+  ${BARISTA_SYNC_COMMANDS}
+  COMMENT "Syncing barista-core and helper links to bin/"
+  VERBATIM
+)
+add_dependencies(sync_binaries barista-core)
 set(INSTALL_BIN_DIR "${CMAKE_INSTALL_PREFIX}/bin")
 set(INSTALL_CONFIG_DIR "${CMAKE_INSTALL_PREFIX}")
 

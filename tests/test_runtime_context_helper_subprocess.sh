@@ -7,14 +7,18 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/runtime_context_helper.m"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+barista_native_require_harness
 CC_BIN="${CC:-$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)}"
 if [[ -z "$CC_BIN" ]]; then
   printf 'test_runtime_context_helper_subprocess.sh: skipped (Objective-C compiler unavailable)\n'
   exit 0
 fi
+barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
 
 cat > "$TMP_DIR/probe.m" <<EOF_PROBE
 #define main barista_runtime_context_helper_main

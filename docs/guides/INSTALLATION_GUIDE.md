@@ -76,7 +76,7 @@ brew install barista
 ```
 
 The installer will:
-1. Build all C components and GUI
+1. Build the C helper components
 2. Install configuration files to `~/.config/sketchybar`
 3. Create initial `state.json` if it doesn't exist
 4. Set up `sketchybarrc` entry point

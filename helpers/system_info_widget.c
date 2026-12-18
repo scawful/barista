@@ -33,6 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <SystemConfiguration/SystemConfiguration.h>
+#include "barista_core.h"
 
 extern char **environ;
 
@@ -1304,7 +1305,7 @@ static void usage(const char *program) {
     fprintf(stderr, "Usage: %s [popup_refresh] [--dump0]\n", program);
 }
 
-int main(int argc, char *argv[]) {
+int BARISTA_CORE_ENTRY(system_info_widget)(int argc, char *argv[]) {
     bool popup_refresh = false;
     bool dump_payload = false;
     for (int index = 1; index < argc; index++) {

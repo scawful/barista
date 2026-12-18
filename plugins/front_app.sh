@@ -175,7 +175,7 @@ case "$WINDOW_ID" in ''|*[!0-9]*|0) WINDOW_AVAILABLE="false"; WINDOW_ID="" ;; es
 
 # Filter out barista's own apps - keep previous app visible
 case "$APP_NAME" in
-  config_menu|config_menu_v2|Barista|BaristaControlPanel|"Barista Control Panel"|help_center|icon_browser|sketchybar)
+  Barista|BaristaControlPanel|"Barista Control Panel"|sketchybar)
     exit 0
     ;;
   barista-agent)

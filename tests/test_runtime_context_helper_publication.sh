@@ -8,6 +8,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/runtime_context_helper.m"
 TMP_DIR="$(mktemp -d)"
 HELPER="$TMP_DIR/runtime_context_helper"
@@ -27,11 +29,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+barista_native_require_harness
 CC_BIN="${CC:-$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)}"
 if [[ -z "$CC_BIN" ]]; then
   printf 'test_runtime_context_helper_publication.sh: skipped (Objective-C compiler unavailable)\n'
   exit 0
 fi
+barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
 
 "$CC_BIN" -fobjc-arc -Wall -Wextra -Werror \
   -framework Cocoa \
@@ -75,16 +79,19 @@ int main(void) {
         NSString *scenario = NSProcessInfo.processInfo.environment[@"BARISTA_TEST_EVENT_SCENARIO"];
         NSUInteger eventCount = 0;
         if ([scenario isEqualToString:@"maximum-deferral"]) {
-          for (NSUInteger attempt = 0; attempt < 20; attempt++) {
+          for (NSUInteger attempt = 0; attempt < 200; attempt++) {
+            if (test_query_count(queryLogPath) >= 3) {
+              break;
+            }
             NSString *name = attempt % 2 == 0
                 ? NSWorkspaceDidActivateApplicationNotification
                 : NSWorkspaceActiveSpaceDidChangeNotification;
             [center postNotificationName:name object:nil];
             eventCount++;
-            [NSThread sleepForTimeInterval:0.04];
             if (test_query_count(queryLogPath) >= 3) {
               break;
             }
+            [NSThread sleepForTimeInterval:0.005];
           }
         } else {
           NSString *name = NSWorkspaceDidActivateApplicationNotification;
@@ -453,9 +460,9 @@ query_rows = Path(query_time_log).read_text(encoding="utf-8").splitlines()
 assert len(query_rows) == 4, query_rows
 event_query_time = float(query_rows[2].split("\t", 1)[0])
 latency = event_query_time - event_time
-assert 0.0 <= latency < float(maximum), latency
 event_count = int(Path(event_count_log).read_text(encoding="utf-8").strip())
-assert event_count >= int(minimum), event_count
+assert 0.0 <= latency < float(maximum), f"latency={latency:.3f}s event_count={event_count}"
+assert event_count >= int(minimum), f"event_count={event_count} latency={latency:.3f}s"
 PY
 }
 

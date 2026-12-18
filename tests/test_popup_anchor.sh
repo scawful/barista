@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SHELL_SCRIPT="$ROOT_DIR/plugins/popup_anchor.sh"
 HELPER_SOURCE="$ROOT_DIR/helpers/popup_anchor.c"
 TMP_DIR="$(mktemp -d)"
@@ -17,20 +19,37 @@ trap cleanup EXIT
 mkdir -p "$BIN_DIR"
 
 cat > "$BIN_DIR/sketchybar" <<EOF
-#!/bin/bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 printf '%s\n' "\$*" >> "$LOG_FILE"
 exit 0
 EOF
 chmod +x "$BIN_DIR/sketchybar"
 
 cat > "$BIN_DIR/custom-sketchybar" <<EOF
-#!/bin/bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 printf 'custom\t%s\n' "\$*" >> "$LOG_FILE"
 exit 0
 EOF
 chmod +x "$BIN_DIR/custom-sketchybar"
+
+# Hosted macOS VMs can briefly stall past the 0.5s live hover dispatch budget
+# when spawning perl + stub shell scripts.
+export BARISTA_HOVER_DISPATCH_TIMEOUT="2.0"
+
+wait_for_log_pattern() {
+  local pattern="$1"
+  local attempts="${2:-50}"
+  local i
+  for ((i = 0; i < attempts; i++)); do
+    if grep -Fq -- "$pattern" "$LOG_FILE" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.02
+  done
+  return 1
+}
 
 run_target_checks() {
   local target="$1"
@@ -60,9 +79,7 @@ run_target_checks() {
     BARISTA_HOVER_TIMEOUT="0.01" \
     "$target"
 
-  sleep 0.05
-
-  if ! grep -Fq -- 'background.drawing=off background.border_width=0' "$LOG_FILE"; then
+  if ! wait_for_log_pattern 'background.drawing=off background.border_width=0'; then
     echo "FAIL: popup anchor hover highlight should auto-clear after timeout ($target)" >&2
     exit 1
   fi
@@ -110,9 +127,7 @@ run_target_checks() {
     POPUP_CLOSE_DELAY="0" \
     "$target"
 
-  sleep 0.05
-
-  if ! grep -Fq -- 'popup.drawing=off' "$LOG_FILE"; then
+  if ! wait_for_log_pattern 'popup.drawing=off'; then
     echo "FAIL: popup anchor should close popup on global exit ($target)" >&2
     exit 1
   fi
@@ -131,6 +146,7 @@ run_target_checks() {
   fi
   if ! grep -Fq -- "custom	--animate sin $default_duration --set apple_menu" "$LOG_FILE"; then
     echo "FAIL: popup anchor should honor BARISTA_SKETCHYBAR_BIN ($target)" >&2
+    cat "$LOG_FILE" >&2
     exit 1
   fi
 
@@ -206,8 +222,7 @@ run_target_checks() {
   PATH="$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
     TMPDIR="$TMP_DIR" NAME="apple_menu" SENDER="mouse.exited.global" \
     POPUP_CLOSE_DELAY="0" "$target"
-  sleep 0.05
-  if ! grep -Fq -- 'popup.drawing=off' "$LOG_FILE"; then
+  if ! wait_for_log_pattern 'popup.drawing=off'; then
     echo "FAIL: global exit should still close after local exit ($target)" >&2
     exit 1
   fi
@@ -215,8 +230,12 @@ run_target_checks() {
 
 run_target_checks "$SHELL_SCRIPT"
 
-if command -v clang >/dev/null 2>&1; then
-  HELPER_BIN="$TMP_DIR/popup_anchor"
+HELPER_BIN="$TMP_DIR/popup_anchor"
+if barista_native_use_prebuilt popup_anchor "$HELPER_BIN"; then
+  run_target_checks "$HELPER_BIN"
+elif command -v clang >/dev/null 2>&1; then
+  barista_native_require_compile
+  barista_native_exec_probe clang "$TMP_DIR"
   clang -O2 -Wall -Wextra -o "$HELPER_BIN" "$HELPER_SOURCE"
   run_target_checks "$HELPER_BIN"
 fi

@@ -59,8 +59,8 @@ barista/
 │   │   └── CMakeLists.txt      # Event provider binaries
 │   └── menus/
 │       └── CMakeLists.txt      # Menu binaries
-└── gui/
-    └── CMakeLists.txt          # Objective-C GUI applications
+└── native/
+    └── BaristaControlPanel/    # SwiftUI control panel (Swift package, not CMake)
 ```
 
 ## Components Built
@@ -95,11 +95,15 @@ barista/
 
 - `menus` - Menu system
 
-### GUI Applications (Objective-C)
+### Control Panel (SwiftUI)
 
-- `config_menu` - Configuration panel
-- `icon_browser` - Icon browser
-- `help_center` - Help center
+The control panel is a Swift package in `native/BaristaControlPanel`, built
+outside CMake and outside the repo:
+
+```bash
+scripts/barista_control_panel.sh bundle   # builds ~/.cache/barista-control-panel/Barista.app
+scripts/barista_control_panel.sh open     # bundle + open
+```
 
 ## Installation
 
@@ -138,7 +142,7 @@ The `scripts/rebuild.sh` script provides a convenient build wrapper:
 ./scripts/rebuild.sh --verify         # Build + run test suite
 ./scripts/rebuild.sh --preset dev     # Build with CMake preset
 ./scripts/rebuild.sh helpers          # Rebuild only C/C++ helpers
-./scripts/rebuild.sh gui              # Rebuild only GUI apps
+./scripts/rebuild.sh gui              # Rebuild only the SwiftUI control panel
 ```
 
 ### Running Tests
@@ -211,7 +215,6 @@ brew install cmake
 
 The project previously used Makefiles. The CMake build system replaces:
 - `helpers/makefile` → `helpers/CMakeLists.txt`
-- `gui/Makefile` → `gui/CMakeLists.txt`
 - `helpers/event_providers/makefile` → `helpers/event_providers/CMakeLists.txt`
 - `helpers/menus/makefile` → `helpers/menus/CMakeLists.txt`
 

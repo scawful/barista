@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/menu_action.cpp"
 SHELL_FALLBACK="$ROOT_DIR/plugins/menu_action.sh"
 TMP_DIR="$(mktemp -d)"
@@ -31,10 +33,6 @@ log_lines() {
   fi
 }
 
-[ -n "$CXX_BIN" ] || {
-  echo "FAIL: a C++ compiler is required" >&2
-  exit 1
-}
 mkdir -p "$BIN_DIR" "$HOME_DIR"
 cat > "$SKETCHYBAR" <<EOF
 #!/bin/bash
@@ -45,7 +43,15 @@ cat > "$SKETCHYBAR" <<EOF
 } >> "$LOG"
 EOF
 chmod +x "$SKETCHYBAR"
-"$CXX_BIN" -std=c++17 -Wall -Wextra -Werror "$SOURCE" -o "$HELPER"
+if ! barista_native_use_prebuilt menu_action "$HELPER"; then
+  barista_native_require_compile
+  [ -n "$CXX_BIN" ] || {
+    echo "FAIL: a C++ compiler is required" >&2
+    exit 1
+  }
+  barista_native_exec_probe "$CXX_BIN" "$TMP_DIR"
+  "$CXX_BIN" -std=c++17 -Wall -Wextra -Werror "$SOURCE" -o "$HELPER"
+fi
 
 ITEM='menu row;not shell'
 POPUP='popup name $(literal)'

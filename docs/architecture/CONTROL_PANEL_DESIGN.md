@@ -4,10 +4,9 @@
 
 `bin/open_control_panel.sh` opens `~/.cache/barista-control-panel/Barista.app`
 (bundle `dev.barista.panel`, built by `scripts/barista_control_panel.sh bundle`)
-whenever it is built and the preference is native. `BARISTA_LEGACY_PANEL=1`
-opens the Objective-C V2 panel described further down. The rollback copy of the
-launcher from before the switch is
-`~/.config/barista/rollback/open_control_panel.sh.20261123.bak`.
+whenever it is built and the preference is native. The Objective-C V2 panel
+described further down has been removed from the repo; that section is kept as
+design history.
 
 - **Window**: a normal window. Level `.normal`; never on all Spaces, never
   floating or on top; `PanelWindow.swift` holds the policy and

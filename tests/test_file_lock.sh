@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 SOURCE="$ROOT_DIR/helpers/file_lock.c"
 CC_BIN="${CC:-$(command -v cc 2>/dev/null || true)}"
 TMP_DIR="$(mktemp -d)"
@@ -31,9 +33,13 @@ expect_status() {
     fail "expected status $expected, got $actual: $*"
 }
 
-[ -n "$CC_BIN" ] || fail "a C compiler is required"
+if ! barista_native_use_prebuilt file_lock "$BIN"; then
+  barista_native_require_compile
+  [ -n "$CC_BIN" ] || fail "a C compiler is required"
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
 
-"$CC_BIN" -std=c99 -Wall -Wextra -Werror "$SOURCE" -o "$BIN"
+  "$CC_BIN" -std=c99 -Wall -Wextra -Werror "$SOURCE" -o "$BIN"
+fi
 
 expect_status 64 "$BIN"
 expect_status 64 "$BIN" 9 extra

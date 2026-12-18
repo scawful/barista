@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "barista_core.h"
 
 static const char *resolve_yabai_bin(void) {
     const char *bin = getenv("BARISTA_YABAI_BIN");
@@ -109,7 +110,7 @@ void print_usage(const char *prog) {
     fprintf(stderr, "  swap <idx1> <idx2>  - Swap two spaces\n");
 }
 
-int main(int argc, char *argv[]) {
+int BARISTA_CORE_ENTRY(space_manager)(int argc, char *argv[]) {
     if (argc < 2) {
         print_usage(argv[0]);
         return 1;

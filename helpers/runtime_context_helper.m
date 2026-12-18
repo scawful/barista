@@ -12,6 +12,7 @@
 #import <sys/wait.h>
 #import <time.h>
 #import <unistd.h>
+#include "barista_core.h"
 
 extern char **environ;
 
@@ -796,7 +797,7 @@ static int daemon_loop(void) {
   return daemon_loop_with_notification_center(NSWorkspace.sharedWorkspace.notificationCenter);
 }
 
-int main(int argc, const char *argv[]) {
+int BARISTA_CORE_ENTRY(runtime_context_helper)(int argc, const char *argv[]) {
   @autoreleasepool {
     if (argc < 2) {
       fprintf(stderr, "Usage: %s <refresh-front-app|fresh-front-app|front-app|focused-space|daemon>\n", argv[0]);

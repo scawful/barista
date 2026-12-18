@@ -19,19 +19,6 @@ if [ -n "$SYS_MANUAL_BIN" ]; then
   exit 0
 fi
 
-HELP_CENTER_BIN=""
-if [ -x "$CONFIG_DIR/gui/bin/help_center" ]; then
-  HELP_CENTER_BIN="$CONFIG_DIR/gui/bin/help_center"
-elif [ -x "$CONFIG_DIR/build/bin/help_center" ]; then
-  HELP_CENTER_BIN="$CONFIG_DIR/build/bin/help_center"
-fi
-
-if [ -n "$HELP_CENTER_BIN" ]; then
-  nohup "$HELP_CENTER_BIN" >/dev/null 2>&1 &
-  disown
-  exit 0
-fi
-
 FALLBACK_DOC="$CONFIG_DIR/docs/guides/QUICK_START.md"
 if [ -f "$FALLBACK_DOC" ]; then
   open "$FALLBACK_DOC" >/dev/null 2>&1 || true

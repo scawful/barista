@@ -221,7 +221,7 @@ sketchybar --reload && echo "✅ Reload successful"
 ```bash
 # Test control panel
 # Shift + Click Apple menu icon
-# Or: ~/.config/sketchybar/bin/config_menu_v2
+# Or: ~/.config/sketchybar/bin/open_control_panel.sh
 ```
 
 ### 4. Integrations

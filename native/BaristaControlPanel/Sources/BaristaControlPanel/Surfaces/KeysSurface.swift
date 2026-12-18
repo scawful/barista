@@ -88,8 +88,6 @@ final class TriggerCatalog: ObservableObject {
   }
 
   private static let tools: [(title: String, path: String)] = [
-    ("Help Center", "bin/help_center"),
-    ("Icon Browser", "bin/icon_browser"),
     ("Oracle Agent Manager", "bin/open_oracle_agent_manager.sh"),
     ("Health Check", "bin/barista-health-check.sh"),
   ]

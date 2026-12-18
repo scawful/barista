@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <signal.h>
 #include <errno.h>
+#include "barista_core.h"
 
 static const char *HOVER_BG = "0x80cba6f7";
 static const char *IDLE_BG = "0x00000000";
@@ -125,13 +126,6 @@ static void record_parent_open() {
   close(fd);
 }
 
-static int is_parent_open() {
-  int fd = open(parent_state_file, O_RDONLY);
-  if (fd < 0) return 0;
-  close(fd);
-  return 1;
-}
-
 // Kill any pending close process for this submenu
 static void cancel_pending_close(const char *name) {
   char submenu_pid_file[PATH_MAX];
@@ -220,7 +214,7 @@ static void schedule_close(const char *name) {
   _exit(0);
 }
 
-int main(void) {
+int BARISTA_CORE_ENTRY(submenu_hover)(void) {
   // Prevent zombie processes from fork() in schedule_close()
   signal(SIGCHLD, SIG_IGN);
 

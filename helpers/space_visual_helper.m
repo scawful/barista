@@ -10,6 +10,7 @@
 #import <sys/wait.h>
 #import <time.h>
 #import <unistd.h>
+#include "barista_core.h"
 
 extern char **environ;
 
@@ -442,7 +443,7 @@ static void PrintUsage(const char *program) {
   fprintf(stderr, "Usage: %s visible-apps <space-index> [space-index...]\n", program);
 }
 
-int main(int argc, const char *argv[]) {
+int BARISTA_CORE_ENTRY(space_visual_helper)(int argc, const char *argv[]) {
   @autoreleasepool {
     if (argc >= 2 && strcmp(argv[1], "visible-apps") == 0) {
       return PrintVisibleApps(argc, argv);

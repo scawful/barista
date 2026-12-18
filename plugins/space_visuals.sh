@@ -21,8 +21,6 @@ SPACE_VISUAL_HELPER_BIN="${BARISTA_SPACE_VISUAL_HELPER_BIN:-$CONFIG_DIR/bin/spac
 PERF_CLOCK_BIN="${BARISTA_PERF_CLOCK_BIN:-$CONFIG_DIR/bin/perf_clock}"
 MV_BIN="${BARISTA_MV_BIN:-/bin/mv}"
 FILE_LOCK_BIN="${BARISTA_FILE_LOCK_BIN:-$CONFIG_DIR/bin/file_lock}"
-FILE_LOCK_SOURCE="${BARISTA_FILE_LOCK_SOURCE:-$CONFIG_DIR/helpers/file_lock.c}"
-FILE_LOCK_CC="${BARISTA_FILE_LOCK_CC:-}"
 FLOCK_BIN="${BARISTA_FLOCK_BIN:-/usr/bin/flock}"
 PYTHON_BIN="${BARISTA_PYTHON_BIN:-}"
 PORTABLE_LOCK_ONLY=0
@@ -584,28 +582,6 @@ except (OSError, ValueError):
   "$FLOCK_BIN" -n "$fd" >/dev/null 2>&1
 }
 
-ensure_file_lock_helper() {
-  local cc_bin="$FILE_LOCK_CC"
-  local temp_bin="$FILE_LOCK_BIN.tmp.$$"
-  [ "$PORTABLE_LOCK_ONLY" -eq 0 ] || return 1
-  [ -x "$FILE_LOCK_BIN" ] && return 0
-  [ "$(uname -s)" = "Darwin" ] || return 1
-  [ -f "$FILE_LOCK_SOURCE" ] || return 1
-  if [ -z "$cc_bin" ]; then
-    cc_bin="$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)"
-  fi
-  [ -n "$cc_bin" ] || return 1
-  mkdir -p "$(dirname "$FILE_LOCK_BIN")" 2>/dev/null || return 1
-  if "$cc_bin" -std=c99 -O2 -mmacosx-version-min=13.0 \
-      "$FILE_LOCK_SOURCE" -o "$temp_bin" >/dev/null 2>&1 &&
-      chmod +x "$temp_bin" 2>/dev/null &&
-      "$MV_BIN" -f "$temp_bin" "$FILE_LOCK_BIN" 2>/dev/null; then
-    return 0
-  fi
-  rm -f "$temp_bin" >/dev/null 2>&1 || true
-  return 1
-}
-
 acquire_visual_lock() {
   if { [ "$PORTABLE_LOCK_ONLY" -eq 1 ] && [ -x "$PYTHON_BIN" ]; } ||
       [ -x "$FILE_LOCK_BIN" ] || [ -x "$FLOCK_BIN" ]; then
@@ -1119,7 +1095,6 @@ load_space_item_lookup() {
 }
 
 ensure_app_glyph_cache_version
-ensure_file_lock_helper || true
 
 if ! acquire_visual_lock; then
   if ! wait_for_front_app_visual_lock; then

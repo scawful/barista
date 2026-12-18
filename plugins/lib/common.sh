@@ -174,21 +174,23 @@ animate_set() {
 }
 
 hover_dispatch() {
+  _dispatch_timeout="${BARISTA_HOVER_DISPATCH_TIMEOUT:-0.5}"
   if [ "${HOVER_LOCK_HELD:-0}" != 1 ]; then
     sketchybar "$@"
   elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout -s KILL 0.5 "${SKETCHYBAR_BIN:-sketchybar}" "$@" 9>&-
+    gtimeout -s KILL "$_dispatch_timeout" "${SKETCHYBAR_BIN:-sketchybar}" "$@" 9>&-
   elif command -v timeout >/dev/null 2>&1; then
-    timeout -s KILL 0.5 "${SKETCHYBAR_BIN:-sketchybar}" "$@" 9>&-
+    timeout -s KILL "$_dispatch_timeout" "${SKETCHYBAR_BIN:-sketchybar}" "$@" 9>&-
   else
     perl -MTime::HiRes=alarm -MPOSIX -MErrno=EINTR -e '
+      my $timeout = shift @ARGV;
       my $child = fork;
       defined($child) or exit 74;
       if (!$child) { setpgrp(0, 0) or exit 74; exec @ARGV; exit 127; }
       POSIX::setpgid($child, $child);
       my $timed_out = 0;
       $SIG{ALRM} = sub { $timed_out = 1; kill 9, -$child; kill 9, $child; };
-      alarm 0.5;
+      alarm($timeout + 0);
       my $waited;
       do { $waited = waitpid($child, 0); } while ($waited < 0 && $! == EINTR);
       my $status = $?;
@@ -196,7 +198,7 @@ hover_dispatch() {
       exit 124 if $timed_out;
       exit 74 if $waited < 0;
       exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
-    ' "${SKETCHYBAR_BIN:-sketchybar}" "$@" 9>&-
+    ' "$_dispatch_timeout" "${SKETCHYBAR_BIN:-sketchybar}" "$@" 9>&-
   fi
 }
 

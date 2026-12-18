@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/native.sh
+. "$ROOT_DIR/tests/lib/native.sh"
 HELPER_SOURCE="$ROOT_DIR/helpers/popup_hover.c"
 SHELL_SCRIPT="$ROOT_DIR/plugins/popup_hover.sh"
 TMP_DIR="$(mktemp -d)"
@@ -32,11 +34,15 @@ SH
 chmod +x "$BIN_DIR/sketchybar"
 
 CC_BIN="${CC:-$(command -v clang 2>/dev/null || command -v cc 2>/dev/null || true)}"
-if [[ -z "$CC_BIN" ]]; then
-  printf 'test_popup_hover.sh: skipped (C compiler unavailable)\n'
-  exit 0
+if ! barista_native_use_prebuilt popup_hover "$HELPER_BIN"; then
+  barista_native_require_compile
+  if [[ -z "$CC_BIN" ]]; then
+    printf 'test_popup_hover.sh: skipped (C compiler unavailable)\n'
+    exit 0
+  fi
+  barista_native_exec_probe "$CC_BIN" "$TMP_DIR"
+  "$CC_BIN" -std=c99 -O2 -Wall -Wextra -o "$HELPER_BIN" "$HELPER_SOURCE"
 fi
-"$CC_BIN" -std=c99 -O2 -Wall -Wextra -o "$HELPER_BIN" "$HELPER_SOURCE"
 
 assert_arg() {
   local index="$1"

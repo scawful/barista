@@ -1,108 +1,53 @@
-# Enhanced Makefile for C-based performance widgets and icon management
+# Builds every helper into one multi-call binary, barista-core, plus one
+# symlink per helper name. CMake (top-level CMakeLists.txt) is the main
+# build; this makefile is the quick path used by bin/rebuild_sketchybar.sh.
 
 CC = clang
 CXX = clang++
-CFLAGS = -O2 -Wall -Wextra -framework CoreFoundation -framework IOKit
-PERF_CLOCK_CFLAGS = -O2 -std=c99 -Wall -Wextra
-SYSTEM_INFO_LIBS = -framework SystemConfiguration
-CXXFLAGS = -O2 -std=c++17 -Wall -Wextra
+CFLAGS = -O2 -Wall -Wextra -DBARISTA_CORE_MULTICALL
+CXXFLAGS = -O2 -std=c++17 -Wall -Wextra -DBARISTA_CORE_MULTICALL
+FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework SystemConfiguration \
+             -framework CoreAudio -framework AudioToolbox -framework Cocoa -framework Foundation
 INSTALL_DIR = $(HOME)/.config/sketchybar/bin
 
-# Original targets
-ORIGINAL_TARGETS = clock_widget system_info_widget system_info_popup_helper perf_clock space_manager submenu_hover \
-                   popup_anchor popup_hover popup_manager popup_switch menu_action
+C_SOURCES = barista_core.c clock_widget.c file_lock.c perf_clock.c popup_anchor.c \
+            popup_hover.c space_manager.c submenu_hover.c popup_manager.c \
+            system_info_widget.c widget_manager.c
+OBJC_SOURCES = runtime_context_helper.m space_visual_helper.m volume_popup_helper.m
+CXX_SOURCES = menu_action.cpp
+OBJECTS = $(C_SOURCES:.c=.o) $(OBJC_SOURCES:.m=.o) $(CXX_SOURCES:.cpp=.o)
 
-# New enhanced targets
-NEW_TARGETS = widget_manager space_visual_helper volume_popup_helper
+HELPERS = clock_widget file_lock menu_action perf_clock popup_anchor popup_hover \
+          space_manager submenu_hover popup_manager popup_switch system_info_widget \
+          system_info_popup_helper widget_manager runtime_context_helper \
+          space_visual_helper volume_popup_helper
 
-TARGETS = $(ORIGINAL_TARGETS) $(NEW_TARGETS)
+all: barista-core links
 
-all: $(TARGETS)
+barista-core: $(OBJECTS)
+	$(CXX) -o $@ $(OBJECTS) $(FRAMEWORKS) -lpthread
 
-# Original programs
-clock_widget: clock_widget.c
-	$(CC) $(CFLAGS) -o $@ $<
+%.o: %.c barista_core.h
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-system_info_widget: system_info_widget.c
-	$(CC) $(CFLAGS) $(SYSTEM_INFO_LIBS) -lpthread -o $@ $<
+%.o: %.m barista_core.h
+	$(CC) $(CFLAGS) -fobjc-arc -c -o $@ $<
 
-system_info_popup_helper: system_info_widget.c
-	$(CC) $(CFLAGS) $(SYSTEM_INFO_LIBS) -lpthread -o $@ $<
+%.o: %.cpp barista_core.h
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-perf_clock: perf_clock.c
-	$(CC) $(PERF_CLOCK_CFLAGS) -o $@ $<
+links: barista-core
+	@for helper in $(HELPERS); do ln -sf barista-core $$helper; done
 
-space_manager: space_manager.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-submenu_hover: submenu_hover.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-popup_anchor: popup_anchor.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-popup_hover: popup_hover.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-popup_manager: popup_manager.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-popup_switch: popup_manager.c
-	$(CC) $(CFLAGS) -o $@ $<
-
-menu_action: menu_action.cpp
-	$(CXX) $(CXXFLAGS) -o $@ $<
-
-# New enhanced programs
-widget_manager: widget_manager.c
-	$(CC) $(CFLAGS) -lpthread -o $@ $<
-
-space_visual_helper: space_visual_helper.m
-	$(CC) -O2 -Wall -Wextra -fobjc-arc -framework Foundation -o $@ $<
-
-volume_popup_helper: volume_popup_helper.m
-	$(CC) -O2 -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreAudio -framework AudioToolbox -o $@ $<
-
-install: $(TARGETS)
+# Copy to a temp name and rename, so a running copy is never overwritten.
+install: all
 	mkdir -p $(INSTALL_DIR)
-	@echo "Installing original components..."
-	install -m 755 clock_widget $(INSTALL_DIR)/
-	install -m 755 system_info_widget $(INSTALL_DIR)/
-	install -m 755 system_info_popup_helper $(INSTALL_DIR)/
-	install -m 755 perf_clock $(INSTALL_DIR)/
-	install -m 755 space_manager $(INSTALL_DIR)/
-	install -m 755 submenu_hover $(INSTALL_DIR)/
-	install -m 755 popup_anchor $(INSTALL_DIR)/
-	install -m 755 popup_hover $(INSTALL_DIR)/
-	install -m 755 popup_manager $(INSTALL_DIR)/
-	install -m 755 popup_switch $(INSTALL_DIR)/
-	install -m 755 menu_action $(INSTALL_DIR)/
-	@echo "Installing enhanced components..."
-	install -m 755 widget_manager $(INSTALL_DIR)/
-	install -m 755 space_visual_helper $(INSTALL_DIR)/
-	install -m 755 volume_popup_helper $(INSTALL_DIR)/
-	@echo ""
-	@echo "=== Installation Complete ==="
-	@echo ""
-	@echo "Enhanced C components installed to $(INSTALL_DIR)"
-	@echo ""
-	@echo "New features available:"
-	@echo "  • widget_manager  - High-performance widget updates and daemon mode"
-	@echo "  • space_visual_helper - Batched visible-space app lookups"
-	@echo "  • volume_popup_helper - Native batched volume popup refresh"
-	@echo ""
-	@echo "To use the new components:"
-	@echo "  1. Start widget daemon: $(INSTALL_DIR)/widget_manager daemon &"
-	@echo ""
+	cp barista-core $(INSTALL_DIR)/.barista-core.tmp
+	mv -f $(INSTALL_DIR)/.barista-core.tmp $(INSTALL_DIR)/barista-core
+	@for helper in $(HELPERS); do ln -sf barista-core $(INSTALL_DIR)/$$helper; done
+	@echo "Installed barista-core and $(words $(HELPERS)) helper links to $(INSTALL_DIR)"
 
 clean:
-	rm -f $(TARGETS)
+	rm -f barista-core $(OBJECTS) $(HELPERS)
 
-# Development targets
-test: $(TARGETS)
-	@echo "Testing widget manager..."
-	./widget_manager stats
-	@echo ""
-	@echo "Tests complete!"
-
-.PHONY: all install clean test
+.PHONY: all links install clean

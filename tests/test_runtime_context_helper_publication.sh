@@ -79,16 +79,19 @@ int main(void) {
         NSString *scenario = NSProcessInfo.processInfo.environment[@"BARISTA_TEST_EVENT_SCENARIO"];
         NSUInteger eventCount = 0;
         if ([scenario isEqualToString:@"maximum-deferral"]) {
-          for (NSUInteger attempt = 0; attempt < 40; attempt++) {
+          for (NSUInteger attempt = 0; attempt < 200; attempt++) {
+            if (test_query_count(queryLogPath) >= 3) {
+              break;
+            }
             NSString *name = attempt % 2 == 0
                 ? NSWorkspaceDidActivateApplicationNotification
                 : NSWorkspaceActiveSpaceDidChangeNotification;
             [center postNotificationName:name object:nil];
             eventCount++;
-            [NSThread sleepForTimeInterval:0.02];
             if (test_query_count(queryLogPath) >= 3) {
               break;
             }
+            [NSThread sleepForTimeInterval:0.005];
           }
         } else {
           NSString *name = NSWorkspaceDidActivateApplicationNotification;
@@ -457,9 +460,9 @@ query_rows = Path(query_time_log).read_text(encoding="utf-8").splitlines()
 assert len(query_rows) == 4, query_rows
 event_query_time = float(query_rows[2].split("\t", 1)[0])
 latency = event_query_time - event_time
-assert 0.0 <= latency < float(maximum), latency
 event_count = int(Path(event_count_log).read_text(encoding="utf-8").strip())
-assert event_count >= int(minimum), event_count
+assert 0.0 <= latency < float(maximum), f"latency={latency:.3f}s event_count={event_count}"
+assert event_count >= int(minimum), f"event_count={event_count} latency={latency:.3f}s"
 PY
 }
 

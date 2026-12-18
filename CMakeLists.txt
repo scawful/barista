@@ -42,7 +42,6 @@ include_directories(
 
 # Add subdirectories
 add_subdirectory(helpers)
-add_subdirectory(gui)
 
 # Post-build: sync binaries from build/bin/ to project bin/
 # This keeps the deployed location up to date after each build
@@ -71,13 +70,6 @@ set(BARISTA_SYNC_BINARY_TARGETS
   space_visual_helper
   volume_popup_helper
 )
-if(APPLE)
-  list(APPEND BARISTA_SYNC_BINARY_TARGETS
-    barista_control_panel_app
-    icon_browser
-    help_center
-  )
-endif()
 add_dependencies(sync_binaries ${BARISTA_SYNC_BINARY_TARGETS})
 set(INSTALL_BIN_DIR "${CMAKE_INSTALL_PREFIX}/bin")
 set(INSTALL_CONFIG_DIR "${CMAKE_INSTALL_PREFIX}")

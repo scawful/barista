@@ -455,43 +455,23 @@ local function build_prepared(ctx)
   local cortex_launcher, cortex_ok = locator.resolve_cortex_launcher(ctx)
   local stemforge_app, stemforge_ok = resolve_stemforge_app(ctx)
   local stem_sampler_app, stem_sampler_ok = resolve_stem_sampler_app(ctx)
-  local help_center_bin, help_center_ok = resolve_executable_path({
-    ctx.helpers and ctx.helpers.help_center or nil,
-    config_dir .. "/gui/bin/help_center",
-    config_dir .. "/build/bin/help_center",
-  })
   local help_center_doc, help_center_doc_ok = resolve_path(ctx, {
     config_dir .. "/docs/features/ICONS_AND_SHORTCUTS.md",
     config_dir .. "/docs/guides/QUICK_START.md",
   }, false)
   local help_center_action = ""
   local help_center_available = false
-  local env_prefix = string.format(
-    "BARISTA_CONFIG_DIR=%s BARISTA_CODE_DIR=%s",
-    shell_quote(config_dir),
-    shell_quote(code_dir)
-  )
-  if help_center_ok and help_center_bin then
-    help_center_action = string.format("%s %s", env_prefix, shell_quote(help_center_bin))
-    help_center_available = true
-  elseif help_center_doc then
+  if help_center_doc then
     help_center_action = string.format("open %s", shell_quote(help_center_doc))
     help_center_available = help_center_doc_ok
   end
 
-  local icon_browser_bin, icon_browser_ok = resolve_executable_path({
-    config_dir .. "/gui/bin/icon_browser",
-    config_dir .. "/build/bin/icon_browser",
-  })
   local icon_browser_doc, icon_browser_doc_ok = resolve_path(ctx, {
     config_dir .. "/docs/features/ICON_REFERENCE.md",
   }, false)
   local icon_browser_action = ""
   local icon_browser_available = false
-  if icon_browser_ok and icon_browser_bin then
-    icon_browser_action = string.format("%s %s", env_prefix, shell_quote(icon_browser_bin))
-    icon_browser_available = true
-  elseif icon_browser_doc then
+  if icon_browser_doc then
     icon_browser_action = string.format("open %s", shell_quote(icon_browser_doc))
     icon_browser_available = icon_browser_doc_ok
   end

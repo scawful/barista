@@ -9,10 +9,6 @@ if(APPLE)
   find_library(IOKIT_LIB IOKit)
   find_library(CARBON_LIB Carbon)
   find_library(SYSTEMCONFIGURATION_LIB SystemConfiguration)
-  find_library(SKYLIGHT_LIB SkyLight
-    PATHS /System/Library/PrivateFrameworks
-    NO_DEFAULT_PATH
-  )
 endif()
 
 # Helper binaries

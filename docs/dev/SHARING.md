@@ -14,10 +14,10 @@
    ln -s /path/to/barista ~/.config/sketchybar
    ```
    (Or copy instead of symlink if you prefer.)
-4. **Build the GUI tools** (optional but recommended):
+4. **Build the control panel** (optional but recommended):
    ```sh
    cd /path/to/barista
-   ./rebuild_gui.sh
+   scripts/barista_control_panel.sh bundle
    ```
 5. **Apply the minimal machine variant** (disables Triforce/Oracle, Music,
    ROM-hacking, and Emacs integrations while keeping window management optional):
@@ -44,7 +44,7 @@
   Barista writes an ignored `data/workflow_shortcuts.local.generated.json` and
   prefers it in the control panel and Help Center. Plain generation refreshes
   the portable tracked `data/workflow_shortcuts.json` instead.
-- **Help Center**: run `gui/bin/help_center` for a native macOS window that lists shortcuts, quick actions, and repo statuses. Nothing opens Parallels/VSCode automatically anymore.
+- **Help Center**: the Help menu entry opens `docs/features/ICONS_AND_SHORTCUTS.md`, which lists shortcuts and quick actions. Nothing opens Parallels/VSCode automatically anymore.
 - **Space Behavior**: spaces default to floating windows unless you explicitly pick BSP/Stack from the Yabai widget popup or via `set_space_mode.sh`. That keeps macOS feeling native for users who don’t want tiling.
 
 ## Sharing Tips

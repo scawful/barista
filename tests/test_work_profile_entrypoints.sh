@@ -126,7 +126,7 @@ mkdir -p \
   "$PRIVACY_SOURCE/nested/.context/history" \
   "$PRIVACY_SOURCE/.claude" \
   "$PRIVACY_SOURCE/scripts/__pycache__" \
-  "$PRIVACY_SOURCE/gui/bin" \
+  "$PRIVACY_SOURCE/bin" \
   "$PRIVACY_DEST"
 cp "$ROOT_DIR/.gitignore" "$PRIVACY_SOURCE/.gitignore"
 touch \
@@ -144,10 +144,10 @@ touch \
   "$PRIVACY_SOURCE/.spaces_signatures" \
   "$PRIVACY_SOURCE/.claude/local.md" \
   "$PRIVACY_SOURCE/scripts/__pycache__/local.pyc" \
-  "$PRIVACY_SOURCE/gui/bin/help_center"
+  "$PRIVACY_SOURCE/bin/tracked_helper"
 git -C "$PRIVACY_SOURCE" init -q
 git -C "$PRIVACY_SOURCE" add .gitignore README.md
-git -C "$PRIVACY_SOURCE" add -f gui/bin/help_center
+git -C "$PRIVACY_SOURCE" add -f bin/tracked_helper
 
 # shellcheck source=/dev/null
 source "$ROOT_DIR/scripts/install.sh"
@@ -166,7 +166,7 @@ test ! -e "$PRIVACY_DEST/.spaces_active_cache"
 test ! -e "$PRIVACY_DEST/.spaces_signatures"
 test ! -e "$PRIVACY_DEST/.claude"
 test ! -e "$PRIVACY_DEST/scripts/__pycache__"
-test -f "$PRIVACY_DEST/gui/bin/help_center"
+test -f "$PRIVACY_DEST/bin/tracked_helper"
 
 INSTALL_RUNTIME="$TMP_DIR/install-runtime"
 INSTALL_ARGS_LOG="$TMP_DIR/install-setup-args.log"

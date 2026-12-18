@@ -1,76 +1,47 @@
 # Quick Rebuild Guide
 
-Barista now has organized code structure and easy rebuild scripts.
+Barista builds its C/C++ helpers with CMake and its SwiftUI control panel
+with Swift Package Manager.
 
 ## Quick Commands
 
 ### Rebuild Everything
 ```bash
-./rebuild.sh
-```
-
-### Rebuild GUI Only
-```bash
-./rebuild_gui.sh
+./scripts/rebuild.sh
 ```
 
 ### Clean Rebuild (Everything)
 ```bash
-./rebuild.sh clean
+./scripts/rebuild.sh clean
 ```
 
 ### Rebuild Specific Components
 ```bash
-./rebuild.sh gui      # GUI components only
-./rebuild.sh helpers  # Helper binaries only
+./scripts/rebuild.sh gui      # SwiftUI control panel only
+./scripts/rebuild.sh helpers  # Helper binaries only
 ```
 
-## New Code Organization
+## Control Panel
 
-### GUI Structure
-```
-gui/
-├── src/
-│   ├── main.m              # Entry point
-│   ├── core/               # Core components
-│   │   ├── ConfigurationManager
-│   │   ├── AppDelegate
-│   │   └── MainWindowController
-│   └── tabs/               # Tab view controllers (11 tabs)
-│       ├── AppearanceTabViewController
-│       ├── WidgetsTabViewController
-│       ├── SpacesTabViewController
-│       ├── IconsTabViewController
-│       ├── ThemesTabViewController
-│       ├── ShortcutsTabViewController
-│       ├── IntegrationsTabViewController
-│       ├── LaunchAgentsTabViewController
-│       ├── DebugTabViewController
-│       ├── PerformanceTabViewController
-│       └── AdvancedTabViewController
-├── icon_browser.m
-├── help_center.m
-└── CMakeLists.txt
+The control panel lives in `native/BaristaControlPanel` and builds outside the
+repo:
+
+```bash
+scripts/barista_control_panel.sh bundle   # ~/.cache/barista-control-panel/Barista.app
+scripts/barista_control_panel.sh open     # bundle + open
+scripts/barista_control_panel.sh test     # swift test
 ```
 
-### Benefits
-- ✅ Organized by function (core vs tabs)
-- ✅ Easy to find and modify components
-- ✅ Simple rebuild scripts
-- ✅ Clear separation of concerns
+`bin/open_control_panel.sh` opens the bundled app.
 
 ## Build Output
 
-All binaries are built to: `build/bin/`
-
-After building, you can:
-- Run: `./build/bin/config_menu`
-- Install: `cp build/bin/* ~/.config/sketchybar/bin/`
+Helper binaries are built to `build/bin/` and synced to `bin/` by the
+`sync_binaries` CMake target.
 
 ## Troubleshooting
 
 If build fails:
-1. Clean rebuild: `./rebuild.sh clean`
+1. Clean rebuild: `./scripts/rebuild.sh clean`
 2. Check CMake: `cmake -B build -S .`
-3. Check dependencies: `cmake --version`, `clang --version`
-
+3. Check dependencies: `cmake --version`, `clang --version`, `swift --version`

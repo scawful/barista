@@ -458,7 +458,7 @@ local submenu_hover_script_cmd = shell_utils.env_prefix({
 local profile_paths = profile_module.get_paths(user_profile)
 local paths   = paths_module.build_paths_table(CONFIG_DIR, CODE_DIR, profile_paths)
 local scripts = paths_module.build_scripts_table(CONFIG_DIR, SCRIPTS_DIR, PLUGIN_DIR)
-local helpers = { help_center = CONFIG_DIR .. "/gui/bin/help_center" }
+local helpers = { help_center = CONFIG_DIR .. "/docs/features/ICONS_AND_SHORTCUTS.md" }
 
 local integrations = {
   yaze   = yaze_enabled   and yaze_module   or nil,

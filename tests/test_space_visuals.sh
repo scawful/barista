@@ -833,60 +833,34 @@ tail -n 1 "$SKETCHYBAR_LOG" | grep -Fq -- '--set space.1 icon=A' || { echo "FAIL
 test_lock_available "$CONFIG_DIR/cache/space_visuals/front_app_retry.lock" || { echo "FAIL: front-app retry lock should be released" >&2; exit 1; }
 test_lock_available "$CONFIG_DIR/cache/space_visuals/visual.lock" || { echo "FAIL: visual lock should be released after queued retries" >&2; exit 1; }
 
-# A source checkout on macOS must recover a missing deployed helper before
-# taking either visual lock. Other hosts rely on their standard flock CLI.
 expected_visual_events=26
-if [ "$(uname -s)" = "Darwin" ]; then
-  lazy_lock_bin="$TMP_DIR/lazy_file_lock"
-  run_visual "manual" \
-    BARISTA_FILE_LOCK_BIN="$lazy_lock_bin" \
-    BARISTA_FLOCK_BIN="$BIN_DIR/missing_flock" \
-    BARISTA_FILE_LOCK_SOURCE="$ROOT_DIR/helpers/file_lock.c" \
-    BARISTA_FILE_LOCK_CC="$CC_BIN"
-  [ -x "$lazy_lock_bin" ] || { echo "FAIL: missing native lock helper should be built lazily on macOS" >&2; exit 1; }
-  expected_visual_events=27
-  [ "$(count_visual_events)" = "$expected_visual_events" ] || { echo "FAIL: lazy native lock build should allow one visual refresh" >&2; exit 1; }
-fi
 
 # If no safe lock backend can be established, skip the pass instead of
 # creating an ownerless directory lock that a SIGKILL could strand forever.
 run_visual "manual" \
   BARISTA_FILE_LOCK_BIN="$TMP_DIR/missing_file_lock" \
-  BARISTA_FLOCK_BIN="$BIN_DIR/missing_flock" \
-  BARISTA_FILE_LOCK_SOURCE="$TMP_DIR/missing_file_lock.c" \
-  BARISTA_FILE_LOCK_CC="$BIN_DIR/missing_cc"
+  BARISTA_FLOCK_BIN="$BIN_DIR/missing_flock"
 [ "$(count_visual_events)" = "$expected_visual_events" ] || { echo "FAIL: missing lock backends should fail closed without applying visuals" >&2; exit 1; }
 [ -z "$(find "$CONFIG_DIR/cache/space_visuals" -name '*.mkdir.lock' -print -quit 2>/dev/null)" ] || { echo "FAIL: visual locking must not leave a stale mkdir fallback" >&2; exit 1; }
 
-# Lua-only/restricted-work mode must retain safe coalescing without compiling or
-# executing a project-native helper.
+# Lua-only/restricted-work mode must retain safe coalescing without executing a
+# project-native helper.
 cat > "$BIN_DIR/forbidden_file_lock" <<'EOF'
 #!/bin/bash
 printf 'called\n' >> "${BARISTA_TEST_FORBIDDEN_HELPER_LOG:?}"
 exit 1
 EOF
 chmod +x "$BIN_DIR/forbidden_file_lock"
-cat > "$BIN_DIR/forbidden_cc" <<'EOF'
-#!/bin/bash
-printf 'called\n' >> "${BARISTA_TEST_FORBIDDEN_CC_LOG:?}"
-exit 1
-EOF
-chmod +x "$BIN_DIR/forbidden_cc"
 forbidden_helper_log="$TMP_DIR/forbidden_file_lock.log"
-forbidden_cc_log="$TMP_DIR/forbidden_cc.log"
 PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
 [ -x "$PYTHON_BIN" ] || { echo "FAIL: python3 is required for the Lua-only lock boundary" >&2; exit 1; }
 
 run_visual "manual" \
   BARISTA_LUA_ONLY=1 \
   BARISTA_PYTHON_BIN="$PYTHON_BIN" \
-  BARISTA_FILE_LOCK_BIN="$TMP_DIR/lua_only_missing_file_lock" \
-  BARISTA_FILE_LOCK_SOURCE="$ROOT_DIR/helpers/file_lock.c" \
-  BARISTA_FILE_LOCK_CC="$BIN_DIR/forbidden_cc" \
-  BARISTA_TEST_FORBIDDEN_CC_LOG="$forbidden_cc_log"
+  BARISTA_FILE_LOCK_BIN="$TMP_DIR/lua_only_missing_file_lock"
 expected_visual_events=$((expected_visual_events + 1))
 [ "$(count_visual_events)" = "$expected_visual_events" ] || { echo "FAIL: Lua-only mode should apply visuals through its safe portable lock" >&2; exit 1; }
-[ ! -e "$forbidden_cc_log" ] || { echo "FAIL: Lua-only mode must not compile the native lock helper" >&2; exit 1; }
 
 run_visual "manual" \
   BARISTA_LUA_ONLY=1 \
@@ -925,17 +899,12 @@ expected_visual_events=$((expected_visual_events + 1))
 [ "$(count_visual_events)" = "$expected_visual_events" ] || { echo "FAIL: Lua-only inherited-descriptor lock should suppress a concurrent ordinary pass" >&2; exit 1; }
 
 # BARISTA_NO_CMAKE is the direct CLI alias for the same no-helper boundary.
-no_cmake_cc_log="$TMP_DIR/no_cmake_forbidden_cc.log"
 run_visual "manual" \
   BARISTA_NO_CMAKE=1 \
   BARISTA_PYTHON_BIN="$PYTHON_BIN" \
-  BARISTA_FILE_LOCK_BIN="$TMP_DIR/no_cmake_missing_file_lock" \
-  BARISTA_FILE_LOCK_SOURCE="$ROOT_DIR/helpers/file_lock.c" \
-  BARISTA_FILE_LOCK_CC="$BIN_DIR/forbidden_cc" \
-  BARISTA_TEST_FORBIDDEN_CC_LOG="$no_cmake_cc_log"
+  BARISTA_FILE_LOCK_BIN="$TMP_DIR/no_cmake_missing_file_lock"
 expected_visual_events=$((expected_visual_events + 1))
 [ "$(count_visual_events)" = "$expected_visual_events" ] || { echo "FAIL: no-CMake mode should use the portable lock path" >&2; exit 1; }
-[ ! -e "$no_cmake_cc_log" ] || { echo "FAIL: no-CMake mode must not compile the native lock helper" >&2; exit 1; }
 
 # Glyph cache keys must match the earlier tr-based keys so existing cache
 # files stay valid, including under a UTF-8 locale.

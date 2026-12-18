@@ -70,7 +70,7 @@ class Barista < Formula
   depends_on "koekeishiya/formulae/skhd" => :optional
 
   def install
-    # Build C components and GUI
+    # Build C helper components
     system "cmake", "-B", "build", "-S", ".", "-DCMAKE_BUILD_TYPE=Release"
     system "cmake", "--build", "build", "-j", Hardware::CPU.cores
 
@@ -170,7 +170,6 @@ class Barista < Formula
 
   test do
     # Test that binaries were installed
-    assert_predicate bin/"config_menu_v2", :exist?
     assert_predicate bin/"icon_manager", :exist?
   end
 end

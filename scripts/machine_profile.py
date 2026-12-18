@@ -189,16 +189,14 @@ def executable(path: Path) -> bool:
 
 def detect_capabilities(root_dir: Path = ROOT_DIR) -> dict[str, Any]:
     commands = {name: command_path(command) for name, command in COMMAND_CAPABILITIES.items()}
+    # scripts/barista_control_panel.sh bundle builds the SwiftUI panel here.
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    swift_panel_cache = cache_home / "barista-control-panel"
     paths = {
         "barista_app": [
             "/Applications/Barista.app",
-            str(root_dir / "bin" / "Barista.app"),
-            str(root_dir / "build" / "bin" / "Barista.app"),
-        ],
-        "config_menu": [
-            str(root_dir / "bin" / "config_menu"),
-            str(root_dir / "gui" / "bin" / "config_menu"),
-            str(root_dir / "build" / "bin" / "config_menu"),
+            str(Path.home() / "Applications" / "Barista.app"),
+            str(swift_panel_cache / "Barista.app"),
         ],
         "runtime_context_helper": [
             str(root_dir / "bin" / "runtime_context_helper"),
@@ -214,7 +212,7 @@ def detect_capabilities(root_dir: Path = ROOT_DIR) -> dict[str, Any]:
     for name, candidates in paths.items():
         resolved_paths[name] = next((candidate for candidate in candidates if Path(candidate).exists()), "")
 
-    has_native_panel = bool(resolved_paths["barista_app"] or resolved_paths["config_menu"])
+    has_native_panel = bool(resolved_paths["barista_app"])
     has_compiled_helpers = bool(
         executable(Path(resolved_paths["runtime_context_helper"]))
         or executable(Path(resolved_paths["widget_manager"]))

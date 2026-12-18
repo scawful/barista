@@ -147,7 +147,6 @@ copy_local_config() {
       --exclude "/scratch" \
       --exclude "/bin/Barista.app" \
       --exclude "/bin/BaristaControlPanel.app" \
-      --exclude "/gui/BaristaControlPanel.app" \
       --exclude "*.tmp" \
       --exclude "*.backup" \
       --exclude "*.old" \

@@ -1,7 +1,8 @@
 #!/bin/bash
 # bin/open_control_panel.sh opens the SwiftUI panel when it is built, passes
-# --tab through, and leaves it alone under BARISTA_LEGACY_PANEL=1. `open`,
-# `pkill`, `pgrep`, and `osascript` are stubs, so nothing launches or quits.
+# --tab through, falls back to an installed copy, and opens nothing when no
+# panel is built. `open`, `pkill`, `pgrep`, and `osascript` are stubs, so
+# nothing launches or quits.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,10 +39,10 @@ grep -qx -- "-na $APP --args --tab layout " "$TMP_DIR/open.log" || fail "tab pas
 ARGS="" run BARISTA_CONTROL_PANEL=native
 grep -qx -- "-na $APP " "$TMP_DIR/open.log" || fail "no tab opens the SwiftUI panel bare"
 
-ARGS="" run BARISTA_CONTROL_PANEL=native BARISTA_LEGACY_PANEL=1
-if grep -q -- "$APP" "$TMP_DIR/open.log"; then fail "BARISTA_LEGACY_PANEL=1 skips the SwiftUI panel"; fi
+ARGS="" run BARISTA_CONTROL_PANEL=native BARISTA_SWIFT_PANEL_APP="$TMP_DIR/none/Barista.app" BARISTA_CONTROL_PANEL_APP="$APP"
+grep -qx -- "-na $APP " "$TMP_DIR/open.log" || fail "an unbuilt SwiftUI panel falls back to the installed copy"
 
 ARGS="" run BARISTA_CONTROL_PANEL=native BARISTA_SWIFT_PANEL_APP="$TMP_DIR/none/Barista.app"
-if grep -q -- "$APP" "$TMP_DIR/open.log"; then fail "an unbuilt SwiftUI panel falls through to the old launch path"; fi
+if [ -s "$TMP_DIR/open.log" ]; then fail "no built panel opens nothing"; fi
 
 echo "PASS: open_control_panel routes to the SwiftUI panel"

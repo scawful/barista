@@ -291,12 +291,6 @@ class SketchybarConfig < Formula
     cd "helpers" do
       system "make", "clean", "install", "PREFIX=#{prefix}"
     end
-
-    # Build GUI
-    cd "gui" do
-      system "make", "clean", "all"
-      bin.install "bin/config_menu_v2"
-    end
   end
 
   def post_install

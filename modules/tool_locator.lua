@@ -535,20 +535,6 @@ function locator.resolve_sys_manual_binary(opts)
   })
 end
 
-function locator.resolve_help_center_bin(config_dir)
-  return locator.resolve_executable_path({
-    config_dir .. "/gui/bin/help_center",
-    config_dir .. "/build/bin/help_center",
-  })
-end
-
-function locator.resolve_icon_browser_bin(config_dir)
-  return locator.resolve_executable_path({
-    config_dir .. "/gui/bin/icon_browser",
-    config_dir .. "/build/bin/icon_browser",
-  })
-end
-
 function locator.resolve_mesen_run(opts)
   local override = option_value(opts, "mesen_run")
     or os.getenv("MESEN_RUN")

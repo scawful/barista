@@ -1,5 +1,9 @@
 # Icon System Documentation
 
+> Historical: the `gui/` Objective-C control panel and `config_menu` binary
+> referenced below have been removed. The current panel is the SwiftUI app in
+> `native/BaristaControlPanel`, opened by `bin/open_control_panel.sh`.
+
 ## Overview
 
 The SketchyBar configuration uses Nerd Fonts for icon rendering. Icons are managed through a state-based system that allows dynamic updates via the GUI control panel.

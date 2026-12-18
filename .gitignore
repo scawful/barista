@@ -11,7 +11,6 @@ bin/*
 !bin/barista-update
 !bin/install-launch-agent
 !bin/afs-approvals-review
-gui/bin/
 build/
 *.o
 *.dSYM/
@@ -89,6 +88,3 @@ __pycache__/
 .context/
 docs/dev/.context.pruned-*/
 scratch/
-
-# Local app bundle artifacts
-gui/BaristaControlPanel.app/

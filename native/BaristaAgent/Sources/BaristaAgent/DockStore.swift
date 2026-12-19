@@ -49,7 +49,10 @@ struct DockTile: Identifiable, Equatable {
     item.bundleID == bundleID || children.contains { $0.contains(app: bundleID) }
   }
 
+  var isSpacer: Bool { item.kind == .spacer }
+
   var name: String {
+    if item.kind == .spacer { return "" }
     if let shortName { return shortName }
     if let title = item.title, !title.isEmpty { return title }
     if item.kind == .shelf { return "Shelf" }
@@ -727,7 +730,7 @@ final class DockStore: ObservableObject {
       if let url = tile.url { NSWorkspace.shared.open(url) }
     case .action:
       start(tile.id, item: tile.item, title: tile.name)
-    case .group, .shelf, .controls:
+    case .group, .shelf, .controls, .spacer:
       break
     }
   }
@@ -780,7 +783,7 @@ final class DockStore: ObservableObject {
       edit { config in items.forEach { config.add($0, toGroup: tile.id) } }
     case .shelf:
       shelf.add(urls)
-    case .file, .url, .controls:
+    case .file, .url, .controls, .spacer:
       break
     }
   }
@@ -922,6 +925,14 @@ final class DockStore: ObservableObject {
 
   func setFolderDisplayAs(_ tile: DockTile, mode: DockItem.DisplayAs) {
     edit { $0.setFolderDisplayAs(tile.id, to: mode) }
+  }
+
+  func addSpacer(small: Bool = false) {
+    edit { $0.insert([DockItem.spacer(small: small)], at: nil, in: .pinned) }
+  }
+
+  func toggleSpacerSize(_ tile: DockTile) {
+    edit { $0.toggleSpacerSize(tile.id) }
   }
 
   /// Adds or removes an application from macOS Login Items via System Events
@@ -1345,7 +1356,7 @@ final class DockStore: ObservableObject {
   private func resolvedURL(for item: DockItem) -> URL? {
     switch item.kind {
     case .url: return item.url.flatMap(URL.init(string:))
-    case .action, .group, .shelf, .controls: return nil
+    case .action, .group, .shelf, .controls, .spacer: return nil
     case .app, .folder, .file:
       if let cached = resolvedURLs[item.key] { return cached }
       var url = item.expandedPath.map { URL(fileURLWithPath: $0) }
@@ -1365,6 +1376,7 @@ final class DockStore: ObservableObject {
     case .group: return .symbol("square.grid.2x2")
     case .shelf: return .symbol(shelf.entries.isEmpty ? "tray" : "tray.full")
     case .controls: return .symbol("switch.2")
+    case .spacer: return .symbol("ellipsis")
     case .app, .folder, .file: return .image(NSWorkspace.shared.icon(forFile: tile.url?.path ?? "/"))
     }
   }

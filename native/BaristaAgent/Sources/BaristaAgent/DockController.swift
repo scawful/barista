@@ -416,6 +416,7 @@ final class DockController {
   }
 
   private func activate(_ tile: DockTile) {
+    guard !tile.isSpacer else { return }
     let opensPopover = [.group, .shelf, .controls].contains(tile.item.kind)
       || (tile.item.kind == .folder && tile.section != .trash
           && !NSEvent.modifierFlags.contains(.command))

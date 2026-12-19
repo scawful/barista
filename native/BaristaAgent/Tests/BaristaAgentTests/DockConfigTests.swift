@@ -596,13 +596,16 @@ final class DockConfigTests: XCTestCase {
   func testFolderViewModeAndFollowActiveDisplayRoundTrip() throws {
     var config = DockConfig(others: [DockItem(kind: .folder, path: "~/Downloads")])
     XCTAssertTrue(config.settings.followActiveDisplay)
+    XCTAssertTrue(config.settings.scrollToOpen)
     config.settings.followActiveDisplay = false
+    config.settings.scrollToOpen = false
     config.setFolderViewMode(config.others[0].key, to: .fan)
     XCTAssertEqual(config.others[0].viewMode, .fan)
 
     let data = try JSONEncoder().encode(config)
     let roundTripped = try JSONDecoder().decode(DockConfig.self, from: data)
     XCTAssertFalse(roundTripped.settings.followActiveDisplay)
+    XCTAssertFalse(roundTripped.settings.scrollToOpen)
     XCTAssertEqual(roundTripped.others[0].viewMode, .fan)
 
     var browsing = FolderBrowsing(compactList: false, viewMode: .automatic)

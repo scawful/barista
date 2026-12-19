@@ -353,4 +353,38 @@ final class DockSceneTests: XCTestCase {
     let liftedY = rect(scene, "a").minY
     XCTAssertLessThan(liftedY, baselineY, "launch bounce should lift the tile upward")
   }
+
+  func testDraggingRunningOrRecentAppIntoPinnedSectionPinsIt() {
+    var docked = input
+    docked.pinned = ["a", "b"]
+    docked.running = ["r1"]
+    docked.recent = ["rec1"]
+    let scene = makeScene()
+    scene.update(docked)
+    scene.show()
+    run(scene, seconds: 1.5)
+
+    var outcomes: [DockScene.Outcome] = []
+    scene.onCommit = { outcomes.append($0) }
+
+    let r1 = rect(scene, "r1")
+    let a = rect(scene, "a")
+    let delta = a.midX - 10 - r1.midX
+    let start = CGPoint(x: 600, y: 20)
+    scene.dragChanged(id: "r1", scope: .ephemeral(removable: false), mouse: start, translation: .zero)
+    scene.dragChanged(id: "r1", scope: .ephemeral(removable: false),
+                      mouse: CGPoint(x: start.x + delta, y: start.y),
+                      translation: CGSize(width: delta, height: 0))
+    scene.dragEnded(commit: true)
+    XCTAssertEqual(outcomes, [.move(id: "r1", scope: .list(.pinned), index: 0)])
+
+    // Dragging a recent app upward removes it from recents.
+    outcomes.removeAll()
+    scene.dragChanged(id: "rec1", scope: .ephemeral(removable: true), mouse: start, translation: .zero)
+    scene.dragChanged(id: "rec1", scope: .ephemeral(removable: true),
+                      mouse: CGPoint(x: start.x, y: start.y + 120),
+                      translation: CGSize(width: 0, height: -120))
+    scene.dragEnded(commit: true)
+    XCTAssertEqual(outcomes, [.remove(id: "rec1")])
+  }
 }

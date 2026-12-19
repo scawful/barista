@@ -24,9 +24,7 @@ struct DockView: View {
         let rise = Rise(rise: item.rise, opacity: item.opacity, slide: frame.slide, minScale: 0.6)
         switch item.slot {
         case .divider:
-          Rectangle()
-            .fill(store.theme.label.opacity(0.22))
-            .frame(width: 1, height: item.rect.height)
+          DockDividerView(height: item.rect.height, store: store, actions: actions)
             .modifier(rise)
             .position(x: item.rect.midX, y: item.rect.midY)
         case .tile(let id):
@@ -45,9 +43,16 @@ struct DockView: View {
          let hoveredTile = tiles[hoveredID],
          !hoveredTile.name.isEmpty,
          let hoveredItem = frame.items.first(where: { $0.id == hoveredID }) {
-        let labelY = max(14, hoveredItem.rect.minY - 18)
+        let labelTitle: String = {
+          if hoveredTile.section == .trash, store.trashCount > 0 {
+            let noun = store.trashCount == 1 ? "item" : "items"
+            return "\(hoveredTile.name) (\(store.trashCount) \(noun))"
+          }
+          return hoveredTile.name
+        }()
+        let labelY = max(18, hoveredItem.rect.minY - 18)
         let labelX = min(max(hoveredItem.rect.midX, 56), max(56, frame.canvas.width - 56))
-        DockHoverLabel(title: hoveredTile.name, theme: store.theme)
+        DockHoverLabel(title: labelTitle, theme: store.theme)
           .position(x: labelX, y: labelY)
           .allowsHitTesting(false)
           .zIndex(2)
@@ -543,6 +548,76 @@ private struct QuitItem: View {
       Button("Force Quit") { store.forceQuit(tile) }
     } else {
       Button("Quit") { store.quit(tile) }
+    }
+  }
+}
+
+/// Native macOS Dock divider: shows vertical resize cursor on hover, drags
+/// vertically to resize Dock icons live (24–96 pt), and opens Dock quick settings
+/// on right-click.
+private struct DockDividerView: View {
+  let height: CGFloat
+  @ObservedObject var store: DockStore
+  let actions: DockActions
+  @State private var dragStartSize: Double?
+  @State private var dragStartMouseY: CGFloat?
+  @State private var hovering = false
+
+  var body: some View {
+    ZStack {
+      Color.clear.frame(width: DockLayout.dividerWidth, height: height)
+      Rectangle()
+        .fill(store.theme.label.opacity(hovering || dragStartSize != nil ? 0.55 : 0.22))
+        .frame(width: hovering || dragStartSize != nil ? 2 : 1, height: height)
+    }
+    .contentShape(Rectangle())
+    .onHover { inside in
+      if inside != hovering {
+        hovering = inside
+        if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+      }
+    }
+    .onDisappear {
+      if hovering {
+        hovering = false
+        NSCursor.pop()
+      }
+    }
+    .gesture(
+      DragGesture(minimumDistance: 2)
+        .onChanged { _ in
+          let mouseY = NSEvent.mouseLocation.y
+          let base = dragStartSize ?? store.settings.iconSize
+          let startY = dragStartMouseY ?? mouseY
+          if dragStartSize == nil {
+            dragStartSize = base
+            dragStartMouseY = startY
+          }
+          let proposed = min(max((base + Double(mouseY - startY) * 0.45).rounded(), 24), 96)
+          if proposed != store.settings.iconSize {
+            store.updateSettings { $0.iconSize = proposed }
+          }
+        }
+        .onEnded { _ in
+          dragStartSize = nil
+          dragStartMouseY = nil
+        }
+    )
+    .contextMenu {
+      Button(store.settings.autoHide ? "Turn Hiding Off" : "Turn Hiding On") {
+        store.updateSettings { $0.autoHide.toggle() }
+      }
+      Button(store.settings.magnification > 1.0 ? "Turn Magnification Off" : "Turn Magnification On") {
+        store.updateSettings { $0.magnification = $0.magnification > 1.0 ? 1.0 : 1.6 }
+      }
+      Divider()
+      if !store.has(.shelf) { Button("Add Shelf to Dock") { store.addToSystem(.shelf) } }
+      if !store.has(.controls) { Button("Add Controls to Dock") { store.addToSystem(.controls) } }
+      Button("Sync Pins from macOS Dock") { _ = store.syncFromNativeDock() }
+      Button("Dock Settings…") { SettingsWindowController.shared.show(tab: .dock) }
+      Button("Edit dock.json…") { store.editConfig() }
+      Divider()
+      Button("Use macOS Dock", action: actions.useNativeDock)
     }
   }
 }

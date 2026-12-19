@@ -259,6 +259,7 @@ struct SettingsView: View {
         Toggle("Show recent applications in Dock", isOn: binding(\.showRecentApps))
         Toggle("Show macOS app notification badges", isOn: binding(\.showNativeBadges))
         Toggle("Show floating icon names on hover", isOn: binding(\.showHoverLabels))
+        Toggle("Scroll up on icon to open stacks & App Exposé", isOn: binding(\.scrollToOpen))
         Toggle("Show Trash in Dock", isOn: binding(\.showTrash))
         Toggle("Show minimized windows in Dock", isOn: binding(\.showMinimized))
         Toggle("Expand active group automatically", isOn: binding(\.expandActiveGroup))

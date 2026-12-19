@@ -152,6 +152,8 @@ struct DockSettings: Equatable {
   var showNativeBadges = true
   /// Draw a macOS-style floating label pill centered above the hovered tile.
   var showHoverLabels = true
+  /// Scroll up over a running app tile for App Exposé, or over a folder/group tile to open its stack.
+  var scrollToOpen = true
   /// A group opens inline while one of its apps is frontmost.
   var expandActiveGroup = true
   /// Days a shelf item stays before it is cleared.
@@ -251,6 +253,7 @@ extension DockSettings: Codable {
     case followActiveDisplay = "follow_active_display"
     case showNativeBadges = "show_native_badges"
     case showHoverLabels = "show_hover_labels"
+    case scrollToOpen = "scroll_to_open"
     case expandActiveGroup = "expand_active_group"
     case shelfDays = "shelf_days"
     case filesBrowser = "files_browser"
@@ -290,6 +293,7 @@ extension DockSettings: Codable {
       ?? defaults.followActiveDisplay
     showNativeBadges = try container.decodeIfPresent(Bool.self, forKey: .showNativeBadges) ?? defaults.showNativeBadges
     showHoverLabels = try container.decodeIfPresent(Bool.self, forKey: .showHoverLabels) ?? defaults.showHoverLabels
+    scrollToOpen = try container.decodeIfPresent(Bool.self, forKey: .scrollToOpen) ?? defaults.scrollToOpen
     expandActiveGroup = try container.decodeIfPresent(Bool.self, forKey: .expandActiveGroup)
       ?? defaults.expandActiveGroup
     shelfDays = try container.decodeIfPresent(Double.self, forKey: .shelfDays) ?? defaults.shelfDays

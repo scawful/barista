@@ -526,7 +526,8 @@ function menu.render_all_menus(ctx)
     })
   end
   if profile_module.personal_apple_item_enabled(ctx.state, "kino") then
-    local kino_app = (os.getenv("HOME") or "") .. "/Applications/Kino.app"
+    local kino_app = (type(ctx.paths) == "table" and ctx.paths.kino_app)
+      or ((os.getenv("HOME") or "") .. "/Applications/Kino.app")
     if path_exists(kino_app, true) then
       table.insert(apple_menu_items, {
         type = "item",

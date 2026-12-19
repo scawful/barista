@@ -59,12 +59,15 @@ run_test("menu: enhanced Apple menu receives the resolved SketchyBar binary", fu
   )
 end)
 
-run_test("menu: legacy fallback omits Barista Files on work profiles and when disabled", function()
+run_test("menu: legacy fallback omits Barista Files and Kino on work profiles and when disabled", function()
   local menu_renderer = require("menu_renderer")
   local previous_loaded = package.loaded.apple_menu_enhanced
   local previous_preload = package.preload.apple_menu_enhanced
   local previous_create = menu_renderer.create
   local captured = nil
+  local tmp_root = string.format("%s/barista_menu_context_%d", os.getenv("TMPDIR") or "/tmp", math.random(100000, 999999))
+  local kino_app = tmp_root .. "/Kino.app"
+  os.execute(string.format("mkdir -p %q", kino_app))
 
   package.loaded.apple_menu_enhanced = nil
   package.preload.apple_menu_enhanced = function()
@@ -87,7 +90,10 @@ run_test("menu: legacy fallback omits Barista Files on work profiles and when di
       state = state,
       sbar = { add = function() end },
       theme = { WHITE = "0xffffffff", bar = { bg = "0xff000000" } },
-      paths = { apple_launcher = "/tmp/open_control_panel.sh" },
+      paths = {
+        apple_launcher = "/tmp/open_control_panel.sh",
+        kino_app = kino_app,
+      },
       scripts = { yabai_control = "/tmp/scripts/yabai_control.sh" },
       subscribe_popup_autoclose = function() end,
       call_script = function(path, ...)
@@ -112,27 +118,47 @@ run_test("menu: legacy fallback omits Barista Files on work profiles and when di
   local ok_run, run_err = pcall(function()
     local work = render_for({ profile = "work" })
     assert_nil(work["menu.tools.barista.files"], "work hides legacy Barista Files row")
+    assert_nil(work["menu.tools.kino"], "work hides legacy Kino row")
     assert_true(work["menu.tools.barista.config"] == true, "work keeps Barista config row")
 
     local restricted = render_for({ profile = "work", machine = { profile_variant = "restricted-work", restricted = true } })
     assert_nil(restricted["menu.tools.barista.files"], "restricted-work hides legacy Barista Files row")
+    assert_nil(restricted["menu.tools.kino"], "restricted-work hides legacy Kino row")
 
     local disabled = render_for({
       profile = "personal",
-      menus = { apple = { items = { barista_files = { enabled = false } } } },
+      menus = {
+        apple = {
+          items = {
+            barista_files = { enabled = false },
+            kino = { enabled = false },
+          },
+        },
+      },
     })
     assert_nil(disabled["menu.tools.barista.files"], "explicit disable hides legacy Barista Files row")
+    assert_nil(disabled["menu.tools.kino"], "explicit disable hides legacy Kino row")
 
     local personal = render_for({ profile = "personal" })
     assert_true(personal["menu.tools.barista.files"] == true, "personal keeps legacy Barista Files row")
+    assert_true(personal["menu.tools.kino"] == true, "personal keeps legacy Kino row when installed")
 
     local carried_over = render_for({
       profile = "work",
-      menus = { apple = { items = { barista_files = { enabled = true } } } },
+      menus = {
+        apple = {
+          items = {
+            barista_files = { enabled = true },
+            kino = { enabled = true },
+          },
+        },
+      },
     })
     assert_nil(carried_over["menu.tools.barista.files"], "carried-over enabled=true keeps legacy Barista Files row hidden on work")
+    assert_nil(carried_over["menu.tools.kino"], "carried-over enabled=true keeps legacy Kino row hidden on work")
   end)
 
+  os.execute(string.format("rm -rf %q", tmp_root))
   package.loaded.apple_menu_enhanced = previous_loaded
   package.preload.apple_menu_enhanced = previous_preload
   menu_renderer.create = previous_create

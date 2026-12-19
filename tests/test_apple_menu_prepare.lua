@@ -567,13 +567,15 @@ local function has_entry_id(entries, target_id)
   return false
 end
 
-run_test("apple_menu.prepare: Barista Files stays hidden on work and restricted-work even when installed", function()
+run_test("apple_menu.prepare: Barista Files and Barista View stay hidden on work and restricted-work even when installed", function()
   local root = make_temp_dir("apple_menu_prepare_work_isolation")
   local config_dir = root .. "/config"
   local barista_files_app = root .. "/apps/Barista Files.app"
+  local barista_view_app = root .. "/apps/Barista View.app"
   local agent_script = config_dir .. "/scripts/barista_agent.sh"
   mkdir(config_dir .. "/scripts")
   mkdir(barista_files_app)
+  mkdir(barista_view_app)
   write_file(agent_script, "#!/bin/sh\nexit 0\n")
   chmod_x(agent_script)
 
@@ -591,6 +593,7 @@ run_test("apple_menu.prepare: Barista Files stays hidden on work and restricted-
       end,
       paths = {
         barista_files_app = barista_files_app,
+        barista_view_app = barista_view_app,
       },
     })
     ctx.state.profile = tc.profile
@@ -599,27 +602,58 @@ run_test("apple_menu.prepare: Barista Files stays hidden on work and restricted-
     ctx.state.menus.apple.show_missing = true
 
     local prepared = apple_menu.prepare(ctx)
-    assert_true(not has_entry_id(prepared.rendered, "barista_files"), tc.label .. ": hidden from Apple menu")
-    assert_true(not has_entry_id(prepared.agent_entries.apps, "barista_files"), tc.label .. ": hidden from Agents apps")
-    assert_true(not has_entry_id(prepared.agent_entries.tools, "barista_files"), tc.label .. ": hidden from Agents tools")
-    assert_true(not has_entry_id(prepared.agent_entries.workflows, "barista_files"), tc.label .. ": hidden from Agents workflows")
+    for _, item_id in ipairs({ "barista_files", "barista_view" }) do
+      assert_true(not has_entry_id(prepared.rendered, item_id), tc.label .. ": " .. item_id .. " hidden from Apple menu")
+      assert_true(not has_entry_id(prepared.agent_entries.apps, item_id), tc.label .. ": " .. item_id .. " hidden from Agents apps")
+      assert_true(not has_entry_id(prepared.agent_entries.tools, item_id), tc.label .. ": " .. item_id .. " hidden from Agents tools")
+      assert_true(not has_entry_id(prepared.agent_entries.workflows, item_id), tc.label .. ": " .. item_id .. " hidden from Agents workflows")
+    end
   end
 
-  local carried_over_work = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  local carried_over_work = build_ctx(root, {
+    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
+  })
   carried_over_work.state.profile = "work"
-  carried_over_work.state.menus.apple.items = { barista_files = { enabled = true } }
-  assert_true(not has_entry_id(apple_menu.prepare(carried_over_work).rendered, "barista_files"), "carried-over personal enable flag stays hidden on work")
+  carried_over_work.state.menus.apple.items = {
+    barista_files = { enabled = true },
+    barista_view = { enabled = true },
+  }
+  local carried_work_rendered = apple_menu.prepare(carried_over_work).rendered
+  assert_true(not has_entry_id(carried_work_rendered, "barista_files"), "carried-over personal enable flag stays hidden on work (barista_files)")
+  assert_true(not has_entry_id(carried_work_rendered, "barista_view"), "carried-over personal enable flag stays hidden on work (barista_view)")
 
-  local carried_over_restricted = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  local carried_over_restricted = build_ctx(root, {
+    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
+  })
   carried_over_restricted.state.profile = "work"
   carried_over_restricted.state.machine = { profile_variant = "restricted-work", restricted = true }
-  carried_over_restricted.state.menus.apple.items = { barista_files = { enabled = true } }
-  assert_true(not has_entry_id(apple_menu.prepare(carried_over_restricted).rendered, "barista_files"), "carried-over personal enable flag stays hidden on restricted-work")
+  carried_over_restricted.state.menus.apple.items = {
+    barista_files = { enabled = true },
+    barista_view = { enabled = true },
+  }
+  local carried_restricted_rendered = apple_menu.prepare(carried_over_restricted).rendered
+  assert_true(not has_entry_id(carried_restricted_rendered, "barista_files"), "carried-over personal enable flag stays hidden on restricted-work (barista_files)")
+  assert_true(not has_entry_id(carried_restricted_rendered, "barista_view"), "carried-over personal enable flag stays hidden on restricted-work (barista_view)")
 
-  local personal_off = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  local personal_on = build_ctx(root, {
+    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
+  })
+  personal_on.state.profile = "personal"
+  local personal_on_rendered = apple_menu.prepare(personal_on).rendered
+  assert_true(has_entry_id(personal_on_rendered, "barista_files"), "personal shows Barista Files when installed")
+  assert_true(has_entry_id(personal_on_rendered, "barista_view"), "personal shows Barista View when installed")
+
+  local personal_off = build_ctx(root, {
+    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
+  })
   personal_off.state.profile = "personal"
-  personal_off.state.menus.apple.items = { barista_files = { enabled = false } }
-  assert_true(not has_entry_id(apple_menu.prepare(personal_off).rendered, "barista_files"), "explicit disable hides Barista Files on personal")
+  personal_off.state.menus.apple.items = {
+    barista_files = { enabled = false },
+    barista_view = { enabled = false },
+  }
+  local personal_off_rendered = apple_menu.prepare(personal_off).rendered
+  assert_true(not has_entry_id(personal_off_rendered, "barista_files"), "explicit disable hides Barista Files on personal")
+  assert_true(not has_entry_id(personal_off_rendered, "barista_view"), "explicit disable hides Barista View on personal")
 
   cleanup(root)
 end)

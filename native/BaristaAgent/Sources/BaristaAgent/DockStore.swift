@@ -631,6 +631,23 @@ final class DockStore: ObservableObject {
     if tile.section == .trash {
       let name = trashFull ? NSImage.trashFullName : NSImage.trashEmptyName
       image = .image(NSImage(named: name) ?? NSWorkspace.shared.icon(forFile: Self.trashURL.path))
+    } else if tile.section == .minimized {
+      let base = TileImage.custom(tile.item.icon) ?? defaultImage(for: tile)
+      if case .image(let appIcon) = base {
+        let card = TileImage.minimizedWindow(appIcon: appIcon, pixels: iconPixels)
+        if images.count > 256 { images.removeAll() }
+        images[key] = card
+        return card
+      }
+      image = base
+    } else if tile.item.kind == .folder, tile.item.displayAs == .stack,
+              (tile.item.icon ?? "").isEmpty, let url = tile.url,
+              let entries = StackContents.loadDetailed(url, sort: StackSort(tile.item.sort ?? .added)),
+              !entries.isEmpty,
+              let stacked = TileImage.stack(icons: entries.prefix(3).map(\.icon), pixels: iconPixels) {
+      if images.count > 256 { images.removeAll() }
+      images[key] = stacked
+      return stacked
     } else if let custom = TileImage.custom(tile.item.icon) {
       image = custom
     } else if tile.item.kind == .group {
@@ -639,7 +656,7 @@ final class DockStore: ObservableObject {
       image = defaultImage(for: tile)
     }
     var result = image.rasterized(pixels: iconPixels)
-    if case .image(let drawn) = result, let symbol = tile.section == .minimized ? "minus" : tile.item.borrowedIconBadge {
+    if case .image(let drawn) = result, let symbol = tile.item.borrowedIconBadge {
       result = .badged(drawn, symbol: symbol)
     }
     if images.count > 256 { images.removeAll() }
@@ -737,7 +754,10 @@ final class DockStore: ObservableObject {
       NSWorkspace.shared.recycle(urls) { [weak self] recycled, error in
         if let error { Self.log("could not move \(urls.map(\.path)) to the Trash: \(error)") }
         guard !recycled.isEmpty else { return }
-        DispatchQueue.main.async { self?.trashFull = true }
+        DispatchQueue.main.async {
+          self?.trashFull = true
+          self?.refreshTrash()
+        }
       }
       return
     }
@@ -898,6 +918,64 @@ final class DockStore: ObservableObject {
 
   func setFolderViewMode(_ tile: DockTile, mode: DockItem.ViewMode) {
     edit { $0.setFolderViewMode(tile.id, to: mode) }
+  }
+
+  func setFolderDisplayAs(_ tile: DockTile, mode: DockItem.DisplayAs) {
+    edit { $0.setFolderDisplayAs(tile.id, to: mode) }
+  }
+
+  /// Adds or removes an application from macOS Login Items via System Events
+  /// (only invoked on explicit user click in Options → Login Items).
+  func setOpenAtLogin(_ tile: DockTile, enabled: Bool) {
+    guard let url = tile.url, url.isFileURL else { return }
+    let escapedPath = url.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let escapedName = tile.name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let script: String
+    if enabled {
+      script = """
+      tell application "System Events"
+        if not (exists (login items whose path is "\(escapedPath)")) then
+          make login item at end with properties {path:"\(escapedPath)", hidden:false}
+        end if
+      end tell
+      """
+    } else {
+      script = """
+      tell application "System Events"
+        delete (every login item whose path is "\(escapedPath)" or name is "\(escapedName)")
+      end tell
+      """
+    }
+    launch("/usr/bin/osascript", ["-e", script])
+  }
+
+  func openLoginItemsSettings() {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+      NSWorkspace.shared.open(url)
+    }
+  }
+
+  /// Restores every minimized window belonging to the same app as `window`.
+  func restoreAllMinimized(for window: YabaiWindow) {
+    let matches = minimized.compactMap(\.window).filter { $0.pid == window.pid }
+    guard !matches.isEmpty else { return }
+    if window.pid == ProcessInfo.processInfo.processIdentifier {
+      for win in matches {
+        NSApp.window(withWindowNumber: win.id)?.deminiaturize(nil)
+      }
+      NSApp.activate(ignoringOtherApps: true)
+      loadWindows()
+      return
+    }
+    windowQueue.async { [weak self] in
+      for win in matches {
+        Yabai.run(["window", "--deminimize", String(win.id)])
+      }
+      if let last = matches.last {
+        Yabai.run(["window", "--focus", String(last.id)])
+      }
+      DispatchQueue.main.async { self?.loadWindows() }
+    }
   }
 
   /// Activates the app and triggers macOS App Exposé ("Show All Windows").
@@ -1186,8 +1264,13 @@ final class DockStore: ObservableObject {
   private func imageKey(for tile: DockTile) -> String {
     if tile.section == .trash { return "trash|\(trashFull)|\(iconPixels)" }
     // An app's minimized windows share one picture.
-    if tile.section == .minimized { return "window|\(tile.item.icon ?? "")|\(tile.url?.path ?? "")|\(iconPixels)" }
+    if tile.section == .minimized { return "window-card|\(tile.item.icon ?? "")|\(tile.url?.path ?? "")|\(iconPixels)" }
     if tile.item.kind == .shelf { return "shelf|\(shelf.entries.isEmpty)|\(tile.item.icon ?? "")|\(iconPixels)" }
+    if tile.item.kind == .folder, tile.item.displayAs == .stack,
+       (tile.item.icon ?? "").isEmpty, let url = tile.url {
+      let stamp = DockConfigFile.modificationDate(url)?.timeIntervalSince1970 ?? 0
+      return "stack|\(tile.id)|\(tile.item.sort?.rawValue ?? "added")|\(stamp)|\(iconPixels)"
+    }
     if tile.item.kind == .group, (tile.item.icon ?? "").isEmpty {
       return "group|" + tile.visibleChildren.prefix(4).map(imageKey(for:)).joined(separator: ",")
     }

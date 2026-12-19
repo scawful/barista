@@ -23,6 +23,18 @@ struct DockItem: Codable, Equatable {
     }
   }
 
+  /// How a folder tile renders on the Dock itself (matches native macOS Dock "Display as").
+  enum DisplayAs: String, Codable, CaseIterable {
+    case folder, stack
+
+    var title: String {
+      switch self {
+      case .folder: return "Folder"
+      case .stack: return "Stack"
+      }
+    }
+  }
+
   var kind: Kind
   var path: String?
   var bundleID: String?
@@ -55,6 +67,8 @@ struct DockItem: Codable, Equatable {
   var sort: Sort?
   /// A folder stack's presentation (`automatic`, `fan`, `grid`, or `list`).
   var viewMode: ViewMode?
+  /// How a folder tile appears on the Dock (`folder` or `stack`).
+  var displayAs: DisplayAs?
   /// Extra right-click entries: titled actions, or groups of them as submenus.
   var menu: [DockItem]?
   /// Run with `zsh -lc` on reveal; prints `{"menu": [...]}`, entries shown
@@ -68,6 +82,7 @@ struct DockItem: Codable, Equatable {
     case kind, path, title, icon, command, notify, terminal, lock, disabled, url, items, spaces, expand, sort, menu
     case hidden
     case viewMode = "view_mode"
+    case displayAs = "display_as"
     case bundleID = "bundle_id"
     case badgeCommand = "badge_command"
     case infoCommand = "info_command"
@@ -480,6 +495,14 @@ struct DockConfig: Equatable {
     }
   }
 
+  /// Sets how a folder tile renders on the Dock (`folder` or `stack`).
+  mutating func setFolderDisplayAs(_ key: String, to mode: DockItem.DisplayAs) {
+    editList(holding: key) { items, index in
+      guard items[index].kind == .folder else { return }
+      items[index].displayAs = mode
+    }
+  }
+
   /// Non-destructively appends any apps/folders pinned in macOS's native Dock
   /// that aren't already anywhere in this config (including inside groups).
   @discardableResult
@@ -678,7 +701,27 @@ enum DockConfigFile {
         return DockItem(kind: .file, path: tilde(url.path))
       case "directory-tile"?:
         guard let url = fileURL(data["file-data"]) else { return nil }
-        return DockItem(kind: .folder, path: tilde(url.path))
+        var folder = DockItem(kind: .folder, path: tilde(url.path))
+        if let displayas = data["displayas"] as? Int {
+          folder.displayAs = displayas == 0 ? .stack : .folder
+        }
+        if let showas = data["showas"] as? Int {
+          switch showas {
+          case 1: folder.viewMode = .fan
+          case 2: folder.viewMode = .grid
+          case 3: folder.viewMode = .list
+          default: folder.viewMode = .automatic
+          }
+        }
+        if let arrangement = data["arrangement"] as? Int {
+          switch arrangement {
+          case 1: folder.sort = .name
+          case 2: folder.sort = .added
+          case 3: folder.sort = .modified
+          default: break
+          }
+        }
+        return folder
       case "url-tile"?:
         guard let link = (data["url"] as? [String: Any])?["_CFURLString"] as? String else { return nil }
         return DockItem(kind: .url, title: data["label"] as? String, url: link)

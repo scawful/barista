@@ -256,7 +256,11 @@ private struct DockMenu: View {
       Divider()
     }
     if let window = tile.window {
+      let sameAppCount = store.minimized.filter { $0.window?.pid == window.pid }.count
       Button("Restore") { store.focus(window) }
+      if sameAppCount > 1 {
+        Button("Restore All \(window.app) Windows (\(sameAppCount))") { store.restoreAllMinimized(for: window) }
+      }
       Button("Close Window") { store.close(window) }
       Divider()
       dockItems
@@ -284,6 +288,14 @@ private struct DockMenu: View {
           Button("Clear Recent Apps") { store.clearRecents() }
         } else {
           Button("Remove from Dock") { store.remove(tile) }
+        }
+        if tile.url?.isFileURL == true {
+          Menu("Login Items") {
+            Button("Open at Login") { store.setOpenAtLogin(tile, enabled: true) }
+            Button("Remove from Login Items") { store.setOpenAtLogin(tile, enabled: false) }
+            Divider()
+            Button("Login Items Settings…") { store.openLoginItemsSettings() }
+          }
         }
         Button("Show in Finder") { store.reveal(tile) }
         Divider()
@@ -319,7 +331,13 @@ private struct DockMenu: View {
     switch (tile.section, tile.item.kind) {
     case (.trash, _):
       Button("Open") { store.open(tile) }
-      Button("Empty Trash…") { store.emptyTrash() }
+      let emptyTitle: String = {
+        guard store.trashCount > 0 else { return "Empty Trash…" }
+        let noun = store.trashCount == 1 ? "item" : "items"
+        return "Empty Trash… (\(store.trashCount) \(noun))"
+      }()
+      Button(emptyTitle) { store.emptyTrash() }
+        .disabled(!store.trashFull)
     case (_, .app):
       EmptyView()
     case (_, .group):
@@ -341,6 +359,14 @@ private struct DockMenu: View {
         }
         Button { store.setFolderSort(tile, sort: .modified) } label: {
           if current == .modified { Label("Date Modified", systemImage: "checkmark") } else { Text("Date Modified") }
+        }
+      }
+      Menu("Display As") {
+        let currentDisplay = tile.item.displayAs ?? .folder
+        ForEach(DockItem.DisplayAs.allCases, id: \.self) { mode in
+          Button { store.setFolderDisplayAs(tile, mode: mode) } label: {
+            if currentDisplay == mode { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+          }
         }
       }
       Menu("View Content As") {

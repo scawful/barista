@@ -58,6 +58,17 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         .map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
       if !urls.isEmpty { self?.store.shelf.add(urls) }
     }
+    // Pin apps, folders, or files to Barista Dock from Crate.app or CLI.
+    DistributedNotificationCenter.default().addObserver(forName: dockPinRequest, object: nil, queue: .main) { [weak self] note in
+      guard let self, let object = note.object as? String else { return }
+      let urls = object.split(separator: "\n").map(String.init).filter { $0.hasPrefix("/") }
+        .map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+      guard !urls.isEmpty else { return }
+      let apps = urls.filter { $0.pathExtension == "app" }
+      let others = urls.filter { $0.pathExtension != "app" }
+      if !apps.isEmpty { self.store.add(apps, to: .pinned, at: nil) }
+      if !others.isEmpty { self.store.add(others, to: .others, at: nil) }
+    }
     for request in OpenRequest.allCases {
       DistributedNotificationCenter.default().addObserver(forName: request.notification, object: nil,
                                                           queue: .main) { note in
@@ -127,6 +138,8 @@ let dockRevealRequest = Notification.Name("dev.barista.agent.dock-reveal")
 let dockSettingsRequest = Notification.Name("dev.barista.agent.dock-settings")
 /// Add to Shelf notification sent by Crate.app or Barista Hub.
 let shelfRequest = Notification.Name("dev.barista.agent.shelf")
+/// Pin to Barista Dock notification sent by Crate.app or CLI (`barista-agent pin`).
+let dockPinRequest = Notification.Name("dev.barista.agent.dock.pin")
 
 /// Hands a request to the running agent.
 func post(_ name: Notification.Name, _ object: String) {
@@ -251,6 +264,18 @@ case "dock-reveal" where arguments.count == 1:
   post(dockRevealRequest, "")
 case "dock-settings" where arguments.count == 1:
   post(dockSettingsRequest, "")
+case "pin" where arguments.count >= 2:
+  let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+  let paths = arguments.dropFirst().map {
+    URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, relativeTo: here).standardizedFileURL.path
+  }
+  post(dockPinRequest, paths.joined(separator: "\n"))
+case "shelf" where arguments.count >= 2:
+  let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+  let paths = arguments.dropFirst().map {
+    URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, relativeTo: here).standardizedFileURL.path
+  }
+  post(shelfRequest, paths.joined(separator: "\n"))
 case "media" where arguments.count == 2:
   DistributedNotificationCenter.default().postNotificationName(
     mediaFleetRequest, object: arguments[1], userInfo: nil, deliverImmediately: true)
@@ -290,7 +315,7 @@ case "dispatch":
 default:
   FileHandle.standardError.write(Data(("usage: barista-agent [run] | serve [--port N] [--local-only] [--print-url] [--pair-uri] "
     + "| hub-json | sessions | dispatch | view PATH [PATH ...] | gallery PATH | collection NAME | enhance PATH "
-    + "| media ACTION | browse PATH | open PATH | show PATH [--note TEXT] [--from NAME] | hub | infra | afs "
-    + "| chat [--here] | group TITLE | new-window APP | menus\n").utf8))
+    + "| media ACTION | browse PATH | open PATH | show PATH [--note TEXT] [--from NAME] | pin PATH [PATH ...] "
+    + "| shelf PATH [PATH ...] | hub | infra | afs | chat [--here] | group TITLE | new-window APP | menus\n").utf8))
   exit(2)
 }

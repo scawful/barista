@@ -2,7 +2,7 @@ import Foundation
 
 struct DockItem: Codable, Equatable {
   enum Kind: String, Codable {
-    case app, folder, file, action, url, group, shelf, controls
+    case app, folder, file, action, url, group, shelf, controls, spacer
   }
 
   enum Sort: String, Codable {
@@ -77,16 +77,25 @@ struct DockItem: Codable, Equatable {
   /// A group member kept out of its group's grid and inline tiles; Show
   /// Hidden and the group's search still find it.
   var hidden: Bool?
+  /// For `.spacer` tiles: true renders a narrow half-width macOS small spacer.
+  var small: Bool?
 
   enum CodingKeys: String, CodingKey {
     case kind, path, title, icon, command, notify, terminal, lock, disabled, url, items, spaces, expand, sort, menu
-    case hidden
+    case hidden, small
     case viewMode = "view_mode"
     case displayAs = "display_as"
     case bundleID = "bundle_id"
     case badgeCommand = "badge_command"
     case infoCommand = "info_command"
     case menuCommand = "menu_command"
+  }
+
+  /// Creates a native macOS Dock spacer tile (`spacer-tile` or `small-spacer-tile`).
+  static func spacer(small: Bool = false, id: String = String(UUID().uuidString.prefix(8))) -> DockItem {
+    var item = DockItem(kind: .spacer, title: id)
+    if small { item.small = true }
+    return item
   }
 
   init(kind: Kind, path: String? = nil, bundleID: String? = nil, title: String? = nil,
@@ -131,6 +140,7 @@ struct DockItem: Codable, Equatable {
     case .group: return "group:\(title ?? "")"
     case .shelf: return "shelf"
     case .controls: return "controls"
+    case .spacer: return "spacer:\(title ?? "")"
     }
   }
 
@@ -503,6 +513,14 @@ struct DockConfig: Equatable {
     }
   }
 
+  /// Toggles a spacer tile between full-width and small-width.
+  mutating func toggleSpacerSize(_ key: String) {
+    editList(holding: key) { items, index in
+      guard items[index].kind == .spacer else { return }
+      items[index].small = items[index].small == true ? nil : true
+    }
+  }
+
   /// Non-destructively appends any apps/folders pinned in macOS's native Dock
   /// that aren't already anywhere in this config (including inside groups).
   @discardableResult
@@ -690,9 +708,14 @@ enum DockConfigFile {
   }
 
   static func items(fromNativeTiles tiles: [[String: Any]]) -> [DockItem] {
-    tiles.compactMap { tile in
+    tiles.enumerated().compactMap { index, tile in
+      let tileType = tile["tile-type"] as? String
+      if tileType == "spacer-tile" || tileType == "small-spacer-tile" {
+        let guid = (tile["GUID"] as? Int).map(String.init) ?? "idx-\(index)"
+        return DockItem.spacer(small: tileType == "small-spacer-tile", id: "native-\(guid)")
+      }
       guard let data = tile["tile-data"] as? [String: Any] else { return nil }
-      switch tile["tile-type"] as? String {
+      switch tileType {
       case "file-tile"?, nil:
         guard let url = fileURL(data["file-data"]) else { return nil }
         if url.pathExtension == "app" {

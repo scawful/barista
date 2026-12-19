@@ -672,4 +672,43 @@ final class DockConfigTests: XCTestCase {
     }
     XCTAssertEqual(cardImage.size, NSSize(width: 64, height: 64))
   }
+
+  func testSpacerTilesRoundTripToggleAndNativeSync() throws {
+    let full = DockItem.spacer(small: false, id: "s1")
+    let small = DockItem.spacer(small: true, id: "s2")
+    var config = DockConfig(pinned: [full, small])
+    XCTAssertEqual(config.pinned.count, 2)
+    XCTAssertNil(config.pinned[0].small)
+    XCTAssertEqual(config.pinned[1].small, true)
+
+    config.toggleSpacerSize(full.key)
+    config.toggleSpacerSize(small.key)
+    XCTAssertEqual(config.pinned[0].small, true)
+    XCTAssertNil(config.pinned[1].small)
+
+    let data = try JSONEncoder().encode(config)
+    let roundTripped = try JSONDecoder().decode(DockConfig.self, from: data)
+    XCTAssertEqual(roundTripped.pinned.count, 2)
+    XCTAssertEqual(roundTripped.pinned[0].kind, .spacer)
+    XCTAssertEqual(roundTripped.pinned[0].small, true)
+    XCTAssertNil(roundTripped.pinned[1].small)
+
+    let nativeTiles: [[String: Any]] = [
+      ["tile-type": "spacer-tile", "GUID": 1001],
+      ["tile-type": "small-spacer-tile", "GUID": 1002],
+    ]
+    let parsed = DockConfigFile.items(fromNativeTiles: nativeTiles)
+    XCTAssertEqual(parsed.count, 2)
+    XCTAssertEqual(parsed[0].kind, .spacer)
+    XCTAssertEqual(parsed[0].key, "spacer:native-1001")
+    XCTAssertNil(parsed[0].small)
+    XCTAssertEqual(parsed[1].kind, .spacer)
+    XCTAssertEqual(parsed[1].key, "spacer:native-1002")
+    XCTAssertEqual(parsed[1].small, true)
+
+    // Re-merging identical native spacers should be idempotent via GUID keys.
+    var merged = DockConfig(pinned: parsed)
+    XCTAssertEqual(merged.mergeFromNativeDock(DockConfig(pinned: parsed)), 0)
+    XCTAssertEqual(merged.pinned.count, 2)
+  }
 }

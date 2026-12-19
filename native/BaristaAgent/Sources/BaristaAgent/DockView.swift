@@ -10,6 +10,7 @@ struct DockView: View {
   @ObservedObject var scene: DockScene
   let actions: DockActions
   @State private var dropTarget: String?
+  @State private var springLoadWorkItem: DispatchWorkItem?
   @GestureState private var gestureActive = false
 
   var body: some View {
@@ -65,6 +66,28 @@ struct DockView: View {
       // A cancelled drag never reaches onEnded; after a normal end this finds no drag.
       DispatchQueue.main.async { scene.dragEnded(commit: false) }
     }
+    .onChange(of: dropTarget) { _, targetID in
+      springLoadWorkItem?.cancel()
+      springLoadWorkItem = nil
+      guard let targetID,
+            let tile = store.tilesByID[targetID],
+            scene.openPopoverID != tile.id,
+            tile.item.kind == .group || (tile.item.kind == .folder && tile.section != .trash)
+      else { return }
+      let work = DispatchWorkItem { [weak store] in
+        guard dropTarget == targetID,
+              let current = store?.tilesByID[targetID],
+              scene.openPopoverID != targetID
+        else { return }
+        actions.activate(current)
+      }
+      springLoadWorkItem = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
+    }
+    .onDisappear {
+      springLoadWorkItem?.cancel()
+      springLoadWorkItem = nil
+    }
     .onDrop(of: [.fileURL, .url], isTargeted: nil) { providers, location in
       Self.loadURLs(providers) { urls in
         guard !urls.isEmpty else { return }
@@ -77,20 +100,28 @@ struct DockView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
   }
 
-  private func tileView(_ tile: DockTile, size: CGSize, frame: DockScene.Frame) -> some View {
+  @ViewBuilder private func tileView(_ tile: DockTile, size: CGSize, frame: DockScene.Frame) -> some View {
     let dragged = frame.draggedID == tile.id
-    let look = store.look(for: tile)
-    let face = TileFace(image: look.image, theme: store.theme, size: size,
-                        highlighted: frame.hoveredID == tile.id || dropTarget == tile.id
-                          || frame.intoID == tile.id || scene.openPopoverID == tile.id,
-                        dimmed: tile.isHidden, state: look.state,
-                        badge: look.badge, badgeColor: look.badgeColor, finished: look.finished,
-                        running: tile.isRunning && !dragged, active: tile.isActive,
-                        removing: dragged && frame.removing)
-    return DockTileView(tile: tile, face: face, store: store, actions: actions, dropTarget: $dropTarget)
-      .equatable()
-      // Its state is the dock's, which ends a cancelled drag even if this tile is gone.
-      .gesture(reorderGesture(tile))
+    if tile.isSpacer {
+      SpacerTileView(tile: tile, size: size, theme: store.theme,
+                     highlighted: frame.hoveredID == tile.id || dragged,
+                     removing: dragged && frame.removing,
+                     store: store, actions: actions)
+        .gesture(reorderGesture(tile))
+    } else {
+      let look = store.look(for: tile)
+      let face = TileFace(image: look.image, theme: store.theme, size: size,
+                          highlighted: frame.hoveredID == tile.id || dropTarget == tile.id
+                            || frame.intoID == tile.id || scene.openPopoverID == tile.id,
+                          dimmed: tile.isHidden, state: look.state,
+                          badge: look.badge, badgeColor: look.badgeColor, finished: look.finished,
+                          running: tile.isRunning && !dragged, active: tile.isActive,
+                          removing: dragged && frame.removing)
+      DockTileView(tile: tile, face: face, store: store, actions: actions, dropTarget: $dropTarget)
+        .equatable()
+        // Its state is the dock's, which ends a cancelled drag even if this tile is gone.
+        .gesture(reorderGesture(tile))
+    }
   }
 
   /// The gesture's own coordinates move while the panel grows for the drag,
@@ -316,6 +347,10 @@ private struct DockMenu: View {
     Divider()
     if !store.has(.shelf) { Button("Add Shelf to Dock") { store.addToSystem(.shelf) } }
     if !store.has(.controls) { Button("Add Controls to Dock") { store.addToSystem(.controls) } }
+    Menu("Add Spacer") {
+      Button("Full Spacer") { store.addSpacer(small: false) }
+      Button("Small Spacer") { store.addSpacer(small: true) }
+    }
     Button("Sync Pins from macOS Dock") { _ = store.syncFromNativeDock() }
     Button("Dock Settings…") { SettingsWindowController.shared.show(tab: .dock) }
     Button("Edit dock.json…") { store.editConfig() }
@@ -415,6 +450,12 @@ private struct DockMenu: View {
       }
       Divider()
       Button("Remove from Dock") { store.remove(tile) }
+    case (_, .spacer):
+      Button(tile.item.small == true ? "Switch to Full Spacer" : "Switch to Small Spacer") {
+        store.toggleSpacerSize(tile)
+      }
+      Divider()
+      Button("Remove Spacer") { store.remove(tile) }
     }
     Divider()
     dockItems
@@ -639,12 +680,61 @@ private struct DockDividerView: View {
       Divider()
       if !store.has(.shelf) { Button("Add Shelf to Dock") { store.addToSystem(.shelf) } }
       if !store.has(.controls) { Button("Add Controls to Dock") { store.addToSystem(.controls) } }
+      Menu("Add Spacer") {
+        Button("Full Spacer") { store.addSpacer(small: false) }
+        Button("Small Spacer") { store.addSpacer(small: true) }
+      }
       Button("Sync Pins from macOS Dock") { _ = store.syncFromNativeDock() }
       Button("Dock Settings…") { SettingsWindowController.shared.show(tab: .dock) }
       Button("Edit dock.json…") { store.editConfig() }
       Divider()
       Button("Use macOS Dock", action: actions.useNativeDock)
     }
+  }
+}
+
+/// An invisible macOS Dock spacer tile (`spacer-tile` / `small-spacer-tile`).
+/// Reveals a subtle grab pill only when hovered or dragged so it can be reordered
+/// or dragged off the Dock to remove.
+private struct SpacerTileView: View {
+  let tile: DockTile
+  let size: CGSize
+  let theme: DockTheme
+  let highlighted: Bool
+  let removing: Bool
+  @ObservedObject var store: DockStore
+  let actions: DockActions
+
+  var body: some View {
+    let width = tile.item.small == true ? max(16, size.width * 0.5) : size.width
+    ZStack {
+      Color.clear
+      if highlighted {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(theme.hover)
+          .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(theme.label.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+          )
+          .frame(width: max(12, width - 8), height: max(16, size.height * 0.58))
+      }
+    }
+    .frame(width: size.width, height: size.height)
+    .contentShape(Rectangle())
+    .overlay(alignment: .top) {
+      if removing {
+        Text("Remove")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundColor(.white)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Capsule().fill(Color.black.opacity(0.65)))
+          .fixedSize()
+          .offset(y: -24)
+      }
+    }
+    .opacity(removing ? 0.6 : 1)
+    .contextMenu { DockMenu(store: store, tile: tile, actions: actions) }
   }
 }
 

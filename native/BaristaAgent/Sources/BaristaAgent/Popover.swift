@@ -1905,7 +1905,7 @@ struct GroupPopover: View {
       Button("Open") { onOpen(member) }
       Button("Rename…") { store.rename(member) }
       Button("Ungroup") { store.ungroup(member) }
-    case .action, .url, .shelf, .controls:
+    case .action, .url, .shelf, .controls, .spacer:
       if member.item.kind == .action {
         switch store.actions.states[member.id] {
         case .running?:

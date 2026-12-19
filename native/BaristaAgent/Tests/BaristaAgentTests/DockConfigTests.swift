@@ -614,4 +614,62 @@ final class DockConfigTests: XCTestCase {
     browsing.viewMode = .list
     XCTAssertEqual(browsing.resolvedViewMode(itemCount: 3), .list)
   }
+
+  func testFolderDisplayAsAndNativeDirectoryTileSync() throws {
+    var config = DockConfig(others: [DockItem(kind: .folder, path: "~/Downloads")])
+    XCTAssertNil(config.others[0].displayAs)
+    config.setFolderDisplayAs(config.others[0].key, to: .stack)
+    XCTAssertEqual(config.others[0].displayAs, .stack)
+
+    let data = try JSONEncoder().encode(config)
+    let roundTripped = try JSONDecoder().decode(DockConfig.self, from: data)
+    XCTAssertEqual(roundTripped.others[0].displayAs, .stack)
+
+    let nativeTiles: [[String: Any]] = [
+      [
+        "tile-type": "directory-tile",
+        "tile-data": [
+          "file-data": ["_CFURLString": "file:///Users/test/Downloads/"],
+          "displayas": 0,
+          "showas": 1,
+          "arrangement": 2,
+        ],
+      ],
+      [
+        "tile-type": "directory-tile",
+        "tile-data": [
+          "file-data": ["_CFURLString": "file:///Users/test/Documents/"],
+          "displayas": 1,
+          "showas": 3,
+          "arrangement": 1,
+        ],
+      ],
+    ]
+    let parsed = DockConfigFile.items(fromNativeTiles: nativeTiles)
+    XCTAssertEqual(parsed.count, 2)
+    XCTAssertEqual(parsed[0].displayAs, .stack)
+    XCTAssertEqual(parsed[0].viewMode, .fan)
+    XCTAssertEqual(parsed[0].sort, .added)
+    XCTAssertEqual(parsed[1].displayAs, .folder)
+    XCTAssertEqual(parsed[1].viewMode, .list)
+    XCTAssertEqual(parsed[1].sort, .name)
+  }
+
+  func testStackAndMinimizedWindowTileArtworkRendering() {
+    let sample = NSImage(size: NSSize(width: 64, height: 64))
+    let stacked = TileImage.stack(icons: [sample, sample, sample], pixels: 128)
+    guard case .image(let stackImage)? = stacked else {
+      XCTFail("expected rasterized stack image")
+      return
+    }
+    XCTAssertEqual(stackImage.size, NSSize(width: 64, height: 64))
+    XCTAssertNil(TileImage.stack(icons: [], pixels: 128))
+
+    let card = TileImage.minimizedWindow(appIcon: sample, pixels: 128)
+    guard case .image(let cardImage) = card else {
+      XCTFail("expected rasterized minimized window card image")
+      return
+    }
+    XCTAssertEqual(cardImage.size, NSSize(width: 64, height: 64))
+  }
 }

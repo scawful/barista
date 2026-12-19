@@ -33,10 +33,13 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
 
 ## barista-agent today: the Barista dock
 
-- `scripts/barista_agent.sh dock {barista|native|toggle|status}` switches
-  between the Barista dock and the native Dock; Control Center → Bar Settings →
-  `Dock: Barista` / `Dock: macOS` runs `toggle`, and the dock's own right-click
-  menu has `Use macOS Dock`.
+- `scripts/barista_agent.sh dock {barista|native|toggle|status|reveal|settings}`
+  switches between the Barista dock and the native macOS Dock (or reveals the
+  dock / opens Dock Settings); Control Center's root popup (`cc.dock`) runs
+  `toggle` with live status sync, `⌘⌥⇧D` toggles via `skhd`, and right-clicking
+  any dock tile or divider exposes `Use macOS Dock` and `Dock Settings…`. On
+  `work`/`restricted-work` profiles, `cc.dock` and `toggle_barista_dock` remain
+  gated off.
 - `barista` saves the native `autohide`/`autohide-delay` values once to
   `~/.local/state/barista/native-dock.env`, sets `autohide-delay` to 1000 so
   the native Dock never reveals, and loads the KeepAlive LaunchAgent
@@ -478,10 +481,27 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   when it opens one; the settings window has its own
   `barista-agent-settings` rule. Browser windows match no rule and tile. macOS window
   tabbing is off in the agent, so neither ever becomes several windows.
-- From a shell or skhd: `scripts/barista_agent.sh view|browse|open PATH`, or
-  `group TITLE` for a dock group's callout.
-  `browse` on a file (or an app) shows it selected in its folder, like
-  `open -R`.
+- From a shell or skhd: `scripts/barista_agent.sh view|browse|open PATH`,
+  `pin PATH [PATH ...]` (pins apps/folders/files onto Barista Dock via
+  `dev.barista.agent.dock.pin`), `shelf PATH [PATH ...]` (parks files on the
+  Dock Shelf via `dev.barista.agent.shelf`), or `group TITLE` for a dock
+  group's callout. `browse` on a file (or an app) shows it selected in its
+  folder, like `open -R`.
+- Native Dock interactions:
+  - Drag any divider vertically to resize `icon_size` live (`24–96 pt`); right-click
+    any divider for quick Auto-Hide, Magnification, Spacer, Sync, and Settings controls.
+  - Drag unpinned running or recent apps leftward into `pinned` to pin them, or drag
+    recent apps upward off the dock to dismiss them.
+  - Scroll up over a running app tile for macOS App Exposé, or over a folder/group/shelf/controls
+    tile to open its popover (`scroll_to_open`); scroll down to close an open popover.
+  - Hover an external Finder/Crate file drag over a group or folder for `0.65 s` to
+    spring-open its popover.
+  - Middle-click a running app for New Window, a minimized window card to close it,
+    a recent app to dismiss it, or a folder to open it directly in Crate/Finder.
+  - Folder stacks support **Sort By**, **Display As** (`folder` vs. layered 3-item `stack`),
+    and **View Content As** (`automatic`, curved `fan`, `grid`, `list`), all synced
+    from `com.apple.dock` `directory-tile` metadata alongside idempotent `spacer-tile` /
+    `small-spacer-tile` spacers.
 
 ### `dock.json`
 
@@ -494,7 +514,13 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
     "reveal_push": 10,
     "reveal_delay": 0.5,
     "hide_delay": 0.3,
+    "auto_hide": true,
+    "follow_active_display": true,
     "show_running": true,
+    "show_recent_apps": true,
+    "show_native_badges": true,
+    "show_hover_labels": true,
+    "scroll_to_open": true,
     "show_trash": true,
     "show_minimized": true,
     "expand_active_group": true,
@@ -556,11 +582,13 @@ to a standalone Oracle app; this document replaces the "Cortex owns" section of
   `popup_border_color`, `hover_color`, `menu_label_color`, and
   `submenu_hover_color` (the active-app dot and action tiles); `system` uses
   plain vibrancy and the system accent color.
-- Item kinds: `app`, `folder` (optional `sort`), `file`, `action` (runs
+- Item kinds: `app`, `folder` (optional `sort`, `display_as` (`folder`/`stack`),
+  and `view_mode` (`automatic`/`fan`/`grid`/`list`)), `file`, `action` (runs
   `command` with `zsh -lc`; optional `notify`, `terminal`, and `lock`), `url`,
   `group` (a titled list of `items`, which may hold groups; titles are unique
   across every group and subgroup; optional `spaces`, yabai space indexes or labels as strings,
-  `expand: false`, and `info_command`), `shelf`, and `controls` (one of each
+  `expand: false`, and `info_command`), `spacer` (optional `small: true` for a
+  half-width native small spacer), `shelf`, and `controls` (one of each
   per dock). Any item
   takes `badge_command`, `menu`, and `menu_command`; a group member takes `hidden`. `icon` takes `sf:<SF Symbol name>` or a path to an
   image or app; actions default to `sf:terminal`, URLs to `sf:globe`, the

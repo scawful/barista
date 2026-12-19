@@ -16,7 +16,8 @@
         {
           "keys": "⌘⌥E",
           "description": "Open Barista Files",
-          "action": "open_barista_files"
+          "action": "open_barista_files",
+          "requires": "barista_files"
         },
         {
           "keys": "⌘⌥D",

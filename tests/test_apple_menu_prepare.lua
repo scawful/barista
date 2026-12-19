@@ -558,3 +558,63 @@ run_test("apple_menu.prepare: personal workflows collapse to two child menus", f
   cleanup(root)
 end)
 
+local function has_entry_id(entries, target_id)
+  for _, entry in ipairs(entries or {}) do
+    if entry.id == target_id then
+      return true
+    end
+  end
+  return false
+end
+
+run_test("apple_menu.prepare: Barista Files stays hidden on work and restricted-work even when installed", function()
+  local root = make_temp_dir("apple_menu_prepare_work_isolation")
+  local config_dir = root .. "/config"
+  local barista_files_app = root .. "/apps/Barista Files.app"
+  local agent_script = config_dir .. "/scripts/barista_agent.sh"
+  mkdir(config_dir .. "/scripts")
+  mkdir(barista_files_app)
+  write_file(agent_script, "#!/bin/sh\nexit 0\n")
+  chmod_x(agent_script)
+
+  local cases = {
+    { label = "work/agents-off", profile = "work", machine = { profile_variant = "work", restricted = false }, agents = false },
+    { label = "work/agents-on", profile = "work", machine = { profile_variant = "work", restricted = false }, agents = true },
+    { label = "restricted-work/agents-off", profile = "work", machine = { profile_variant = "restricted-work", restricted = true }, agents = false },
+    { label = "restricted-work/agents-on", profile = "work", machine = { profile_variant = "restricted-work", restricted = true }, agents = true },
+  }
+
+  for _, tc in ipairs(cases) do
+    local ctx = build_ctx(root, {
+      open_url = function(url)
+        return string.format("open %q", url)
+      end,
+      paths = {
+        barista_files_app = barista_files_app,
+      },
+    })
+    ctx.state.profile = tc.profile
+    ctx.state.machine = tc.machine
+    ctx.state.widgets = { agents = tc.agents }
+    ctx.state.menus.apple.show_missing = true
+
+    local prepared = apple_menu.prepare(ctx)
+    assert_true(not has_entry_id(prepared.rendered, "barista_files"), tc.label .. ": hidden from Apple menu")
+    assert_true(not has_entry_id(prepared.agent_entries.apps, "barista_files"), tc.label .. ": hidden from Agents apps")
+    assert_true(not has_entry_id(prepared.agent_entries.tools, "barista_files"), tc.label .. ": hidden from Agents tools")
+    assert_true(not has_entry_id(prepared.agent_entries.workflows, "barista_files"), tc.label .. ": hidden from Agents workflows")
+  end
+
+  local opt_in = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  opt_in.state.profile = "work"
+  opt_in.state.menus.apple.items = { barista_files = { enabled = true } }
+  assert_true(has_entry_id(apple_menu.prepare(opt_in).rendered, "barista_files"), "explicit opt-in restores Barista Files on work")
+
+  local personal_off = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  personal_off.state.profile = "personal"
+  personal_off.state.menus.apple.items = { barista_files = { enabled = false } }
+  assert_true(not has_entry_id(apple_menu.prepare(personal_off).rendered, "barista_files"), "explicit disable hides Barista Files on personal")
+
+  cleanup(root)
+end)
+

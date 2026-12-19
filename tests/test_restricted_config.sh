@@ -18,6 +18,12 @@ cat >"$BARISTA_SKHD_SHORTCUTS_FILE" <<'SKHD'
 # stale Python-only task bindings
 cmd + alt - d : BARISTA_CALENDAR_TASK_SOURCES='~/private/python-tasks.md' '/tmp/task_focus.sh'
 cmd + alt - n : BARISTA_CALENDAR_TASK_SOURCES='~/private/python-tasks.md' '/tmp/task_capture.sh'
+# Open Barista Files - ⌘⌥E
+# barista-action: open_barista_files
+cmd + alt - e : '/tmp/barista_agent.sh' 'files'
+# Open Terminal - ⌘⌥T
+# barista-action: open_terminal
+cmd + alt - t : open -a Terminal
 SKHD
 
 cat >"$STATE_FILE" <<'JSON'
@@ -30,6 +36,11 @@ cat >"$STATE_FILE" <<'JSON'
     "workspace": {"enabled": true}
   },
   "menus": {
+    "apple": {
+      "items": {
+        "barista_files": {"enabled": true}
+      }
+    },
     "calendar": {
       "task_provider": "syshelp",
       "task_sources": ["~/private/tasks.md"],
@@ -69,6 +80,7 @@ assert state["menus"]["calendar"]["task_provider"] == "files"
 assert state["menus"]["calendar"]["task_sources"] == []
 assert state["menus"]["calendar"]["meeting_cache_file"] == ""
 assert state["menus"]["calendar"]["syshelp_path"] == ""
+assert state["menus"]["apple"]["items"]["barista_files"]["enabled"] is False
 assert state["widgets"]["task_focus"] is False
 
 apps_file = state_path.parent / state["menus"]["work"]["apps_file"]
@@ -79,9 +91,12 @@ assert apps[0]["url"] == "https://mail.google.com/a/example.com/"
 PY
 
 grep -Fq '# barista-action: open_task_focus' "$BARISTA_SKHD_SHORTCUTS_FILE"
+grep -Fq 'cmd + alt - t : open -a Terminal' "$BARISTA_SKHD_SHORTCUTS_FILE"
 if grep -Fq 'python-tasks.md' "$BARISTA_SKHD_SHORTCUTS_FILE" \
-  || grep -Fq 'cmd + alt - n :' "$BARISTA_SKHD_SHORTCUTS_FILE"; then
-  echo "FAIL: restricted Python setup left personal task bindings" >&2
+  || grep -Fq 'cmd + alt - n :' "$BARISTA_SKHD_SHORTCUTS_FILE" \
+  || grep -Fq 'barista-action: open_barista_files' "$BARISTA_SKHD_SHORTCUTS_FILE" \
+  || grep -Fq 'cmd + alt - e :' "$BARISTA_SKHD_SHORTCUTS_FILE"; then
+  echo "FAIL: restricted Python setup left personal task or Barista Files bindings" >&2
   exit 1
 fi
 

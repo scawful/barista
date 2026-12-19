@@ -20,6 +20,11 @@ cat >"$STATE_FILE" <<'JSON'
 {
   "profile": "personal",
   "menus": {
+    "apple": {
+      "items": {
+        "barista_files": {"enabled": true}
+      }
+    },
     "calendar": {
       "task_provider": "syshelp",
       "task_sources": ["~/private/personal-tasks.md"]
@@ -31,10 +36,13 @@ cat >"$STATE_FILE" <<'JSON'
 }
 JSON
 
-mkdir -p "$(dirname "$SKHD_FILE")"
+mkdir -p "$(dirname "$SKHD_FILE")" "$TMP_DIR/home/Applications/Barista Files.app"
 cat >"$SKHD_FILE" <<'SKHD'
 # stale personal capture binding
 cmd + alt - n : BARISTA_CALENDAR_TASK_SOURCES='~/private/personal-tasks.md' '/tmp/task_capture.sh'
+# Open Barista Files - ⌘⌥E
+# barista-action: open_barista_files
+cmd + alt - e : '/tmp/barista_agent.sh' 'files'
 SKHD
 
 HOME="$TMP_DIR/home" \
@@ -52,12 +60,14 @@ HOME="$TMP_DIR/home" \
     --yes \
     --no-reload >/dev/null
 
-jq -e '.menus.calendar.task_sources == [] and .widgets.task_focus == false' "$STATE_FILE" >/dev/null
+jq -e '.menus.calendar.task_sources == [] and .widgets.task_focus == false and .menus.apple.items.barista_files.enabled == false' "$STATE_FILE" >/dev/null
 grep -Fq '# barista-action: open_task_focus' "$SKHD_FILE"
 if grep -Fq 'barista-action: capture_task' "$SKHD_FILE" \
   || grep -Fq 'personal-tasks.md' "$SKHD_FILE" \
-  || grep -Fq 'cmd + alt - n :' "$SKHD_FILE"; then
-  echo "FAIL: Work profile left a stale personal capture shortcut" >&2
+  || grep -Fq 'cmd + alt - n :' "$SKHD_FILE" \
+  || grep -Fq 'barista-action: open_barista_files' "$SKHD_FILE" \
+  || grep -Fq 'cmd + alt - e :' "$SKHD_FILE"; then
+  echo "FAIL: Work profile left a stale personal capture or Barista Files shortcut" >&2
   exit 1
 fi
 jq -e '.keymap[0].items[] | select(.action == "capture_task" and .requires == "task_source")' \
@@ -68,6 +78,9 @@ cat >"$SKHD_FILE" <<'SKHD'
 # stale restricted-work task bindings
 cmd + alt - d : BARISTA_CALENDAR_TASK_SOURCES='~/private/restricted-tasks.md' '/tmp/task_focus.sh'
 cmd + alt - n : BARISTA_CALENDAR_TASK_SOURCES='~/private/restricted-tasks.md' '/tmp/task_capture.sh'
+# Open Barista Files - ⌘⌥E
+# barista-action: open_barista_files
+cmd + alt - e : '/tmp/barista_agent.sh' 'files'
 SKHD
 
 HOME="$TMP_DIR/home" \
@@ -86,8 +99,10 @@ HOME="$TMP_DIR/home" \
 grep -Fq '# barista-action: open_task_focus' "$SKHD_FILE"
 if grep -Fq 'restricted-tasks.md' "$SKHD_FILE" \
   || grep -Fq 'barista-action: capture_task' "$SKHD_FILE" \
-  || grep -Fq 'cmd + alt - n :' "$SKHD_FILE"; then
-  echo "FAIL: restricted Work left stale personal task bindings" >&2
+  || grep -Fq 'cmd + alt - n :' "$SKHD_FILE" \
+  || grep -Fq 'barista-action: open_barista_files' "$SKHD_FILE" \
+  || grep -Fq 'cmd + alt - e :' "$SKHD_FILE"; then
+  echo "FAIL: restricted Work left stale personal task or Barista Files bindings" >&2
   exit 1
 fi
 

@@ -3,7 +3,7 @@
 
 local profile = {}
 
-local HOME = os.getenv("HOME")
+local HOME = os.getenv("HOME") or ""
 local CONFIG_DIR = os.getenv("BARISTA_CONFIG_DIR") or (HOME .. "/.config/sketchybar")
 
 -- Load profile by name
@@ -67,6 +67,62 @@ function profile.get_selected_profile(state, opts)
   end
 
   return "minimal"  -- Default
+end
+
+local function normalize_bool(value)
+  if type(value) == "boolean" then
+    return value
+  end
+  if type(value) == "number" then
+    return value ~= 0
+  end
+  if type(value) == "string" then
+    local lowered = value:lower()
+    if lowered == "true" or lowered == "yes" or lowered == "1" then
+      return true
+    end
+    if lowered == "false" or lowered == "no" or lowered == "0" then
+      return false
+    end
+  end
+  return nil
+end
+
+local WORK_PROFILES = {
+  work = true,
+  restricted = true,
+  ["restricted-work"] = true,
+}
+
+-- Return true when state or environment selects a work or restricted profile.
+function profile.is_work_profile(state, opts)
+  local machine = type(state) == "table" and type(state.machine) == "table" and state.machine or nil
+  if machine then
+    if machine.restricted == true then
+      return true
+    end
+    if type(machine.profile_variant) == "string" and WORK_PROFILES[machine.profile_variant] then
+      return true
+    end
+  end
+  return WORK_PROFILES[profile.get_selected_profile(state, opts)] == true
+end
+
+-- Return whether a personal-default Apple menu app item is enabled.
+-- Explicit menus.apple.items.<id>.enabled overrides the profile default;
+-- work and restricted profiles disable it by default.
+function profile.personal_apple_item_enabled(state, item_id, opts)
+  local menus = type(state) == "table" and type(state.menus) == "table" and state.menus or nil
+  local apple = menus and type(menus.apple) == "table" and menus.apple or nil
+  local items = apple and type(apple.items) == "table" and apple.items or nil
+  local entry = items and type(items[item_id]) == "table" and items[item_id] or nil
+  if entry ~= nil then
+    local override = normalize_bool(entry.enabled)
+    if override ~= nil then
+      return override
+    end
+  end
+  return not profile.is_work_profile(state, opts)
 end
 
 -- Merge profile configuration with base config

@@ -222,6 +222,8 @@ def apply_work_privacy_boundary(state: dict[str, Any]) -> None:
         ensure_dict(integrations, name)["enabled"] = False
 
     menus = ensure_dict(state, "menus")
+    apple = ensure_dict(menus, "apple")
+    ensure_dict(ensure_dict(apple, "items"), "barista_files")["enabled"] = False
     calendar = ensure_dict(menus, "calendar")
     calendar["task_provider"] = "files"
     calendar["task_sources"] = []
@@ -232,7 +234,7 @@ def apply_work_privacy_boundary(state: dict[str, Any]) -> None:
 
 
 def sanitize_work_task_shortcuts(dry_run: bool = False) -> bool:
-    """Remove stale personal task env from Barista's generated skhd map."""
+    """Remove stale personal task and Barista Files bindings from Barista's generated skhd map."""
     raw_path = os.environ.get("BARISTA_SKHD_SHORTCUTS_FILE")
     shortcut_path = Path(raw_path).expanduser() if raw_path else Path.home() / ".config/skhd/barista_shortcuts.conf"
     if not shortcut_path.is_file() or dry_run:
@@ -246,10 +248,13 @@ def sanitize_work_task_shortcuts(dry_run: bool = False) -> bool:
     removed_prefixes = (
         "# Open Task Focus - ",
         "# Capture Task - ",
+        "# Open Barista Files - ",
         "# barista-action: open_task_focus",
         "# barista-action: capture_task",
+        "# barista-action: open_barista_files",
         "cmd + alt - d :",
         "cmd + alt - n :",
+        "cmd + alt - e :",
     )
     retained = [line for line in lines if not line.strip().startswith(removed_prefixes)]
     while retained and not retained[-1].strip():

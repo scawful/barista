@@ -359,3 +359,74 @@ run_test("shortcuts.write_skhd_config: identical output does not replace watched
   os.remove(path)
   assert_true(ok_call and success, "identical content succeeds without rename")
 end)
+
+run_test("shortcuts: Barista Files shortcut stays disabled on work and restricted-work profiles", function()
+  local tmpbase = os.tmpname()
+  os.remove(tmpbase)
+  local tmpdir = tmpbase .. ".d"
+  assert_true(os.execute("mkdir -p " .. shell_utils.shell_quote(tmpdir .. "/Applications/Barista Files.app")) ~= nil, "create fake app dir")
+
+  local lua_bin = (type(arg) == "table" and arg[-1]) or "lua"
+  local script_path = (type(arg) == "table" and arg[0]) or "tests/run_tests.lua"
+  local repo_root = script_path:match("^(.+)/tests/[^/]+$") or "."
+  local probe_path = tmpdir .. "/probe.lua"
+  local probe = assert(io.open(probe_path, "w"))
+  probe:write([[
+local root = assert(os.getenv("BARISTA_CONFIG_DIR"))
+package.path = root .. "/modules/?.lua;" .. root .. "/helpers/lib/?.lua;" .. package.path
+local shortcuts = require("shortcuts")
+local skhd = shortcuts.generate_skhd_config()
+local declared_req = ""
+for _, item in ipairs(shortcuts.list_declared()) do
+  if item.action == "open_barista_files" then
+    declared_req = tostring(item.requires or "")
+  end
+end
+print(table.concat({
+  shortcuts.get("open_barista_files") and "1" or "0",
+  shortcuts.get_symbol("open_barista_files"),
+  shortcuts.get_symbol("launch_barista_files"),
+  shortcuts.get_command("open_barista_files") ~= "" and "1" or "0",
+  shortcuts.get_command("launch_barista_files") ~= "" and "1" or "0",
+  shortcuts.get_command("launch_afs_browser") ~= "" and "1" or "0",
+  skhd:find("open_barista_files", 1, true) and "1" or "0",
+  skhd:find("cmd + alt - e :", 1, true) and "1" or "0",
+  declared_req,
+}, "|"))
+]])
+  probe:close()
+
+  local function run_case(state_json, extra_env)
+    local state_path = tmpdir .. "/state.json"
+    local sf = assert(io.open(state_path, "w"))
+    sf:write(state_json)
+    sf:close()
+    local cmd = table.concat({
+      "env -u BARISTA_PROFILE -u SKETCHYBAR_PROFILE",
+      "HOME=" .. shell_utils.shell_quote(tmpdir),
+      "BARISTA_CONFIG_DIR=" .. shell_utils.shell_quote(repo_root),
+      "BARISTA_STATE_FILE=" .. shell_utils.shell_quote(state_path),
+      "BARISTA_FILES_APP=" .. shell_utils.shell_quote(tmpdir .. "/Applications/Barista Files.app"),
+      extra_env or "",
+      shell_utils.shell_quote(lua_bin),
+      shell_utils.shell_quote(probe_path),
+    }, " ")
+    local handle = assert(io.popen(cmd, "r"))
+    local out = (handle:read("*a") or ""):gsub("%s+$", "")
+    local ok_close = handle:close()
+    assert_true(ok_close == true or ok_close == 0, "probe exited cleanly")
+    return out
+  end
+
+  local ok_cases, err_cases = pcall(function()
+    assert_equal(run_case('{"profile":"work"}'), "0|||0|0|0|0|0|barista_files", "work profile omits Barista Files shortcut")
+    assert_equal(run_case('{"profile":"work","machine":{"profile_variant":"restricted-work","restricted":true}}'), "0|||0|0|0|0|0|barista_files", "restricted-work omits Barista Files shortcut")
+    assert_equal(run_case('{}', "BARISTA_PROFILE=work"), "0|||0|0|0|0|0|barista_files", "BARISTA_PROFILE=work omits Barista Files shortcut")
+    assert_equal(run_case('{"profile":"personal","menus":{"apple":{"items":{"barista_files":{"enabled":false}}}}}'), "0|||0|0|0|0|0|barista_files", "explicit disable omits Barista Files shortcut on personal")
+    assert_equal(run_case('{"profile":"personal"}'), "1|⌘⌥E|⌘⌥E|1|1|1|1|1|barista_files", "personal keeps Barista Files shortcut")
+    assert_equal(run_case('{"profile":"work","menus":{"apple":{"items":{"barista_files":{"enabled":true}}}}}'), "1|⌘⌥E|⌘⌥E|1|1|1|1|1|barista_files", "explicit opt-in restores Barista Files shortcut on work")
+  end)
+
+  os.execute("rm -rf " .. shell_utils.shell_quote(tmpdir))
+  assert_true(ok_cases, err_cases)
+end)

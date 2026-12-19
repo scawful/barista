@@ -397,7 +397,7 @@ final class PopoverController {
             refresh()
           },
           openGallery: { [weak self] in
-            ViewerController.shared.openGallery(folder)
+            _ = SuiteHandoff.openGalleryInPrism(folder)
             self?.close()
           },
           choosePlace: { url, name in
@@ -432,11 +432,11 @@ final class PopoverController {
             emptyText: "Nothing here yet.",
             theme: store.theme, arrowX: arrowX,
             onBack: path.count > 1 ? { show(Array(path.dropLast())) } : up,
-            pill: ("Files", "macwindow.on.rectangle", {
+            pill: ("Crate", "macwindow.on.rectangle", {
               if NSEvent.modifierFlags.contains(.option) {
                 NSWorkspace.shared.open(folder)
               } else {
-                BrowserController.shared.open(folder)
+                _ = SuiteHandoff.openInCrate(folder)
               }
               self?.close()
             }),
@@ -492,8 +492,8 @@ final class PopoverController {
       NSWorkspace.shared.open(folder)
       self?.close()
     },
-     CellAction(title: "Browse in Barista Files") { [weak self] in
-       BrowserController.shared.open(folder)
+     CellAction(title: "Browse in Crate") { [weak self] in
+       _ = SuiteHandoff.openInCrate(folder)
        self?.close()
      }]
       + toolActions(folder, directory: folder)
@@ -526,8 +526,8 @@ final class PopoverController {
         self?.close()
       })
     }
-    actions.append(CellAction(title: "Browse in Barista Files") { [weak self] in
-      BrowserController.shared.open(url)
+    actions.append(CellAction(title: "Browse in Crate") { [weak self] in
+      _ = SuiteHandoff.openInCrate(url, reveal: !entry.isFolder)
       self?.close()
     })
     actions += toolActions(url, directory: entry.isFolder ? url : url.deletingLastPathComponent())
@@ -583,9 +583,9 @@ final class PopoverController {
     return String(path.dropFirst(base.count + 1))
   }
 
-  /// Markdown and images open in the viewer, everything else in its app.
+  /// Markdown and images open in Prism, everything else in its default app.
   static func open(_ url: URL) {
-    if !ViewerController.shared.open(url) { NSWorkspace.shared.open(url) }
+    if !SuiteHandoff.openInPrism([url]) { NSWorkspace.shared.open(url) }
   }
 
   private static func quickLook(_ url: URL) {
@@ -604,7 +604,7 @@ final class PopoverController {
     // A parked folder opens where the dock's folders do.
     let open = { (entry: StackEntry) in
       if entry.isFolder && store.settings.filesBrowser == "barista" {
-        BrowserController.shared.open(entry.url)
+        _ = SuiteHandoff.openInCrate(entry.url)
       } else {
         Self.open(entry.url)
       }
@@ -1518,7 +1518,7 @@ struct GroupPopover: View {
           }
           if sessions.count > Self.maxSessions {
             Button {
-              BrowserController.shared.showHub()
+              Task { @MainActor in BaristaHubController.shared.showHub() }
               onDismiss()
             } label: {
               Label("All \(sessions.count) Sessions in Agent Hub →", systemImage: "sparkles")

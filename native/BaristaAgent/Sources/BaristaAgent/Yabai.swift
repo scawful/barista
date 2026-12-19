@@ -167,19 +167,16 @@ enum Yabai {
   private static var lastRuleSync: [String: TimeInterval] = [:]
   private static let ruleSyncTTL: TimeInterval = 60
 
-  /// Viewer windows float on the below layer with tiled windows; the file browser
-  /// tiles like any app window. Placing them on the below layer allows focused tiled
+  /// Viewer windows float on the below layer with tiled windows; hub/file windows
+  /// tile like any app window. Placing them on the below layer allows focused tiled
   /// windows to stack normally over them.
   static func ensureViewerRule() {
-    ensureBelowRule(label: viewerRuleLabel,
-                    title: "\(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))$")
+    ensureBelowRule(label: viewerRuleLabel, title: "— (Prism|Barista View)$")
   }
 
   /// Non-blocking TTL-cached variant so opening viewer windows never blocks the main thread on yabai IPC.
   static func ensureViewerRuleAsync(force: Bool = false) {
-    ensureBelowRuleAsync(label: viewerRuleLabel,
-                         title: "\(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))$",
-                         force: force)
+    ensureBelowRuleAsync(label: viewerRuleLabel, title: "— (Prism|Barista View)$", force: force)
   }
 
   /// Settings window floats on the below layer so it doesn't interrupt tiled layout.
@@ -270,7 +267,7 @@ enum Yabai {
       let label = sizeRulePrefix + slug + "-" + size.rawValue
       var rule = ["rule", "--add", "label=\(label)", "app=^\(NSRegularExpression.escapedPattern(for: app))$"]
       if app == "barista-agent" || app == "Barista Files" {
-        rule += ["title=\(BrowserController.titleSuffix.trimmingCharacters(in: .whitespaces))$", "manage=off"]
+        rule += ["title=\(BaristaHubController.titleSuffix.trimmingCharacters(in: .whitespaces))$", "manage=off"]
       }
       wanted[label] = rule + ["grid=\(size.grid)"]
     }

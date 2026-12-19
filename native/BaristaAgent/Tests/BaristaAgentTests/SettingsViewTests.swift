@@ -14,22 +14,6 @@ final class SettingsViewTests: XCTestCase {
     }
   }
 
-  func testViewerWindowDoubleTapMaximizes() {
-    let window = NSWindow(
-      contentRect: NSRect(x: 100, y: 100, width: 400, height: 300),
-      styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
-      backing: .buffered,
-      defer: false
-    )
-    XCTAssertFalse(window.isZoomed, "Window starts unzoomed")
-
-    ViewerController.toggleMaximize(window)
-    XCTAssertTrue(window.isZoomed, "First toggle maximizes the window")
-
-    ViewerController.toggleMaximize(window)
-    XCTAssertFalse(window.isZoomed, "Second toggle restores the window")
-  }
-
   func testSidebarPreferencesFontSizeAndCustomIcons() {
     let prefs = SidebarPreferences.shared
     let originalSize = prefs.fontSize
@@ -60,19 +44,6 @@ final class SettingsViewTests: XCTestCase {
     }
 
     prefs.fontSize = originalSize
-  }
-
-  func testBrowserStateIconSizeStepping() {
-    let state = BrowserState(location: FileManager.default.temporaryDirectory)
-    state.layout = .icons
-    state.iconSize = 64
-
-    state.stepIconSize(1)
-    XCTAssertGreaterThan(state.iconSize, 64)
-
-    let larger = state.iconSize
-    state.stepIconSize(-1)
-    XCTAssertLessThan(state.iconSize, larger)
   }
 
   func testSettingsSelectionUpdatesTabAndRevealPushClampsTo100() {

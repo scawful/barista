@@ -13,17 +13,12 @@ func useNativeDock() {
 
 /// `barista-agent view|browse|open PATH` from a shell reaches the running
 /// agent as a distributed notification whose object is the absolute path;
-/// `view` with several paths sends them a line each and tiles the pictures
-/// and movies among them in one window.
+/// `view` hands media/Markdown to Prism, `browse` hands folders to Crate.
 enum OpenRequest: String, CaseIterable {
   case view, browse, open
 
   var notification: Notification.Name { Notification.Name("dev.barista.agent.\(rawValue)") }
 
-  /// Any process in the session can post these, so a request never runs code:
-  /// folders browse, Markdown and images view, `open` hands other documents to
-  /// their default app, and anything else is revealed in Finder. `browse` on a
-  /// file shows it selected in its folder, like `open -R`.
   func route(_ path: String) -> LinkRoute {
     guard path.hasPrefix("/") else { return .ignore }
     let route = LinkRoute.local(URL(fileURLWithPath: path).standardizedFileURL)
@@ -51,17 +46,12 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSWindow.allowsAutomaticWindowTabbing = false
     AgentWindows.installEditMenu()
-    ViewerPreferences.shared.bind(to: store)
-    PerformanceController.shared.start()
     WindowMenu.sizes = { [weak self] in self?.store.settings.windowSizes ?? [:] }
     WindowMenu.setSize = { [weak self] app, size in self?.store.setWindowSize(app: app, size: size) }
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in self?.dock.hide() }
-    NotificationCenter.default.addObserver(forName: .browserAddToShelf, object: nil, queue: .main) { [weak self] note in
-      if let urls = note.object as? [URL] { self?.store.shelf.add(urls) }
-    }
-    // Add to Shelf from Barista Files.app.
+    // Add to Shelf from Crate.app or Barista Hub.
     DistributedNotificationCenter.default().addObserver(forName: shelfRequest, object: nil, queue: .main) { [weak self] note in
       guard let object = note.object as? String else { return }
       let urls = object.split(separator: "\n").map(String.init).filter { $0.hasPrefix("/") }
@@ -74,7 +64,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         guard let object = note.object as? String else { return }
         let paths = object.split(separator: "\n").map(String.init)
         if request == .view, paths.count > 1 {
-          ViewerController.shared.open(paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0).standardizedFileURL })
+          _ = SuiteHandoff.openInPrism(paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0).standardizedFileURL })
         } else {
           request.route(object).perform()
         }
@@ -88,13 +78,16 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         return
       }
       let url = URL(fileURLWithPath: path).standardizedFileURL
-      if !ViewerController.shared.openGallery(url) {
-        ViewerController.shared.openGallery(url.deletingLastPathComponent(), focus: url)
+      var isDir: ObjCBool = false
+      if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+        _ = SuiteHandoff.openGalleryInPrism(url)
+      } else {
+        _ = SuiteHandoff.openGalleryInPrism(url.deletingLastPathComponent(), focus: url)
       }
     }
     DistributedNotificationCenter.default().addObserver(forName: collectionRequest, object: nil, queue: .main) { note in
       guard let name = note.object as? String else { return }
-      if !ViewerController.shared.openCollection(name) { DockStore.log("collection: no collection named \(name)") }
+      _ = SuiteHandoff.openCollectionInPrism(name)
     }
     DistributedNotificationCenter.default().addObserver(forName: newWindowRequest, object: nil, queue: .main) { [weak self] note in
       guard let name = note.object as? String else { return }
@@ -106,47 +99,24 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     DistributedNotificationCenter.default().addObserver(forName: menusRequest, object: nil, queue: .main) { [weak self] _ in
       self?.menus.toggle()
     }
-    DistributedNotificationCenter.default().addObserver(forName: mediaFleetRequest, object: nil, queue: .main) { note in
-      guard let action = note.object as? String else { return }
-      switch action {
-      case "play-all": ViewerController.shared.playAllOpen()
-      case "pause-all": ViewerController.shared.pauseAllOpen()
-      case "toggle-play-all": ViewerController.shared.togglePlayPauseAll()
-      case "mute-all": ViewerController.shared.muteAllOpen()
-      case "unmute-all": ViewerController.shared.unmuteAllOpen()
-      case "toggle-mute-all": ViewerController.shared.toggleMuteAll()
-      case "combine", "combine-tiles": _ = ViewerController.shared.combineOpenWindows(mode: .tiles)
-      case "combine-gallery": _ = ViewerController.shared.combineOpenWindows(mode: .gallery)
-      default: break
-      }
-    }
-    BrowserController.shared.dockPlaces = { [weak self] in
-      guard let self else { return [] }
-      return (self.store.pinned + self.store.others).flatMap { [$0] + $0.descendants }
-        .filter { $0.item.kind == .folder }
-        .compactMap { tile in tile.url.map { (tile.name, $0) } }
-    }
     dock.start()
   }
 }
 
 /// `barista-agent group TITLE` opens that group's callout; its object is the title.
 let groupRequest = Notification.Name("dev.barista.agent.group")
-/// `barista-agent gallery PATH` shows a folder's pictures and movies as
-/// thumbnails, or a file's folder with that file chosen; its object is the
-/// absolute path.
+/// `barista-agent gallery PATH` opens a folder's media gallery in Prism.
 let galleryRequest = Notification.Name("dev.barista.agent.gallery")
-/// `barista-agent collection NAME` shows a collection the way it was last
-/// shown; its object is the name. Favorites is made when first asked for.
+/// `barista-agent collection NAME` opens a media collection in Prism.
 let collectionRequest = Notification.Name("dev.barista.agent.collection")
-/// `barista-agent new-window APP` presses APP's own New Window item; its
-/// object is the app's name, bundle identifier, or pid.
+/// `barista-agent new-window APP` presses APP's own New Window item.
 let newWindowRequest = Notification.Name("dev.barista.agent.new-window")
-/// `barista-agent menus` starts moving through the bar's menus with the
-/// arrow keys, or ends it; it carries no object.
+/// `barista-agent menus` toggles keyboard navigation of the bar's menus.
 let menusRequest = Notification.Name("dev.barista.agent.menus")
-/// `barista-agent media {play-all|pause-all|toggle-play-all|mute-all|unmute-all|toggle-mute-all|combine|combine-gallery}`
+/// `barista-agent media <action>` forwarded to Prism.app via DistributedNotificationCenter.
 let mediaFleetRequest = Notification.Name("dev.barista.agent.media")
+/// Add to Shelf notification sent by Crate.app or Barista Hub.
+let shelfRequest = Notification.Name("dev.barista.agent.shelf")
 
 /// Hands a request to the running agent.
 func post(_ name: Notification.Name, _ object: String) {
@@ -161,11 +131,8 @@ func post(_ name: Notification.Name, _ object: String) {
                                                                deliverImmediately: true)
 }
 
-/// `barista-agent show PATH [--note TEXT] [--from NAME]`: opens PATH in
-/// Barista Files for the user with a note, and lists it in the hub's Shown
-/// to You. Agents call it (or `open 'barista-files://show?path=…'`) to put
-/// something in front of the user.
-func showRequest(_ arguments: [String]) -> URL? {
+/// `barista-agent show PATH [--note TEXT] [--from NAME]` records in ShownItems and reveals in Crate.
+func showRequest(_ arguments: [String]) -> (path: String, note: String?, from: String?)? {
   var path: String?
   var note: String?
   var from: String?
@@ -180,33 +147,39 @@ func showRequest(_ arguments: [String]) -> URL? {
   guard let path else { return nil }
   let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
   let absolute = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, relativeTo: here).standardizedFileURL.path
-  return FilesApp.request("show", [("path", absolute), ("note", note), ("from", from)])
+  return (absolute, note, from)
 }
 
-/// Opens a Barista Files request with LaunchServices, which starts the app if needed.
-func openFilesRequest(_ url: URL) {
-  guard FilesApp.installedURL != nil else {
-    FileHandle.standardError.write(Data("Barista Files.app is not installed; run: barista_agent.sh build\n".utf8))
-    exit(1)
+func openHubRequest(_ url: URL) {
+  if HubApp.installedURL != nil {
+    NSWorkspace.shared.open(url)
+    return
   }
-  NSWorkspace.shared.open(url)
+  // Fall back to launching Hub in-process when the standalone bundle is absent.
+  let app = NSApplication.shared
+  app.setActivationPolicy(.regular)
+  AgentWindows.installMainMenu()
+  DispatchQueue.main.async {
+    MainActor.assumeIsolated {
+      let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+      switch (comps?.host ?? "").lowercased() {
+      case "infra": BaristaHubController.shared.showInfra()
+      case "afs": BaristaHubController.shared.showAFS()
+      case "agents", "chat":
+        AgentChatController.inProcess = true
+        AgentChatController.shared.show()
+      default: BaristaHubController.shared.showHub()
+      }
+    }
+  }
+  app.run()
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-if FilesApp.isStandalone {
-  // Barista Files.app: LaunchServices hands it folders and URLs, never words.
+if HubApp.isStandalone {
   OverlayScrollers.install()
   let app = NSApplication.shared
-  let delegate = FilesAppDelegate()
-  app.delegate = delegate
-  app.setActivationPolicy(.regular)
-  app.run()
-}
-if ViewApp.isStandalone {
-  // Barista View.app: standalone media/image/video/AI-enhance viewer with its own ⌘Q & Dock icon.
-  OverlayScrollers.install()
-  let app = NSApplication.shared
-  let delegate = ViewAppDelegate()
+  let delegate = HubAppDelegate()
   app.delegate = delegate
   app.setActivationPolicy(.regular)
   app.run()
@@ -223,13 +196,13 @@ case let command? where OpenRequest(rawValue: command) != nil && arguments.count
   || command == OpenRequest.view.rawValue && arguments.count > 2:
   let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
   let urls = arguments.dropFirst().map { URL(fileURLWithPath: $0, relativeTo: here).standardizedFileURL }
-  if command == OpenRequest.view.rawValue, ViewApp.installedURL != nil {
-    let readable = urls.filter { ViewerKind.readable($0) != nil }
-    if !readable.isEmpty, ViewApp.forwardOpen(readable) {
-      // Wait briefly so LaunchServices delivers the open event cleanly before exit.
-      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-      exit(0)
-    }
+  if command == OpenRequest.view.rawValue, SuiteHandoff.openInPrism(urls) {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    exit(0)
+  }
+  if command == OpenRequest.browse.rawValue, let first = urls.first, SuiteHandoff.openInCrate(first) {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    exit(0)
   }
   post(OpenRequest(rawValue: command)!.notification, urls.map(\.path).joined(separator: "\n"))
 case "group" where arguments.count == 2:
@@ -237,19 +210,17 @@ case "group" where arguments.count == 2:
 case "gallery" where arguments.count == 2:
   let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
   let target = URL(fileURLWithPath: arguments[1], relativeTo: here).standardizedFileURL
-  if ViewApp.installedURL != nil {
-    var isDir: ObjCBool = false
-    let ok = FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) && isDir.boolValue
-      ? ViewApp.forwardGallery(target)
-      : ViewApp.forwardGallery(target.deletingLastPathComponent(), focus: target)
-    if ok {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-      exit(0)
-    }
+  var isDir: ObjCBool = false
+  let ok = FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) && isDir.boolValue
+    ? SuiteHandoff.openGalleryInPrism(target)
+    : SuiteHandoff.openGalleryInPrism(target.deletingLastPathComponent(), focus: target)
+  if ok {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    exit(0)
   }
   post(galleryRequest, target.path)
 case "collection" where arguments.count == 2:
-  if ViewApp.installedURL != nil, ViewApp.forwardCollection(arguments[1]) {
+  if SuiteHandoff.openCollectionInPrism(arguments[1]) {
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     exit(0)
   }
@@ -257,7 +228,7 @@ case "collection" where arguments.count == 2:
 case "enhance" where arguments.count == 2:
   let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
   let target = URL(fileURLWithPath: arguments[1], relativeTo: here).standardizedFileURL
-  if ViewApp.installedURL != nil, ViewApp.forwardEnhance(target) {
+  if SuiteHandoff.openEnhanceInPrism(target) {
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     exit(0)
   }
@@ -271,13 +242,19 @@ case "media" where arguments.count == 2:
     mediaFleetRequest, object: arguments[1], userInfo: nil, deliverImmediately: true)
   RunLoop.main.run(until: Date().addingTimeInterval(0.15))
 case "show" where showRequest(Array(arguments.dropFirst())) != nil:
-  openFilesRequest(showRequest(Array(arguments.dropFirst()))!)
+  let req = showRequest(Array(arguments.dropFirst()))!
+  _ = try? ShownItems.record(path: req.path, note: req.note, from: req.from)
+  _ = SuiteHandoff.openInCrate(URL(fileURLWithPath: req.path), reveal: true, note: req.note, from: req.from)
+  RunLoop.main.run(until: Date().addingTimeInterval(0.25))
 case "hub" where arguments.count == 1:
-  openFilesRequest(FilesApp.request("hub"))
+  openHubRequest(HubApp.request("hub"))
+case "infra" where arguments.count == 1:
+  openHubRequest(HubApp.request("infra"))
+case "afs" where arguments.count == 1:
+  openHubRequest(HubApp.request("afs"))
 case "chat" where arguments.count == 1:
-  openFilesRequest(FilesApp.request("agents"))
+  openHubRequest(HubApp.request("agents"))
 case "chat" where arguments.count == 2 && arguments[1] == "--here":
-  // Agent Chat in this process, without Barista Files.app (also for checking a build).
   let app = NSApplication.shared
   app.setActivationPolicy(.regular)
   AgentWindows.installMainMenu()
@@ -298,9 +275,8 @@ case "dispatch":
   exit(BaristaCLI.dispatch(Array(arguments.dropFirst())))
 default:
   FileHandle.standardError.write(Data(("usage: barista-agent [run] | serve [--port N] [--local-only] [--print-url] [--pair-uri] "
-    + "| hub-json [--no-cache] [--limit N] | sessions {apply|json|badges|focus TARGET} "
-    + "| dispatch {providers|projects|runs|dispatch|tail|reply|stop|handoff|approve|reject} "
-    + "| {view|browse|open|gallery} PATH | view PATH... "
-    + "| show PATH [--note TEXT] [--from NAME] | hub | chat [--here] | group TITLE | collection NAME | new-window APP | menus\n").utf8))
+    + "| hub-json | sessions | dispatch | view PATH [PATH ...] | gallery PATH | collection NAME | enhance PATH "
+    + "| media ACTION | browse PATH | open PATH | show PATH [--note TEXT] [--from NAME] | hub | infra | afs "
+    + "| chat [--here] | group TITLE | new-window APP | menus\n").utf8))
   exit(2)
 }

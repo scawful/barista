@@ -198,7 +198,6 @@ struct InfraDesktopView: View {
 
   @ObservedObject private var model = InfraModel.shared
   @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
-  @StateObject private var aiFleet = MediaEnhanceModel()
 
   @State private var scope: ScopeFilter = .all
   @State private var searchQuery = ""
@@ -252,7 +251,6 @@ struct InfraDesktopView: View {
     .tint(theme.accent)
     .preferredColorScheme(theme.colorScheme)
     .task {
-      if aiFleet.nodes.isEmpty { aiFleet.probeNodes() }
       await monitorLoop()
     }
     .sheet(
@@ -277,130 +275,37 @@ struct InfraDesktopView: View {
     (value * scale).rounded()
   }
 
-  /// Live local & distributed GPU readiness for AI Upscaling, Img2Img, and Video Generation.
+  /// Quick launcher to Kino Studio for local & distributed GPU media generation/upscaling.
   private var aiMediaComputeSection: some View {
-    VStack(alignment: .leading, spacing: scaled(8)) {
-      HStack {
-        Label("Media & Compute GPU Fleet", systemImage: "camera.aperture")
-          .font(.system(size: scaled(14), weight: .semibold))
-        Spacer()
-        Button { AIFleetConfig.openConfigInEditor() } label: {
-          Label("Fleet Config", systemImage: "slider.horizontal.3")
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .help("Edit ~/.config/barista/ai_fleet.json")
-        if aiFleet.probingNodes {
-          ProgressView().controlSize(.mini)
+    HStack(spacing: scaled(10)) {
+      Label("Media & Compute GPU Studio", systemImage: "film.stack")
+        .font(.system(size: scaled(14), weight: .semibold))
+      Text("GPU upscaling, img2img, and video pipelines live in Kino.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      Spacer()
+      Button {
+        let cfg = URL(fileURLWithPath: NSHomeDirectory() + "/.config/barista/ai_fleet.json")
+        if FileManager.default.fileExists(atPath: cfg.path) {
+          Editor.edit(cfg)
         } else {
-          Button { aiFleet.probeNodes() } label: {
-            Label("Probe GPUs", systemImage: "arrow.clockwise")
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
+          NSWorkspace.shared.open(cfg.deletingLastPathComponent())
         }
-        Button { BrowserController.shared.showStudio() } label: {
-          Label("Open AI Studio", systemImage: "sparkles")
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
+      } label: {
+        Label("Fleet Config", systemImage: "slider.horizontal.3")
       }
-
-      if aiFleet.isRunning {
-        VStack(alignment: .leading, spacing: 4) {
-          HStack {
-            Text(aiFleet.stage).font(.caption.weight(.semibold))
-            Spacer()
-            Text("\(Int((aiFleet.progress * 100).rounded()))%").font(.caption2.monospacedDigit())
-          }
-          ProgressView(value: aiFleet.progress)
-        }
-        .padding(scaled(8))
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .help("Edit ~/.config/barista/ai_fleet.json")
+      Button { KinoHandoff.open([]) } label: {
+        Label("Open Kino Studio", systemImage: "sparkles")
       }
-
-      if aiFleet.nodes.isEmpty {
-        Text(aiFleet.probingNodes ? "Probing configured local & remote AI compute nodes…" : "Click Probe GPUs or edit ~/.config/barista/ai_fleet.json to inspect local upscaling and diffusion models.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .padding(scaled(10))
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-      } else {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: scaled(10))], spacing: scaled(10)) {
-          ForEach(aiFleet.nodes) { info in
-            VStack(alignment: .leading, spacing: scaled(6)) {
-              HStack {
-                Circle()
-                  .fill(info.reachable ? Color.green : Color.red.opacity(0.6))
-                  .frame(width: 8, height: 8)
-                Text(info.label)
-                  .font(.system(size: scaled(12), weight: .semibold))
-                  .lineLimit(1)
-                Spacer()
-                if !info.vramBadge.isEmpty {
-                  Text(info.vramBadge)
-                    .font(.caption2.monospacedDigit())
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
-                }
-              }
-              Text(info.gpu.isEmpty ? (info.reachable ? "Online" : "Offline") : info.gpu)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-              HStack(spacing: 6) {
-                if info.id == "local" {
-                  aiChip("Metal + VideoToolbox", ok: true)
-                  aiChip("Motion Synth", ok: true)
-                } else {
-                  aiChip("SR: \(info.models.count)", ok: info.isNeuralReady)
-                  aiChip("Img2Img: \(info.genImageModels.count)", ok: info.isImageGenReady)
-                  aiChip("I2V: \(info.genVideoModels.count)", ok: info.isVideoGenReady)
-                }
-              }
-
-              if info.reachable && info.id != "local" && info.cuda {
-                HStack(spacing: 6) {
-                  if !info.isNeuralReady {
-                    Button("Install Upscalers") { aiFleet.setupNode(info.id) }
-                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
-                  }
-                  if !info.isImageGenReady {
-                    Button("Install SDXL-Turbo") { aiFleet.setupGenModels(nodeID: info.id, pack: "sdxl_turbo") }
-                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
-                  }
-                  if !info.genVideoModels.contains(where: { $0.lowercased().contains("wan") }) {
-                    Button("Install Wan 2.2 5B") { aiFleet.setupGenModels(nodeID: info.id, pack: "wan22_ti2v_5b") }
-                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
-                  }
-                  if !info.genVideoModels.contains(where: { $0.lowercased().contains("ltx") }) {
-                    Button("Install LTX-Video") { aiFleet.setupGenModels(nodeID: info.id, pack: "ltx_video") }
-                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
-                  }
-                }
-              }
-            }
-            .padding(scaled(10))
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-          }
-        }
-      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.small)
     }
     .padding(scaled(12))
     .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-  }
-
-  private func aiChip(_ label: String, ok: Bool) -> some View {
-    Text(label)
-      .font(.system(size: 10, weight: .semibold))
-      .padding(.horizontal, 6)
-      .padding(.vertical, 2)
-      .background((ok ? Color.green : Color.orange).opacity(0.14), in: Capsule())
-      .foregroundStyle(ok ? Color.green : Color.orange)
   }
 
   /// Auto-refreshes initially and polls faster while training is active or stale.
@@ -861,7 +766,7 @@ struct InfraDesktopView: View {
         Spacer(minLength: scaled(8))
         if let planPath = snapshot.planSourcePath, FileManager.default.fileExists(atPath: planPath) {
           Button {
-            _ = ViewerController.shared.open([URL(fileURLWithPath: planPath)])
+            _ = SuiteHandoff.openInPrism([URL(fileURLWithPath: planPath)])
           } label: {
             Label("Portfolio Plan", systemImage: "doc.text")
           }
@@ -871,7 +776,7 @@ struct InfraDesktopView: View {
         }
         if let catalogPath = snapshot.catalogSourcePath, FileManager.default.fileExists(atPath: catalogPath) {
           Button {
-            _ = ViewerController.shared.open([URL(fileURLWithPath: catalogPath)])
+            _ = SuiteHandoff.openInPrism([URL(fileURLWithPath: catalogPath)])
           } label: {
             Label("Model Catalog", systemImage: "books.vertical")
           }

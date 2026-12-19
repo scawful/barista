@@ -501,10 +501,9 @@ final class DockStore: ObservableObject {
     return ordered.compactMap { window -> DockTile? in
       let own = window.pid == me
       guard let app = appsByPID[window.pid], own || app.activationPolicy == .regular else { return nil }
-      // The agent is a bare executable: its Files and viewer windows get symbols.
+      // The agent is a bare executable: its Hub and settings windows get symbols.
       let icon = !own ? nil
-        : window.title.hasSuffix(ViewerController.titleSuffix) ? "sf:photo"
-        : window.title.hasSuffix(BrowserController.titleSuffix) ? "sf:folder" : "sf:gearshape"
+        : window.title.hasSuffix(BaristaHubController.titleSuffix) ? "sf:sparkles" : "sf:gearshape"
       let path = own ? nil : app.bundleURL.map { DockConfigFile.tilde($0.path) }
       let item = DockItem(kind: .app, path: path, bundleID: own ? nil : app.bundleIdentifier,
                           title: window.title.isEmpty ? window.app : window.title, icon: icon)
@@ -631,7 +630,7 @@ final class DockStore: ObservableObject {
     // The Trash stays Finder's: reading it takes Full Disk Access.
     case .folder where tile.section != .trash && settings.filesBrowser == "barista"
       && !NSEvent.modifierFlags.contains(.option):
-      if let url = tile.url { BrowserController.shared.open(url) }
+      if let url = tile.url { _ = SuiteHandoff.openInCrate(url) }
     case .folder, .url:
       if let url = tile.url { NSWorkspace.shared.open(url) }
     case .action:
@@ -784,10 +783,11 @@ final class DockStore: ObservableObject {
   }
 
   /// Opens a window the way the app's own New Window item does; the agent
-  /// itself opens a Barista Files window at Home.
+  /// itself opens a Crate window at Home.
   func newWindow(_ app: NSRunningApplication) {
-    if app.processIdentifier == ProcessInfo.processInfo.processIdentifier || app.bundleIdentifier == FilesApp.bundleID {
-      return BrowserController.shared.open(FileManager.default.homeDirectoryForCurrentUser, newWindow: true)
+    if app.processIdentifier == ProcessInfo.processInfo.processIdentifier || app.bundleIdentifier == HubApp.bundleID {
+      _ = SuiteHandoff.openInCrate(FileManager.default.homeDirectoryForCurrentUser, newWindow: true)
+      return
     }
     NewWindow.open(app)
   }

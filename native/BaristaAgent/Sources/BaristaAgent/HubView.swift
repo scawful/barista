@@ -8,13 +8,11 @@ import SwiftUI
 /// token use. `HubModel` runs `agent_hub.py` when the page appears and every
 /// 30 s while it shows; `ShownItems` is checked every 3 s.
 struct HubView: View {
-  @ObservedObject var state: BrowserState
   @ObservedObject private var model: HubModel
   @ObservedObject private var shown: ShownItems
   @ObservedObject private var infra = InfraModel.shared
-  /// Runs before a row reveals something in Files, so the window can trade
-  /// the page for the listing.
-  private let onReveal: () -> Void
+  private let onShowInfra: () -> Void
+  private let onBrowse: (URL, Bool, String?, String?) -> Void
   @State private var expanded: Set<HubSection> = []
   @State private var allNeeds = false
   @State private var activeSheet: HubSheet?
@@ -25,11 +23,17 @@ struct HubView: View {
   /// Needs You rows flow into columns at least this wide.
   private static let needsColumn: CGFloat = 320
 
-  init(state: BrowserState, model: HubModel = .shared, onReveal: @escaping () -> Void = {}) {
-    _state = ObservedObject(wrappedValue: state)
+  init(
+    model: HubModel = .shared,
+    onShowInfra: @escaping () -> Void = { Task { @MainActor in BaristaHubController.shared.showInfra() } },
+    onBrowse: @escaping (URL, Bool, String?, String?) -> Void = { url, reveal, note, from in
+      _ = SuiteHandoff.openInCrate(url, reveal: reveal, note: note, from: from)
+    }
+  ) {
     _model = ObservedObject(wrappedValue: model)
     _shown = ObservedObject(wrappedValue: model.shown)
-    self.onReveal = onReveal
+    self.onShowInfra = onShowInfra
+    self.onBrowse = onBrowse
   }
 
   var body: some View {
@@ -86,7 +90,7 @@ struct HubView: View {
           .help(updatedHelp(updated))
       }
       if let activeRun = (infra.snapshot?.trainings ?? []).first(where: { $0.status.lowercased() == "running" }) {
-        Button { BrowserController.shared.showInfra() } label: {
+        Button { onShowInfra() } label: {
           HStack(spacing: 4) {
             Circle().fill(Color.green).frame(width: 6, height: 6)
             Text(activeRun.maxSteps.map { "\(activeRun.name) · \(activeRun.step)/\($0)" } ?? "\(activeRun.name) · step \(activeRun.step)")
@@ -105,7 +109,7 @@ struct HubView: View {
       Button { KinoHandoff.open([]) } label: { Label("Kino", systemImage: "film.stack") }
         .buttonStyle(.borderless)
         .help("Open Standalone Kino AI Studio")
-      Button { state.openInfraTab() } label: { Label("Infra", systemImage: "cpu") }
+      Button { onShowInfra() } label: { Label("Infra", systemImage: "cpu") }
         .buttonStyle(.borderless)
         .help("Open Infra & Trainings (⇧⌘I)")
       Button { openDispatch(provider: "auto") } label: { Label("Dispatch", systemImage: "paperplane") }
@@ -494,7 +498,7 @@ struct HubView: View {
 
     return HubCard(title: HubSection.trainings.title, symbol: HubSection.trainings.symbol,
                    count: runs.isEmpty ? nil : runs.count) {
-      Button("Infra & Plan →") { BrowserController.shared.showInfra() }
+      Button("Infra & Plan →") { onShowInfra() }
         .buttonStyle(.borderless).font(.caption)
         .help("Open Infra & Trainings (⇧⌘I)")
     } content: {
@@ -505,7 +509,7 @@ struct HubView: View {
           placeholder("No training runs found.")
         } else {
           ForEach(visibleRuns) { run in
-            Button { BrowserController.shared.showInfra() } label: {
+            Button { onShowInfra() } label: {
               HStack(spacing: 8) {
                 Circle()
                   .fill(run.status.lowercased() == "running" ? Color.green : (run.status.lowercased() == "failed" ? Color.red : Color.blue))
@@ -558,7 +562,7 @@ struct HubView: View {
             .padding(.horizontal, 6)
 
             ForEach(plan.prefix(6)) { slot in
-              Button { BrowserController.shared.showInfra() } label: {
+              Button { onShowInfra() } label: {
                 HStack(spacing: 6) {
                   if let prio = slot.priority {
                     Text("#\(prio)")
@@ -761,54 +765,38 @@ struct HubView: View {
     return FileManager.default.fileExists(atPath: path, isDirectory: &folder) && folder.boolValue
   }
 
-  /// Markdown and pictures open in the viewer, a folder in Files, anything
+  /// Markdown and pictures open in Prism, a folder in Crate, anything
   /// else in its default app.
   private func open(_ path: String) {
     guard exists(path) else { return NSSound.beep() }
     if isFolder(path) { return reveal(path) }
     let url = URL(fileURLWithPath: path)
-    if !ViewerController.shared.open([url]) { NSWorkspace.shared.open(url) }
+    if !SuiteHandoff.openInPrism([url]) { NSWorkspace.shared.open(url) }
   }
 
-  /// Shows an item put forward by an agent with its preview and banner.
+  /// Shows an item put forward by an agent in Crate with its note.
   private func openShown(_ item: ShownItems.Item) {
     guard exists(item.path) else { return NSSound.beep() }
-    onReveal()
-    if isFolder(item.path) {
-      state.go(to: item.url)
-    } else {
-      state.newTab(at: item.url.deletingLastPathComponent(), selecting: item.url)
-      state.showPreview = true
-    }
-    state.notice = BrowserNotice(from: item.from.isEmpty ? "An agent" : item.from,
-                                 note: item.note.isEmpty ? nil : item.note,
-                                 url: item.url)
+    onBrowse(item.url, !isFolder(item.path), item.note.isEmpty ? nil : item.note, item.from.isEmpty ? "An agent" : item.from)
   }
 
-  /// Reveals `path` in Files and ensures the preview pane is visible for files.
+  /// Reveals `path` in Crate.
   private func revealWithPreview(_ path: String) {
     guard exists(path) else { return NSSound.beep() }
-    let folder = isFolder(path)
     reveal(path)
-    if !folder { state.showPreview = true }
   }
 
-  /// Markdown and pictures open in the viewer; anything else is shown in Files.
+  /// Markdown and pictures open in Prism; anything else is shown in Crate.
   private func openOrReveal(_ path: String) {
     guard exists(path) else { return NSSound.beep() }
-    if isFolder(path) || !ViewerController.shared.open([URL(fileURLWithPath: path)]) { reveal(path) }
+    if isFolder(path) || !SuiteHandoff.openInPrism([URL(fileURLWithPath: path)]) { reveal(path) }
   }
 
-  /// A folder opens in Files; a file is selected in its folder.
+  /// A folder opens in Crate; a file is revealed in its folder.
   private func reveal(_ path: String) {
     guard exists(path) else { return NSSound.beep() }
     let url = URL(fileURLWithPath: path)
-    onReveal()
-    if isFolder(path) {
-      state.go(to: url)
-    } else {
-      state.go(to: url.deletingLastPathComponent(), selecting: url)
-    }
+    onBrowse(url, !isFolder(path), nil, nil)
   }
 
   @ViewBuilder

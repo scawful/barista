@@ -207,8 +207,12 @@ run_test("personal_apple_item_enabled: defaults off on work and honors explicit 
     profile = "personal",
     menus = { apple = { items = { barista_files = { enabled = "false" } } } },
   }, "barista_files", { env = {} }), "string false hides on personal")
-  assert_true(profile.personal_apple_item_enabled({
+  assert_true(not profile.personal_apple_item_enabled({
     profile = "work",
     menus = { apple = { items = { barista_files = { enabled = true } } } },
-  }, "barista_files", { env = {} }), "explicit true opts in on work")
+  }, "barista_files", { env = {} }), "carried-over enabled=true stays hidden on work")
+  assert_true(not profile.personal_apple_item_enabled({
+    machine = { profile_variant = "restricted-work", restricted = true },
+    menus = { apple = { items = { barista_files = { enabled = true } } } },
+  }, "barista_files", { env = {} }), "carried-over enabled=true stays hidden on restricted-work")
 end)

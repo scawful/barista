@@ -542,9 +542,15 @@ def build_barista_fields(
         for source in sources
         if source.get("exists", False) and not source.get("error")
     )
+    source_warnings = [
+        str(w).strip()
+        for source in sources
+        for w in (source.get("warnings") or [])
+        if str(w).strip()
+    ]
     source_unavailable = bool(sources) and healthy_source_count == 0
 
-    if source_unavailable:
+    if source_unavailable and open_count == 0:
         bar_label = "Tasks !"
     elif open_count > 0:
         bar_label = str(open_count)
@@ -561,11 +567,17 @@ def build_barista_fields(
     else:
         timer_label = "Start 25m Focus"
 
-    if source_unavailable:
-        summary = "Task source unavailable"
+    if source_unavailable and open_count == 0:
+        if source_warnings:
+            summary = f"AFS warning: {compact_label(source_warnings[0], 44)}"
+        else:
+            summary = "Task source unavailable"
     else:
         summary = f"{open_count} open · {active_count} active · {next_count} next"
-        if source_issue_count:
+        if source_warnings:
+            suffix = "warning" if len(source_warnings) == 1 else "warnings"
+            summary += f" · {len(source_warnings)} {suffix}"
+        elif source_issue_count:
             suffix = "issue" if source_issue_count == 1 else "issues"
             summary += f" · {source_issue_count} source {suffix}"
 
@@ -574,8 +586,8 @@ def build_barista_fields(
         "summary": summary,
         "focus": f"Focus: {focus or '—'}",
         "next": f"Next: {next_task or '—'}",
-        "waiting": f"Waiting: {waiting or ('—' if source_unavailable else 'Clear')}",
-        "blocked": f"Blocked: {blocked or ('—' if source_unavailable else 'Clear')}",
+        "waiting": f"Waiting: {waiting or ('—' if (source_unavailable and open_count == 0) else 'Clear')}",
+        "blocked": f"Blocked: {blocked or ('—' if (source_unavailable and open_count == 0) else 'Clear')}",
         "timer": timer_label,
     }
 
@@ -617,11 +629,20 @@ def load_afs_pickup(afs_bin: str | None = None) -> tuple[list[dict[str, Any]], l
     py = next((c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
     if not py:
         raise SnapshotError("AFS python runtime not found for afs-pickup provider")
-    afs_src = str(Path.home() / "src" / "lab" / "afs" / "src")
+    afs_src = os.environ.get("BARISTA_AFS_SRC") or str(Path.home() / "src" / "lab" / "afs" / "src")
     env = dict(os.environ)
     env["PYTHONPATH"] = afs_src + (f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else "")
+    cmd = [py, "-m", "afs.cli", "pickup", "--json"]
+    if os.environ.get("BARISTA_AFS_CONTEXT"):
+        cmd.extend(["--context", os.environ["BARISTA_AFS_CONTEXT"]])
+    if os.environ.get("BARISTA_AFS_INBOX"):
+        cmd.extend(["--inbox", os.environ["BARISTA_AFS_INBOX"]])
+    if os.environ.get("BARISTA_AFS_TASKS_FILE"):
+        cmd.extend(["--tasks-file", os.environ["BARISTA_AFS_TASKS_FILE"]])
+    if os.environ.get("BARISTA_AFS_SCOPE"):
+        cmd.extend(["--scope", os.environ["BARISTA_AFS_SCOPE"]])
     proc = subprocess.run(
-        [py, "-m", "afs.cli", "pickup", "--json"],
+        cmd,
         capture_output=True,
         text=True,
         timeout=10,
@@ -672,16 +693,37 @@ def load_afs_pickup(afs_bin: str | None = None) -> tuple[list[dict[str, Any]], l
             tasks.append(task)
             idx += 1
 
-    sources = [
-        {
-            "path": str(payload.get("inbox_path") or "afs:pickup"),
-            "format": "afs-pickup",
-            "exists": bool(payload.get("inbox_present")),
-            "readable": True,
-            "task_count": len(tasks),
-        }
-    ]
-    return tasks, sources
+    active_jobs = [j for j in payload.get("active_jobs", []) if isinstance(j, dict)]
+    failed_jobs_count = 0
+    for job in active_jobs:
+        if str(job.get("state") or "").lower() == "failed":
+            failed_jobs_count += 1
+            task = make_task(
+                f"afs:job:{job.get('id', '')}",
+                idx,
+                "AFS Jobs",
+                "BLOCKED",
+                f"[Job · failed] {job.get('title') or job.get('id') or 'unnamed'}",
+            )
+            if task:
+                tasks.append(task)
+                idx += 1
+
+    warnings = [str(w).strip() for w in payload.get("warnings", []) if str(w).strip()]
+    source_entry: dict[str, Any] = {
+        "path": str(payload.get("inbox_path") or "afs:pickup"),
+        "format": "afs-pickup",
+        "runtime": py,
+        "exists": bool(payload.get("inbox_present") or tasks or not warnings),
+        "readable": not warnings,
+        "task_count": len(tasks),
+        "active_jobs_count": len(active_jobs),
+        "failed_jobs_count": failed_jobs_count,
+        "warnings": warnings,
+    }
+    if warnings:
+        source_entry["error"] = "; ".join(warnings)
+    return tasks, [source_entry]
 
 
 def build_parser() -> argparse.ArgumentParser:

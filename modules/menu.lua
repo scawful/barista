@@ -2,6 +2,7 @@ local menu = {}
 local json = require("json")
 local menu_renderer = require("menu_renderer")
 local locator = require("tool_locator")
+local profile_module = require("profile")
 local ui = require("ui_builder")
 
 local unpack = table.unpack or _G.unpack
@@ -514,14 +515,16 @@ function menu.render_all_menus(ctx)
     })
   end
 
-  table.insert(apple_menu_items, {
-    type = "item",
-    name = "menu.tools.barista.files",
-    icon = "󰉋",
-    label = "Barista Files",
-    action = ctx.call_script(CONFIG_DIR .. "/scripts/barista_agent.sh", "files"),
-    shortcut = "⌘⌥E",
-  })
+  if profile_module.personal_apple_item_enabled(ctx.state, "barista_files") then
+    table.insert(apple_menu_items, {
+      type = "item",
+      name = "menu.tools.barista.files",
+      icon = "󰉋",
+      label = "Barista Files",
+      action = ctx.call_script(CONFIG_DIR .. "/scripts/barista_agent.sh", "files"),
+      shortcut = "⌘⌥E",
+    })
+  end
   table.insert(apple_menu_items, {
     type = "item",
     name = "menu.tools.barista.hub",

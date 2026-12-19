@@ -58,3 +58,83 @@ run_test("menu: enhanced Apple menu receives the resolved SketchyBar binary", fu
     "enhanced menu ancestor metadata should survive aggregation"
   )
 end)
+
+run_test("menu: legacy fallback omits Barista Files on work profiles and when disabled", function()
+  local menu_renderer = require("menu_renderer")
+  local previous_loaded = package.loaded.apple_menu_enhanced
+  local previous_preload = package.preload.apple_menu_enhanced
+  local previous_create = menu_renderer.create
+  local captured = nil
+
+  package.loaded.apple_menu_enhanced = nil
+  package.preload.apple_menu_enhanced = function()
+    error("forced fallback for test")
+  end
+  menu_renderer.create = function()
+    return {
+      render = function(_, items)
+        captured = items
+      end,
+      get_metadata = function()
+        return {}
+      end,
+    }
+  end
+
+  local function render_for(state)
+    captured = nil
+    local ok, err = pcall(menu.render_all_menus, {
+      state = state,
+      sbar = { add = function() end },
+      theme = { WHITE = "0xffffffff", bar = { bg = "0xff000000" } },
+      paths = { apple_launcher = "/tmp/open_control_panel.sh" },
+      scripts = { yabai_control = "/tmp/scripts/yabai_control.sh" },
+      subscribe_popup_autoclose = function() end,
+      call_script = function(path, ...)
+        local parts = { path }
+        for _, value in ipairs({ ... }) do
+          table.insert(parts, tostring(value))
+        end
+        return table.concat(parts, " ")
+      end,
+      open_path = function(path)
+        return "open " .. tostring(path)
+      end,
+    })
+    assert_true(ok, err)
+    local names = {}
+    for _, item in ipairs(captured or {}) do
+      names[item.name] = true
+    end
+    return names
+  end
+
+  local ok_run, run_err = pcall(function()
+    local work = render_for({ profile = "work" })
+    assert_nil(work["menu.tools.barista.files"], "work hides legacy Barista Files row")
+    assert_true(work["menu.tools.barista.config"] == true, "work keeps Barista config row")
+
+    local restricted = render_for({ profile = "work", machine = { profile_variant = "restricted-work", restricted = true } })
+    assert_nil(restricted["menu.tools.barista.files"], "restricted-work hides legacy Barista Files row")
+
+    local disabled = render_for({
+      profile = "personal",
+      menus = { apple = { items = { barista_files = { enabled = false } } } },
+    })
+    assert_nil(disabled["menu.tools.barista.files"], "explicit disable hides legacy Barista Files row")
+
+    local personal = render_for({ profile = "personal" })
+    assert_true(personal["menu.tools.barista.files"] == true, "personal keeps legacy Barista Files row")
+
+    local opt_in = render_for({
+      profile = "work",
+      menus = { apple = { items = { barista_files = { enabled = true } } } },
+    })
+    assert_true(opt_in["menu.tools.barista.files"] == true, "explicit opt-in keeps legacy Barista Files row")
+  end)
+
+  package.loaded.apple_menu_enhanced = previous_loaded
+  package.preload.apple_menu_enhanced = previous_preload
+  menu_renderer.create = previous_create
+  assert_true(ok_run, run_err)
+end)

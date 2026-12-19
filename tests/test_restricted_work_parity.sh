@@ -19,6 +19,7 @@ SKETCHYBAR_LOG="$TMP_DIR/sketchybar.log"
 
 mkdir -p \
   "$FAKE_HOME/.config/skhd" \
+  "$FAKE_HOME/Applications/Barista Files.app" \
   "$RUNTIME/data" \
   "$RUNTIME/modules" \
   "$RUNTIME/scripts" \
@@ -75,6 +76,11 @@ cat >"$STATE_FILE" <<'JSON'
     "workspace": {"enabled": true}
   },
   "menus": {
+    "apple": {
+      "items": {
+        "barista_files": {"enabled": true}
+      }
+    },
     "calendar": {
       "task_provider": "syshelp",
       "task_sources": ["~/private/tasks.md"],
@@ -88,6 +94,9 @@ JSON
 cat >"$SKHD_FILE" <<'SKHD'
 cmd + alt - d : BARISTA_CALENDAR_TASK_SOURCES='~/private/tasks.md' '/tmp/task_focus.sh'
 cmd + alt - n : BARISTA_CALENDAR_TASK_SOURCES='~/private/tasks.md' '/tmp/task_capture.sh'
+# Open Barista Files - ⌘⌥E
+# barista-action: open_barista_files
+cmd + alt - e : '/tmp/barista_agent.sh' 'files'
 SKHD
 
 # 1. Run restricted-work onboarding (Python-only, no lua/yabai/skhd/reload).
@@ -134,6 +143,7 @@ assert state["menus"]["calendar"]["task_provider"] == "files"
 assert state["menus"]["calendar"]["task_sources"] == []
 assert state["menus"]["calendar"]["meeting_cache_file"] == ""
 assert state["menus"]["calendar"]["syshelp_path"] == ""
+assert state["menus"]["apple"]["items"]["barista_files"]["enabled"] is False
 assert state["menus"]["work"]["workspace_domain"] == "example.com"
 
 apps = json.loads((state_path.parent / state["menus"]["work"]["apps_file"]).read_text(encoding="utf-8"))
@@ -149,10 +159,14 @@ assert machine["allowed_features"]["work_apps"] is True
 PY
 
 grep -Fq '# barista-action: open_task_focus' "$SKHD_FILE"
-if grep -Fq 'private/tasks.md' "$SKHD_FILE" || grep -Fq 'cmd + alt - n :' "$SKHD_FILE"; then
-  echo "FAIL: restricted-work setup left personal task shortcuts" >&2
+if grep -Fq 'private/tasks.md' "$SKHD_FILE" \
+  || grep -Fq 'cmd + alt - n :' "$SKHD_FILE" \
+  || grep -Fq 'barista-action: open_barista_files' "$SKHD_FILE" \
+  || grep -Fq 'cmd + alt - e :' "$SKHD_FILE"; then
+  echo "FAIL: restricted-work setup left personal task or Barista Files shortcuts" >&2
   exit 1
 fi
+test ! -e "$FAKE_HOME/Library/LaunchAgents/dev.barista.agent.plist"
 
 # 2. Verify barista-doctor --onboard --offline passes without yabai/skhd/real HOME.
 HOME="$FAKE_HOME" \

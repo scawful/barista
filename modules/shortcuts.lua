@@ -7,6 +7,7 @@ local binary_resolver = require("binary_resolver")
 local paths_module = require("paths")
 local shell_utils = require("shell_utils")
 local locator = require("tool_locator")
+local profile_module = require("profile")
 local ui = require("ui_builder")
 
 local HOME = os.getenv("HOME") or ""
@@ -196,6 +197,10 @@ local function integration_flag(name)
     return nil
   end
   return entry.enabled ~= false
+end
+
+local function barista_files_enabled()
+  return profile_module.personal_apple_item_enabled(runtime_state, "barista_files")
 end
 
 local function agent_launchers_enabled()
@@ -466,6 +471,9 @@ local function resolve_barista_files_app(opts)
 end
 
 local function barista_files_action()
+  if not barista_files_enabled() then
+    return ""
+  end
   local app, app_ok = resolve_barista_files_app(shared_opts)
   if app_ok and app and app ~= "" then
     return open_path_command(app)
@@ -568,7 +576,8 @@ shortcuts.global = {
     key = "e",
     action = "open_barista_files",
     desc = "Open Barista Files",
-    symbol = "⌘⌥E"
+    symbol = "⌘⌥E",
+    requires = "barista_files"
   },
   {
     mods = {"cmd", "alt"},
@@ -778,8 +787,6 @@ shortcuts.actions = setmetatable({
   toggle_keyboard_overlay = script_action(CONFIG_DIR .. "/scripts/open_keyboard_overlay.sh"),
   -- The arrow keys move through the bar's popups until Esc (barista-agent).
   navigate_menus = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "menus"),
-  -- Barista Files.app: its front window, or a new one at Home.
-  open_barista_files = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "files"),
   open_agent_hub = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "hub"),
 
   -- Yabai
@@ -877,6 +884,10 @@ shortcuts.actions = setmetatable({
       else
         val = ""
       end
+    elseif key == "open_barista_files" then
+      val = barista_files_enabled()
+        and script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "files")
+        or ""
     elseif key == "launch_barista_files" or key == "launch_afs_browser" then
       val = barista_files_action()
     elseif key == "launch_afs_studio" then
@@ -923,6 +934,7 @@ local function all_shortcuts()
   local z3ed_available = get_z3ed_action() ~= ""
   local task_source_configured = shortcuts.has_task_source(runtime_state)
   local agent_launchers_available = agent_launchers_enabled()
+  local barista_files_available = barista_files_enabled()
   for _, shortcut in ipairs(shortcuts.global) do
     local requires = shortcut.requires
     if not requires then
@@ -936,6 +948,8 @@ local function all_shortcuts()
     elseif requires == "window_manager" and wm_enabled then
       table.insert(list, shortcut)
     elseif requires == "agent_launchers" and agent_launchers_available then
+      table.insert(list, shortcut)
+    elseif requires == "barista_files" and barista_files_available then
       table.insert(list, shortcut)
     end
   end

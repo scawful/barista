@@ -179,3 +179,36 @@ run_test("get_paths: returns paths table", function()
   local result = profile.get_paths({ paths = { custom = "/foo" } })
   assert_equal(result.custom, "/foo", "custom path")
 end)
+
+run_test("is_work_profile: detects work, restricted, and machine variants", function()
+  assert_true(profile.is_work_profile({ profile = "work" }, { env = {} }), "work profile")
+  assert_true(profile.is_work_profile({ profile = "restricted" }, { env = {} }), "restricted profile")
+  assert_true(profile.is_work_profile({ profile = "restricted-work" }, { env = {} }), "restricted-work profile")
+  assert_true(profile.is_work_profile({ machine = { restricted = true } }, { env = {} }), "machine.restricted flag")
+  assert_true(profile.is_work_profile({ machine = { profile_variant = "work" } }, { env = {} }), "work variant")
+  assert_true(profile.is_work_profile({ machine = { profile_variant = "restricted-work" } }, { env = {} }), "restricted-work variant")
+  assert_true(profile.is_work_profile({}, { env = { BARISTA_PROFILE = "work" } }), "BARISTA_PROFILE=work")
+  assert_true(not profile.is_work_profile({ profile = "personal" }, { env = {} }), "personal profile")
+  assert_true(not profile.is_work_profile({ profile = "cozy" }, { env = {} }), "cozy profile")
+  assert_true(not profile.is_work_profile({ profile = "minimal" }, { env = {} }), "minimal profile")
+  assert_true(not profile.is_work_profile({}, { env = {} }), "empty state defaults non-work")
+end)
+
+run_test("personal_apple_item_enabled: defaults off on work and honors explicit overrides", function()
+  assert_true(not profile.personal_apple_item_enabled({ profile = "work" }, "barista_files", { env = {} }), "work default off")
+  assert_true(not profile.personal_apple_item_enabled({ machine = { profile_variant = "restricted-work", restricted = true } }, "barista_files", { env = {} }), "restricted-work default off")
+  assert_true(profile.personal_apple_item_enabled({ profile = "personal" }, "barista_files", { env = {} }), "personal default on")
+  assert_true(profile.personal_apple_item_enabled({ profile = "minimal" }, "barista_files", { env = {} }), "minimal default on")
+  assert_true(not profile.personal_apple_item_enabled({
+    profile = "personal",
+    menus = { apple = { items = { barista_files = { enabled = false } } } },
+  }, "barista_files", { env = {} }), "explicit false hides on personal")
+  assert_true(not profile.personal_apple_item_enabled({
+    profile = "personal",
+    menus = { apple = { items = { barista_files = { enabled = "false" } } } },
+  }, "barista_files", { env = {} }), "string false hides on personal")
+  assert_true(profile.personal_apple_item_enabled({
+    profile = "work",
+    menus = { apple = { items = { barista_files = { enabled = true } } } },
+  }, "barista_files", { env = {} }), "explicit true opts in on work")
+end)

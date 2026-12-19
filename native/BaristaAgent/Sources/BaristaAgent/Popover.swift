@@ -542,13 +542,19 @@ final class PopoverController {
       },
       CellAction(title: "Quick Look") { Self.quickLook(url) },
     ]
+    if ViewerKind.readable(url) != nil {
+      actions.append(CellAction(title: "Open in Prism") { [weak self] in
+        _ = SuiteHandoff.openInPrism([url])
+        self?.close()
+      })
+    }
     if ViewerKind.of(url) != nil {
       actions.append(CellAction(title: "Open with Default App") { [weak self] in
         NSWorkspace.shared.open(url)
         self?.close()
       })
     }
-    actions.append(CellAction(title: "Browse in Crate") { [weak self] in
+    actions.append(CellAction(title: entry.isFolder ? "Open in Crate" : "Reveal in Crate") { [weak self] in
       _ = SuiteHandoff.openInCrate(url, reveal: !entry.isFolder)
       self?.close()
     })
@@ -587,6 +593,9 @@ final class PopoverController {
       CellAction(title: "Copy Path") { Self.copy(url) },
       CellAction(title: "Copy Relative Path") { copyText(Self.relativePath(url, from: root)) },
       CellAction(title: "Add to Shelf") { store.shelf.add([url]) },
+      CellAction(title: "Pin to Barista Dock") {
+        store.add([url], to: url.pathExtension == "app" ? .pinned : .others, at: nil)
+      },
       CellAction(title: "Move to Trash") {
         NSWorkspace.shared.recycle([url]) { _, error in
           if let error { DockStore.log("could not move \(url.path) to the Trash: \(error)") }
@@ -695,6 +704,9 @@ final class PopoverController {
               self?.close()
             },
             CellAction(title: "Copy Path") { Self.copy(entry.url) },
+            CellAction(title: "Pin to Barista Dock") {
+              store.add([entry.url], to: entry.url.pathExtension == "app" ? .pinned : .others, at: nil)
+            },
             CellAction(title: "Remove from Shelf") {
               shelf.remove(entry.url)
               self?.showShelf(store: store, animated: false)

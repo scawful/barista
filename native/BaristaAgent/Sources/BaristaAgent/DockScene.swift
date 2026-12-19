@@ -83,10 +83,12 @@ final class DockScene: ObservableObject {
     var intoID: String?
   }
 
-  /// What a drag reorders: a top-level list, or the members of an open group.
+  /// What a drag reorders: a top-level list, the members of an open group, or
+  /// an unpinned running/recent app that can be dragged into the pinned list.
   enum Scope: Equatable {
     case list(DockConfig.List)
     case group(String)
+    case ephemeral(removable: Bool)
   }
 
   struct Drag: Equatable {
@@ -99,6 +101,7 @@ final class DockScene: ObservableObject {
     var translation: CGSize = .zero
     var target: Int
     var removing = false
+    var pinning = false
     var into: String?
 
     var rect: CGRect { origin.offsetBy(dx: translation.width, dy: translation.height) }
@@ -248,7 +251,13 @@ final class DockScene: ObservableObject {
     var next = drag ?? Drag(id: id, scope: scope, startMouse: start, origin: shown[id] ?? .zero,
                             target: index(of: id, in: scope))
     next.translation = CGSize(width: mouse.x - start.x, height: start.y - mouse.y)
-    next.removing = next.translation.height < -input.icon * 1.1
+    let allowsRemoval: Bool
+    if case .ephemeral(let removable) = scope {
+      allowsRemoval = removable
+    } else {
+      allowsRemoval = true
+    }
+    next.removing = allowsRemoval && next.translation.height < -input.icon * 1.1
     let center = next.origin.midX + next.translation.width
     let allowsGrouping = scope != .list(.system)
     // A group's middle takes the tile in; its edges still reorder around it.
@@ -257,8 +266,20 @@ final class DockScene: ObservableObject {
       return abs(rest.midX - center) < rest.width * 0.3
     }
     if next.removing || next.into != nil {
+      next.pinning = false
       next.target = index(of: id, in: scope)
+    } else if case .ephemeral = scope {
+      let pinnedMaxX = input.pinned.compactMap { restFrames[$0]?.maxX ?? (input.expanded[$0] ?? []).compactMap { restFrames[$0]?.maxX }.max() }.max()
+      let threshold = pinnedMaxX.map { $0 + input.icon * 0.45 } ?? (next.origin.minX - input.icon * 0.25)
+      if center <= threshold {
+        next.pinning = true
+        next.target = input.pinned.filter { $0 != id && restMidX($0) < center }.count
+      } else {
+        next.pinning = false
+        next.target = index(of: id, in: scope)
+      }
     } else {
+      next.pinning = false
       next.target = ids(in: scope).filter { $0 != id && restMidX($0) < center }.count
     }
     drag = next
@@ -280,11 +301,16 @@ final class DockScene: ObservableObject {
     if commit, drag.removing || drag.into != nil {
       var next = input
       next.pinned.removeAll { $0 == drag.id }
+      next.running.removeAll { $0 == drag.id }
+      next.recent.removeAll { $0 == drag.id }
       next.others.removeAll { $0 == drag.id }
       next.system.removeAll { $0 == drag.id }
       next.expanded = next.expanded.mapValues { $0.filter { $0 != drag.id } }
       apply(next)
       onCommit(drag.into.map { .group(id: drag.id, into: $0) } ?? .remove(id: drag.id))
+    } else if commit, drag.pinning {
+      apply(reordered(input, drag: drag))
+      onCommit(.move(id: drag.id, scope: .list(.pinned), index: drag.target))
     } else if commit, drag.target != index(of: drag.id, in: drag.scope) {
       apply(reordered(input, drag: drag))
       onCommit(.move(id: drag.id, scope: drag.scope, index: drag.target))
@@ -417,6 +443,7 @@ final class DockScene: ObservableObject {
     case .list(.others): return input.others
     case .list(.system): return input.system
     case .group(let id): return input.expanded[id] ?? []
+    case .ephemeral: return input.running + input.recent
     }
   }
 
@@ -435,6 +462,15 @@ final class DockScene: ObservableObject {
   /// `input` with the dragged tile moved to where it would land.
   private func reordered(_ input: Input, drag: Drag) -> Input {
     guard !drag.removing else { return input }
+    if case .ephemeral = drag.scope {
+      guard drag.pinning else { return input }
+      var next = input
+      next.running.removeAll { $0 == drag.id }
+      next.recent.removeAll { $0 == drag.id }
+      next.pinned.removeAll { $0 == drag.id }
+      next.pinned.insert(drag.id, at: min(drag.target, next.pinned.count))
+      return next
+    }
     var ids = ids(in: drag.scope)
     guard let from = ids.firstIndex(of: drag.id) else { return input }
     ids.remove(at: from)
@@ -445,6 +481,7 @@ final class DockScene: ObservableObject {
     case .list(.others): next.others = ids
     case .list(.system): next.system = ids
     case .group(let id): next.expanded[id] = ids
+    case .ephemeral: break
     }
     return next
   }

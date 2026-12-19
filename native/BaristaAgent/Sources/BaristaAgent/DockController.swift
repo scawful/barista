@@ -72,9 +72,17 @@ func makeOverlayPanel(levelOffset: Int = 0, typing: Bool = false) -> NSPanel {
 /// another app is frontmost.
 final class DockHostingView<Content: View>: NSHostingView<Content> {
   var onPointer: ((CGPoint?) -> Void)?
+  var onScroll: ((CGFloat) -> Void)?
   private var tracking: NSTrackingArea?
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func scrollWheel(with event: NSEvent) {
+    if abs(event.scrollingDeltaY) > 1.5 {
+      onScroll?(event.scrollingDeltaY)
+    }
+    super.scrollWheel(with: event)
+  }
 
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -138,6 +146,7 @@ final class DockController {
   private var restWorkItem: DispatchWorkItem?
   private var menuOpen = false
   private var syncPending = false
+  private var lastScrollAction = Date.distantPast
   /// The attention card waits for the agent feed rewritten as the dock comes up.
   private var feedPending = false
   private var cancellables: Set<AnyCancellable> = []
@@ -153,6 +162,7 @@ final class DockController {
     actions.useNativeDock = onUseNativeDock
     actions.activate = { [weak self] tile in self?.activate(tile) }
     host.onPointer = { [weak self] point in self?.pointerChanged(point) }
+    host.onScroll = { [weak self] deltaY in self?.handleScroll(deltaY) }
     scene.requestFrame = { [weak self] in self?.clock?.start() }
     scene.onLiftChange = { [weak self] _ in
       self?.relayout()
@@ -374,6 +384,35 @@ final class DockController {
     scene.setPointer(point.map {
       CGPoint(x: $0.x - (bounds.width - canvas.width) / 2, y: $0.y - (bounds.height - canvas.height))
     })
+  }
+
+  /// Native `scroll-to-open` parity: scrolling up over a running app opens App Exposé,
+  /// scrolling up over a folder/group/shelf/controls tile opens its stack popover,
+  /// and scrolling down closes an open popover.
+  private func handleScroll(_ deltaY: CGFloat) {
+    guard store.settings.scrollToOpen, screen != nil, !menuOpen, !scene.isDragging else { return }
+    let now = Date()
+    guard now.timeIntervalSince(lastScrollAction) >= 0.35 else { return }
+    if deltaY < -2 {
+      if popover.frame != nil {
+        lastScrollAction = now
+        popover.close()
+      }
+      return
+    }
+    guard deltaY > 2, let hoveredID = scene.frame.hoveredID, let tile = store.tilesByID[hoveredID] else { return }
+    let opensPopover = [.group, .shelf, .controls].contains(tile.item.kind)
+      || (tile.item.kind == .folder && tile.section != .trash)
+    if opensPopover {
+      if scene.openPopoverID != tile.id {
+        lastScrollAction = now
+        activate(tile)
+      }
+    } else if tile.item.kind == .app, tile.pid != nil {
+      lastScrollAction = now
+      popover.close()
+      store.showAllWindows(of: tile)
+    }
   }
 
   private func activate(_ tile: DockTile) {

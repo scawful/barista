@@ -70,9 +70,14 @@ struct DockTile: Identifiable, Equatable {
     }
   }
 
-  /// What dragging this tile reorders: its list, or its open group's members.
+  /// What dragging this tile reorders: its list, its open group's members, or
+  /// an unpinned running/recent app dragged into the pinned list.
   var dragScope: DockScene.Scope? {
-    parentGroup.map(DockScene.Scope.group) ?? list.map(DockScene.Scope.list)
+    if let parentGroup { return .group(parentGroup) }
+    if let list { return .list(list) }
+    if section == .running { return .ephemeral(removable: false) }
+    if section == .recent { return .ephemeral(removable: true) }
+    return nil
   }
 
   var acceptsDrops: Bool {
@@ -101,6 +106,7 @@ final class DockStore: ObservableObject {
   @Published private(set) var theme = DockTheme.system
   @Published private(set) var configError: String?
   @Published private(set) var trashFull = false
+  @Published private(set) var trashCount = 0
   @Published private(set) var windowsByPID: [pid_t: [YabaiWindow]] = [:]
   @Published private(set) var spaces: [YabaiSpace] = []
   /// Agent sessions, re-read whenever the bar's agents widget rewrites them.
@@ -817,14 +823,25 @@ final class DockStore: ObservableObject {
   }
 
   func remove(_ tile: DockTile) {
+    if tile.section == .recent {
+      removeRecent(tile)
+      return
+    }
     edit { $0.remove(key: tile.id) }
   }
 
   /// `index` counts what the dock draws: for a member, its group's visible members.
+  /// Dragging a running or recent app into the pinned zone pins it at `index`.
   func move(_ tile: DockTile, to index: Int) {
     if let group = tile.parentGroup.flatMap(group(id:)) {
       let rest = group.visibleChildren.map(\.id).filter { $0 != tile.id }
       edit { $0.place(tile.id, before: index < rest.count ? rest[index] : nil, inGroup: group.id) }
+      return
+    }
+    if tile.section == .running || tile.section == .recent {
+      recentItems.removeAll { $0.key == tile.id }
+      saveRecentItems()
+      edit { $0.insert([tile.item], at: index, in: .pinned) }
       return
     }
     guard let list = tile.list else { return }
@@ -1088,6 +1105,7 @@ final class DockStore: ObservableObject {
     guard Self.runModal(alert) == .alertFirstButtonReturn else { return }
     launch("/usr/bin/osascript", ["-e", "tell application \"Finder\" to empty trash"]) { [weak self] in
       self?.trashFull = false
+      self?.trashCount = 0
       self?.refreshTrash()
     }
   }
@@ -1217,8 +1235,10 @@ final class DockStore: ObservableObject {
   /// `~/.Trash` is unreadable without Full Disk Access; the last known state stays then.
   private func refreshTrash() {
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: Self.trashURL.path) else { return }
-    let full = names.contains { $0 != ".DS_Store" }
+    let count = names.filter { $0 != ".DS_Store" }.count
+    let full = count > 0
     if full != trashFull { trashFull = full }
+    if count != trashCount { trashCount = count }
   }
 
   private func tile(for item: DockItem, section: DockTile.Section, app: NSRunningApplication?,

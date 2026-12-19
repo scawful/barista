@@ -10,15 +10,35 @@ enum ViewerKind: Equatable {
 
   var isMedia: Bool { self != .markdown }
 
-  /// Movies AVFoundation can play; an MKV or WebM opens in its own player.
+  /// Movies AVFoundation can play natively without container remuxing.
   private static let playable = Set(AVURLAsset.audiovisualTypes().map(\.rawValue))
+
+  /// Common image extensions including modern formats (HEIC, AVIF, WebP, JXL, RAW).
+  private static let imageExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif",
+    "tiff", "tif", "bmp", "ico", "icns", "svg", "jxl", "psd", "tga",
+    "raw", "dng", "cr2", "nef", "arw",
+  ]
+
+  /// True when AVFoundation opens and plays `url` directly with zero bridge.
+  static func isNativeVideo(_ url: URL) -> Bool {
+    let ext = url.pathExtension.lowercased()
+    guard let type = UTType(filenameExtension: ext) else { return false }
+    return type.conforms(to: .movie) && playable.contains(type.identifier)
+  }
+
+  /// True when `url` is a non-AVFoundation video container (MKV, WebM, AVI, FLV, WMV, etc.).
+  static func isExtendedVideo(_ url: URL) -> Bool {
+    VideoFormatBridge.needsBridge(url)
+  }
 
   static func of(_ url: URL) -> ViewerKind? {
     let ext = url.pathExtension.lowercased()
     if ["md", "markdown", "mdown", "mkd"].contains(ext) { return .markdown }
-    guard let type = UTType(filenameExtension: ext) else { return nil }
-    if type.conforms(to: .image) { return .image }
-    if type.conforms(to: .movie), playable.contains(type.identifier) { return .video }
+    if isNativeVideo(url) { return .video }
+    if VideoFormatBridge.isAvailable && isExtendedVideo(url) { return .video }
+    if let type = UTType(filenameExtension: ext), type.conforms(to: .image) { return .image }
+    if imageExtensions.contains(ext) { return .image }
     return nil
   }
 
@@ -47,16 +67,51 @@ enum ViewerKind: Equatable {
   }
 }
 
+/// Custom viewer window that allows full display height without macOS forcing
+/// it beneath the menu bar/SketchyBar or above the Dock when full height is enabled.
+final class ViewerWindow: NSWindow {
+  var savedFrameBeforeFullHeight: NSRect?
+
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    guard ViewerPreferences.shared.allowFullHeight,
+          let screen = screen ?? self.screen ?? NSScreen.main else {
+      return super.constrainFrameRect(frameRect, to: screen)
+    }
+    var rect = frameRect
+    let bounds = screen.frame
+    let minVisible: CGFloat = 48
+    if rect.maxY > bounds.maxY {
+      if rect.height <= bounds.height {
+        rect.origin.y = bounds.maxY - rect.height
+      } else {
+        rect.origin.y = bounds.minY
+        rect.size.height = bounds.height
+      }
+    }
+    if rect.minY < bounds.minY - rect.height + minVisible {
+      rect.origin.y = bounds.minY - rect.height + minVisible
+    }
+    return rect
+  }
+}
+
 /// Small native windows for Markdown, pictures, and movies, so a file from
 /// the dock does not open a whole editor. yabai floats them by title (see
 /// `Yabai.ensureViewerRule`); macOS window tabbing is off, so each stays one
 /// window to the tiler.
 final class ViewerController: NSObject, NSWindowDelegate {
+  struct WindowTarget: Identifiable {
+    let id: ObjectIdentifier
+    let window: NSWindow
+    let title: String
+    let itemCount: Int
+  }
+
   static let shared = ViewerController()
   static let titleSuffix = " - Barista Viewer"
   static let styleMask: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
 
-  private static let suspendDelay: TimeInterval = 60
+  private var suspendDelay: TimeInterval { ViewerPreferences.shared.memoryProfile.suspendDelay }
 
   private var windows: [NSWindow] = []
   private var models: [ObjectIdentifier: ViewerModel] = [:]
@@ -66,13 +121,253 @@ final class ViewerController: NSObject, NSWindowDelegate {
   private var suspendTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
   private var chrome: [ObjectIdentifier: AnyCancellable] = [:]
   private var pressure: DispatchSourceMemoryPressure?
+  private var appResignObserver: NSObjectProtocol?
+  private var appActiveObserver: NSObjectProtocol?
 
   /// The picture or movie the bar acts on in `window`, if it is a viewer.
   func media(in window: NSWindow) -> MediaState? { models[ObjectIdentifier(window)]?.media }
 
+  /// The viewer model backing `window`, if it is a viewer.
+  func model(in window: NSWindow) -> ViewerModel? { models[ObjectIdentifier(window)] }
+
+  /// True when at least one viewer window is visible on screen.
+  var hasVisibleViewerWindow: Bool {
+    windows.contains { $0.isVisible && !$0.isMiniaturized }
+  }
+
+  /// All open viewer windows holding pictures or movies.
+  var mediaWindows: [NSWindow] {
+    windows.filter { models[ObjectIdentifier($0)]?.isMedia == true }
+  }
+
+  /// Every live tile across all open viewer windows.
+  var allMediaTiles: [MediaState] {
+    windows.flatMap { models[ObjectIdentifier($0)]?.tiles ?? [] }
+  }
+
+  /// Every open video tile across all open viewer windows.
+  var allVideoTiles: [MediaState] {
+    allMediaTiles.filter(\.isVideo)
+  }
+
+  /// Deduplicated media URLs across all open viewer windows in window order.
+  var allOpenMediaURLs: [URL] {
+    var seen = Set<URL>()
+    var result: [URL] = []
+    for window in windows {
+      guard let model = models[ObjectIdentifier(window)], model.isMedia else { continue }
+      let urls: [URL]
+      if let gallery = model.gallery, model.mode == .gallery || model.mode == .free {
+        urls = gallery.items
+      } else if !model.tiles.isEmpty {
+        urls = model.tiles.map(\.url)
+      } else if let gallery = model.gallery {
+        urls = gallery.items
+      } else {
+        urls = []
+      }
+      for url in urls where seen.insert(url.standardizedFileURL).inserted {
+        result.append(url.standardizedFileURL)
+      }
+    }
+    return result
+  }
+
+  /// Other open media windows that `window` can dock into or pull from.
+  func otherMediaWindows(excluding window: NSWindow?) -> [WindowTarget] {
+    mediaWindows.compactMap { candidate in
+      guard candidate !== window, let model = models[ObjectIdentifier(candidate)] else { return nil }
+      let count = (model.mode == .gallery || model.mode == .free) ? (model.gallery?.items.count ?? 0) : model.tiles.count
+      return WindowTarget(id: ObjectIdentifier(candidate), window: candidate, title: model.title, itemCount: max(count, 1))
+    }
+  }
+
   /// True when `window` is a standalone Markdown viewer.
   func isMarkdown(in window: NSWindow) -> Bool {
     models[ObjectIdentifier(window)]?.isMedia == false
+  }
+
+  // MARK: - Fleet Media Controls (Play All / Pause All / Mute All)
+
+  func playAllOpen() {
+    let videos = allVideoTiles
+    guard !videos.isEmpty else { return }
+    for tile in videos where !tile.stopped {
+      if tile.suspended { tile.resume() }
+      tile.play()
+    }
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
+  }
+
+  func pauseAllOpen() {
+    for tile in allVideoTiles {
+      tile.pausePlayback()
+    }
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
+  }
+
+  func togglePlayPauseAll() {
+    let anyPlaying = allVideoTiles.contains { $0.isPlaying }
+    if anyPlaying { pauseAllOpen() } else { playAllOpen() }
+  }
+
+  func muteAllOpen() {
+    MediaFleetState.shared.setGlobalMuted(true)
+    for tile in allVideoTiles { tile.setMuted(true) }
+    MediaFleetState.shared.refresh()
+  }
+
+  func unmuteAllOpen() {
+    MediaFleetState.shared.setGlobalMuted(false)
+    for tile in allVideoTiles { tile.setMuted(false) }
+    MediaFleetState.shared.refresh()
+  }
+
+  func toggleMuteAll() {
+    let videos = allVideoTiles
+    let shouldMute = videos.isEmpty ? !MediaFleetState.shared.globalMuted : videos.contains { !$0.isMuted }
+    if shouldMute { muteAllOpen() } else { unmuteAllOpen() }
+  }
+
+  // MARK: - Window Combining & Docking Gallery Workflow
+
+  /// Combines all open media windows into a single docked window gallery/tiles
+  /// workspace, preserving active mute/playback state and closing the merged
+  /// individual windows so you can curate favorites in one place.
+  @discardableResult
+  func combineOpenWindows(mode: ViewMode = .tiles, title: String = "Docked Gallery",
+                          closeOriginals: Bool = true) -> Bool {
+    let sources = mediaWindows
+    guard !sources.isEmpty else { return false }
+    var urls: [URL] = []
+    var seen = Set<URL>()
+    var savedStates: [URL: (playing: Bool, muted: Bool)] = [:]
+    for window in sources {
+      guard let model = models[ObjectIdentifier(window)] else { continue }
+      for tile in model.tiles {
+        let std = tile.url.standardizedFileURL
+        savedStates[std] = (tile.isPlaying, tile.isMuted)
+        if seen.insert(std).inserted { urls.append(std) }
+      }
+      if let gallery = model.gallery, model.mode == .gallery || model.mode == .free {
+        for item in gallery.items {
+          let std = item.standardizedFileURL
+          if seen.insert(std).inserted { urls.append(std) }
+        }
+      }
+    }
+    guard !urls.isEmpty else { return false }
+
+    if closeOriginals {
+      for window in sources { window.close() }
+    }
+
+    let gallery = GalleryModel(selection: title, urls: urls, mode: mode, layout: .justified)
+    let combined = ViewerModel(gallery: gallery, mode: mode, dockedWorkspace: true)
+    makeWindow(for: combined)
+    if mode == .tiles || mode == .one {
+      for tile in combined.tiles {
+        if let state = savedStates[tile.url.standardizedFileURL] {
+          tile.setMuted(state.muted || MediaFleetState.shared.globalMuted)
+          if state.playing { tile.play() }
+        }
+      }
+    }
+    combined.media?.show(status: "Combined \(urls.count) items into \(title)")
+    MediaFleetState.shared.refresh()
+    return true
+  }
+
+  /// Docks `source`'s media items into `target` and closes `source`.
+  @discardableResult
+  func dockWindow(_ source: NSWindow, into target: NSWindow) -> Bool {
+    guard source !== target,
+          let sourceModel = models[ObjectIdentifier(source)], sourceModel.isMedia,
+          let targetModel = models[ObjectIdentifier(target)], targetModel.isMedia else { return false }
+    let urls: [URL] = !sourceModel.tiles.isEmpty
+      ? sourceModel.tiles.map(\.url)
+      : (sourceModel.gallery?.items ?? [])
+    guard !urls.isEmpty else { return false }
+    source.close()
+    targetModel.isDockedWorkspace = true
+    targetModel.showsDockStrip = true
+    targetModel.add(urls)
+    present(target)
+    targetModel.media?.show(status: "Docked \(urls.count) item\(urls.count == 1 ? "" : "s")")
+    MediaFleetState.shared.refresh()
+    return true
+  }
+
+  /// Pulls all other open media windows into `target` without closing `target`.
+  @discardableResult
+  func pullOtherWindows(into target: NSWindow) -> Int {
+    guard let targetModel = models[ObjectIdentifier(target)], targetModel.isMedia else { return 0 }
+    let others = mediaWindows.filter { $0 !== target }
+    guard !others.isEmpty else { return 0 }
+    var pulled: [URL] = []
+    for window in others {
+      guard let model = models[ObjectIdentifier(window)] else { continue }
+      if !model.tiles.isEmpty {
+        pulled.append(contentsOf: model.tiles.map(\.url))
+      } else if let gallery = model.gallery {
+        pulled.append(contentsOf: gallery.items)
+      }
+      window.close()
+    }
+    guard !pulled.isEmpty else { return 0 }
+    targetModel.isDockedWorkspace = true
+    targetModel.showsDockStrip = true
+    targetModel.add(pulled)
+    present(target)
+    targetModel.media?.show(status: "Docked \(others.count) window\(others.count == 1 ? "" : "s")")
+    MediaFleetState.shared.refresh()
+    return others.count
+  }
+
+  /// Pops one tile out of a combined/tiled window into its own standalone floating window.
+  func undockTile(_ tile: MediaState, from model: ViewerModel) {
+    let url = tile.url
+    let wasPlaying = tile.isPlaying
+    let wasMuted = tile.isMuted
+    if model.tiles.count > 1 {
+      model.remove(tile)
+    }
+    let solo = ViewerModel(urls: [url])
+    makeWindow(for: solo)
+    if let newTile = solo.media {
+      newTile.setMuted(wasMuted || MediaFleetState.shared.globalMuted)
+      if wasPlaying { newTile.play() }
+    }
+    MediaFleetState.shared.refresh()
+  }
+
+  /// Adds every open media item across viewer windows to Favorites.
+  @discardableResult
+  func saveAllOpenToFavorites() -> String {
+    let urls = allOpenMediaURLs
+    guard !urls.isEmpty else { return "No open media windows" }
+    return CollectionMenu.add(urls, to: CollectionStore.favorites, store: .shared)
+  }
+
+  /// Creates a new named collection from all open media windows.
+  @discardableResult
+  func saveAllOpenAsCollection(name: String) -> String? {
+    let urls = allOpenMediaURLs
+    guard !urls.isEmpty else { return nil }
+    CollectionStore.shared.refresh()
+    return CollectionStore.shared.create(name, urls: urls)
+  }
+
+  /// Releases background image pixels and suspends occluded windows on demand.
+  func shedBackgroundMemory() {
+    for window in windows where !window.isKeyWindow {
+      let hidden = !window.occlusionState.contains(.visible)
+      for tile in models[ObjectIdentifier(window)]?.tiles ?? [] {
+        if hidden { tile.suspend() } else { tile.shedPixels(to: 1600) }
+      }
+    }
   }
 
   /// Shows `url` if the viewer handles it; returns false when it doesn't.
@@ -81,6 +376,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
 
   /// Shows the files the viewer handles, several pictures and movies as
   /// tiles in one window; returns false when it handles none of them.
+  /// When called from Barista Files or the Dock agent while `Barista View.app`
+  /// is installed, forwards cleanly to `Barista View.app` so ⌘Q stays isolated.
   @discardableResult
   func open(_ urls: [URL]) -> Bool {
     var documents: [URL] = []
@@ -88,12 +385,42 @@ final class ViewerController: NSObject, NSWindowDelegate {
     var seen: Set<URL> = []
     for url in urls {
       let file = url.standardizedFileURL
+      guard !FolderVaultStore.shared.isPathLocked(file) else { continue }
       guard seen.insert(file).inserted, let kind = ViewerKind.readable(file) else { continue }
       if kind.isMedia { media.append(file) } else { documents.append(file) }
     }
+    let all = documents + media
+    guard !all.isEmpty else { return false }
+    if !ViewApp.isStandalone, ViewApp.forwardOpen(all) {
+      return true
+    }
     for file in documents { show([file]) }
     if !media.isEmpty { show(media) }
-    return !documents.isEmpty || !media.isEmpty
+    return true
+  }
+
+  private var aiStudioWindow: NSWindow?
+
+  /// Opens `url` in Barista View and pops open the AI Enhance Studio drawer.
+  @discardableResult
+  func openAndEnhance(_ url: URL) -> Bool {
+    let file = url.standardizedFileURL
+    guard let kind = ViewerKind.readable(file), kind.isMedia else { return false }
+    if !ViewApp.isStandalone, ViewApp.forwardEnhance(file) {
+      return true
+    }
+    show([file])
+    if let window = windows.first(where: { models[ObjectIdentifier($0)]?.shows(file) == true }),
+       let model = models[ObjectIdentifier(window)] {
+      model.showsEnhanceStudio = true
+      present(window)
+    }
+    return true
+  }
+
+  /// Launches standalone Kino Studio with any staged media.
+  func openAIStudio() {
+    KinoHandoff.open(AIMediaStudioQueue.shared.stagedURLs)
   }
 
   private func show(_ urls: [URL]) {
@@ -113,6 +440,9 @@ final class ViewerController: NSObject, NSWindowDelegate {
     var isFolder: ObjCBool = false
     guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder), isFolder.boolValue else {
       return false
+    }
+    if !ViewApp.isStandalone, ViewApp.forwardGallery(folder, focus: focus) {
+      return true
     }
     if let window = windows.first(where: { models[ObjectIdentifier($0)]?.gallery?.source == .folder(folder) }),
        let model = models[ObjectIdentifier(window)] {
@@ -136,6 +466,9 @@ final class ViewerController: NSObject, NSWindowDelegate {
       seen.insert($0).inserted && ViewerKind.readable($0)?.isMedia == true
     }
     guard !media.isEmpty else { return false }
+    if !ViewApp.isStandalone, ViewApp.forwardBatch(media, title: title, mode: mode, layout: layout) {
+      return true
+    }
     let gallery = GalleryModel(selection: title, urls: media, mode: mode, layout: layout)
     makeWindow(for: ViewerModel(gallery: gallery, mode: mode))
     return true
@@ -151,6 +484,9 @@ final class ViewerController: NSObject, NSWindowDelegate {
       store.create(CollectionStore.favorites)
     }
     guard let name = store.collection(named: name)?.name else { return false }
+    if !ViewApp.isStandalone, ViewApp.forwardCollection(name, mode: mode, layout: layout) {
+      return true
+    }
     if let window = collectionWindow(name) {
       if let layout { models[ObjectIdentifier(window)]?.gallery?.set(layout: layout) }
       if let mode { models[ObjectIdentifier(window)]?.show(mode) }
@@ -192,12 +528,13 @@ final class ViewerController: NSObject, NSWindowDelegate {
   }
 
   private func makeWindow(for model: ViewerModel) {
-    Yabai.ensureViewerRule()
-    if let data = Yabai.run(["config", "external_bar"]), let setting = String(data: data, encoding: .utf8) {
-      Self.barSetting = setting
+    // Non-blocking yabai sync so opening media/gallery windows never stalls on subprocess IPC.
+    Yabai.ensureViewerRuleAsync()
+    if !ViewerPreferences.shared.allowFullHeight {
+      Self.refreshBarSettingAsync()
     }
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.size(for: model)),
-                          styleMask: Self.styleMask, backing: .buffered, defer: false)
+    let window = ViewerWindow(contentRect: NSRect(origin: .zero, size: Self.size(for: model)),
+                              styleMask: Self.styleMask, backing: .buffered, defer: false)
     window.delegate = self
     window.isReleasedWhenClosed = false
     window.tabbingMode = .disallowed
@@ -209,6 +546,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
     let host = DockHostingView(rootView: ViewerView(model: model))
     host.sizingOptions = []
     window.contentView = host
+    model.ownerWindow = window
     model.onTitle = { [weak window] title in window?.title = title + Self.titleSuffix }
     model.onTitle?(model.title)
     model.undoManager = window.undoManager
@@ -219,6 +557,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
     models[ObjectIdentifier(window)] = model
     observe(window, model: model)
     present(window)
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
   }
 
   private func present(_ window: NSWindow) {
@@ -252,8 +592,12 @@ final class ViewerController: NSObject, NSWindowDelegate {
       watch(NSWindow.didBecomeMainNotification) { window, model in resumeWindow(window, model) },
       watch(NSWindow.didChangeOcclusionStateNotification) { [weak self] window, model in
         let id = ObjectIdentifier(window)
+        let policy = ViewerPreferences.shared.backgroundPolicy
         if window.occlusionState.contains(.visible) {
           resumeWindow(window, model)
+        } else if policy == .keepPlaying {
+          // User opted into uninterrupted playback across Spaces / occlusions.
+          return
         } else {
           // Space animations can briefly occlude every window. Keep the
           // decoded pixels until the grace period expires, avoiding a
@@ -263,14 +607,34 @@ final class ViewerController: NSObject, NSWindowDelegate {
           let timer = DispatchWorkItem { [weak self, weak window, weak model] in
             guard let self, let window, let model else { return }
             self.suspendTimers[id] = nil
-            guard !window.occlusionState.contains(.visible), !window.isKeyWindow else { return }
+            guard ViewerPreferences.shared.backgroundPolicy != .keepPlaying,
+                  !window.occlusionState.contains(.visible), !window.isKeyWindow else { return }
             model.tiles.forEach { $0.suspend() }
           }
           self?.suspendTimers[id] = timer
-          DispatchQueue.main.asyncAfter(deadline: .now() + Self.suspendDelay, execute: timer)
+          let delay = self?.suspendDelay ?? 60
+          DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timer)
         }
       },
     ]
+    if appResignObserver == nil {
+      appResignObserver = NotificationCenter.default.addObserver(
+        forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        guard let self, ViewerPreferences.shared.backgroundPolicy == .pauseUnfocused else { return }
+        for tile in self.allVideoTiles where tile.isPlaying {
+          tile.pause()
+        }
+      }
+      appActiveObserver = NotificationCenter.default.addObserver(
+        forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        guard let self, ViewerPreferences.shared.backgroundPolicy == .pauseUnfocused else { return }
+        for window in self.windows where window.isVisible && !window.isMiniaturized {
+          self.models[ObjectIdentifier(window)]?.resumeVisibleTiles()
+        }
+      }
+    }
     workspaceObservers[id] = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
     ) { [weak self, weak window, weak model] _ in
@@ -297,22 +661,28 @@ final class ViewerController: NSObject, NSWindowDelegate {
       NSEvent.removeMonitor(monitor)
       eventMonitor = nil
     }
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
     AgentWindows.closed(window)
   }
 
-  /// Under memory pressure, windows in the background drop to a screen's
-  /// worth of pixels, and those out of sight suspend immediately until visible.
+  /// Under memory pressure, warning trims caches and hidden windows without
+  /// interrupting visible playing videos; critical suspends background tiles.
   private func watchMemory() {
     guard pressure == nil else { return }
     let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     source.setEventHandler { [weak self, weak source] in
       guard let self, let event = source?.data else { return }
+      if event.contains(.critical) {
+        GalleryThumbnails.shared.removeAll()
+      }
       for window in self.windows where !window.isKeyWindow {
         let hidden = !window.occlusionState.contains(.visible)
         for tile in self.models[ObjectIdentifier(window)]?.tiles ?? [] {
           if hidden || event.contains(.critical) { tile.suspend() } else { tile.shedPixels(to: 1600) }
         }
       }
+      PerformanceController.shared.refreshTelemetry()
     }
     source.resume()
     pressure = source
@@ -337,10 +707,13 @@ final class ViewerController: NSObject, NSWindowDelegate {
       guard let self, let window else { return }
       self.resize(window, request, locksShape: locksShape)
     }
-    // A movie that loaded while the window was made opened at its shape
-    // (see `size(for:)`) and keeps it, as `resize` would have it.
-    if model.gallery == nil, model.tiles.count == 1, let media = model.media, media.isVideo, let shape = media.size {
+    // Free video resizing is enabled by default so users can resize video windows
+    // to any width/height; aspect ratio locking applies only when opted out.
+    if !ViewerPreferences.shared.freeResizeVideos,
+       model.gallery == nil, model.tiles.count == 1, let media = model.media, media.isVideo, let shape = media.size {
       window.contentAspectRatio = shape
+    } else {
+      window.contentResizeIncrements = NSSize(width: 1, height: 1)
     }
     model.onTilesChanged = { [weak self, weak window, weak model] in
       guard let self, let window, let model, model.gallery == nil else { return }
@@ -353,6 +726,25 @@ final class ViewerController: NSObject, NSWindowDelegate {
   static func toggleMaximize(_ window: NSWindow?) {
     guard let window else { return }
     window.performZoom(nil)
+  }
+
+  /// Toggles full vertical screen height (top edge to bottom edge, ignoring
+  /// SketchyBar / Dock insets) while preserving horizontal position and width.
+  static func toggleFullHeight(_ window: NSWindow?) {
+    guard let window, let screen = window.screen ?? NSScreen.main else { return }
+    let full = screen.frame
+    if let viewerWindow = window as? ViewerWindow {
+      if let saved = viewerWindow.savedFrameBeforeFullHeight,
+         abs(window.frame.height - full.height) < 4 {
+        viewerWindow.savedFrameBeforeFullHeight = nil
+        window.setFrame(saved, display: true, animate: true)
+        return
+      }
+      viewerWindow.savedFrameBeforeFullHeight = window.frame
+    }
+    let width = min(window.frame.width, full.width)
+    let x = min(max(window.frame.minX, full.minX), full.maxX - width)
+    window.setFrame(NSRect(x: x, y: full.minY, width: width, height: full.height), display: true, animate: true)
   }
 
   /// Escape and ⌘W close, ⌘R reloads, ⌘E opens the file in its editor;
@@ -482,42 +874,55 @@ final class ViewerController: NSObject, NSWindowDelegate {
     }
     let command = event.modifierFlags.contains(.command)
     let shift = event.modifierFlags.contains(.shift)
+    let option = event.modifierFlags.contains(.option)
     let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-    switch (event.keyCode, command, key) {
-    case (48, false, _): model.cycle(shift ? -1 : 1)
-    case (51, false, _) where model.tiles.count > 1: model.remove(media)
+    switch (event.keyCode, command, shift, option, key) {
+    case (49, false, true, false, _): ViewerController.shared.togglePlayPauseAll()
+    case (_, true, false, true, "m"): ViewerController.shared.toggleMuteAll()
+    case (_, false, true, false, "m") where media.isVideo: media.toggleMute()
+    case (_, true, false, true, "g"): _ = ViewerController.shared.combineOpenWindows(mode: .gallery)
+    case (_, true, false, true, "l"): _ = ViewerController.shared.combineOpenWindows(mode: .tiles)
+    case (_, true, true, false, "f"): ViewerController.toggleFullHeight(model.ownerWindow)
+    case (_, false, true, false, "f"): media.toggleFavorite()
+    case (48, false, _, false, _): model.cycle(shift ? -1 : 1)
+    case (51, false, false, false, _) where model.tiles.count > 1: model.remove(media)
     // Holding ⌘⌫ trashes one file, not one per key repeat.
-    case (51, true, _): if !event.isARepeat { model.trash(media) }
-    case (_, false, "[") where model.tiles.count > 1: model.move(media, by: -1)
-    case (_, false, "]") where model.tiles.count > 1: model.move(media, by: 1)
-    case (_, false, "l") where model.tiles.count > 1: model.cycleLayout()
-    case (_, false, "f") where model.tiles.count > 1: model.fills.toggle()
+    case (51, true, false, false, _): if !event.isARepeat { model.trash(media) }
+    case (_, false, false, false, "[") where model.tiles.count > 1: model.move(media, by: -1)
+    case (_, false, false, false, "]") where model.tiles.count > 1: model.move(media, by: 1)
+    case (_, false, false, false, "l") where model.tiles.count > 1: model.cycleLayout()
+    case (_, false, false, false, "f") where model.tiles.count > 1: model.fills.toggle()
     // ⌘← and ⌘→ always step, even zoomed in, where the bare arrows pan.
-    case (123, true, _): media.step(-1)
-    case (124, true, _): media.step(1)
-    case (123, false, _) where !media.viewIsPartial: media.step(-1)
-    case (124, false, _) where !media.viewIsPartial: media.step(1)
-    case (123, _, _) where media.viewIsPartial: media.pan(dx: -40, dy: 0)
-    case (124, _, _) where media.viewIsPartial: media.pan(dx: 40, dy: 0)
-    case (125, _, _) where media.viewIsPartial: media.pan(dx: 0, dy: -40)
-    case (126, _, _) where media.viewIsPartial: media.pan(dx: 0, dy: 40)
-    case (49, false, _) where media.isVideo: media.togglePlayback()
-    case (_, false, "0"): media.fit()
-    case (_, true, "0"): media.magnify(to: 1)
-    case (_, false, _) where Int(key).map((1...9).contains) == true: media.magnify(to: CGFloat(Int(key) ?? 1))
-    case (_, _, "="), (_, _, "+"): media.magnify(by: 1)
-    case (_, _, "-"): media.magnify(by: -1)
-    case (_, false, "p") where !media.isVideo: media.pixelated.toggle()
-    case (_, false, "m"): media.setInteractionMode(.drag)
-    case (_, false, "h"): media.setInteractionMode(.pan)
-    case (_, false, "i"): media.showsInfo.toggle()
-    case (_, false, "r") where !media.isVideo: media.rotate(shift ? -1 : 1)
-    case (_, false, "c") where shift: media.cropToView()
-    case (_, false, "c"): media.beginCrop()
-    case (_, false, "t") where media.isVideo: media.beginTrimming()
-    case (_, true, "s") where shift: media.saveCopy()
-    case (_, true, "s"): media.save()
-    case (_, true, "c"): media.copy()
+    case (123, true, _, _, _): media.step(-1)
+    case (124, true, _, _, _): media.step(1)
+    case (123, false, _, _, _) where !media.viewIsPartial: media.step(-1)
+    case (124, false, _, _, _) where !media.viewIsPartial: media.step(1)
+    case (123, _, _, _, _) where media.viewIsPartial: media.pan(dx: -40, dy: 0)
+    case (124, _, _, _, _) where media.viewIsPartial: media.pan(dx: 40, dy: 0)
+    case (125, _, _, _, _) where media.viewIsPartial: media.pan(dx: 0, dy: -40)
+    case (126, _, _, _, _) where media.viewIsPartial: media.pan(dx: 0, dy: 40)
+    case (49, false, false, false, _) where media.isVideo: media.togglePlayback()
+    case (_, false, false, false, "0"): media.fit()
+    case (_, true, false, false, "0"): media.magnify(to: 1)
+    case (_, false, false, false, _) where Int(key).map((1...9).contains) == true: media.magnify(to: CGFloat(Int(key) ?? 1))
+    case (_, _, _, _, "="), (_, _, _, _, "+"): media.magnify(by: 1)
+    case (_, _, _, _, "-"): media.magnify(by: -1)
+    case (_, false, false, false, "p") where !media.isVideo: media.pixelated.toggle()
+    case (_, false, false, false, "m"): media.setInteractionMode(.drag)
+    case (_, false, false, false, "h"): media.setInteractionMode(.pan)
+    case (_, false, false, false, "i"): media.showsInfo.toggle()
+    case (_, false, _, false, "r"): media.rotate(shift ? -1 : 1)
+    case (_, false, false, false, "f") where model.tiles.count == 1 && media.isVideo: model.soloFills.toggle()
+    case (_, false, false, true, "f"): model.fitWindowToMedia()
+    case (_, false, false, false, "f") where model.tiles.count == 1 && !media.isVideo: media.toggleFavorite()
+    case (_, false, true, false, "c"): media.cropToView()
+    case (_, true, true, false, "e"): model.showsEnhanceStudio.toggle()
+    case (_, false, false, false, "e"): model.showsEnhanceStudio.toggle()
+    case (_, false, false, false, "c"): media.beginCrop()
+    case (_, false, false, false, "t") where media.isVideo: media.beginTrimming()
+    case (_, true, true, false, "s"): media.saveCopy()
+    case (_, true, false, false, "s"): media.save()
+    case (_, true, false, false, "c"): media.copy()
     default: return false
     }
     return true
@@ -533,8 +938,21 @@ final class ViewerController: NSObject, NSWindowDelegate {
   private static func galleryKey(_ event: NSEvent, model: ViewerModel, gallery: GalleryModel) -> Bool {
     let command = event.modifierFlags.contains(.command)
     let shift = event.modifierFlags.contains(.shift)
+    let option = event.modifierFlags.contains(.option)
     let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-    if command, !shift, let mode = ViewMode.allCases.first(where: { $0.key == key }) {
+    if event.keyCode == 49 && !command && shift && !option {
+      ViewerController.shared.togglePlayPauseAll()
+      return true
+    }
+    if command && option && !shift && key == "m" {
+      ViewerController.shared.toggleMuteAll()
+      return true
+    }
+    if command && shift && !option && key == "f" {
+      ViewerController.toggleFullHeight(model.ownerWindow)
+      return true
+    }
+    if command, !shift, !option, let mode = ViewMode.allCases.first(where: { $0.key == key }) {
       model.show(mode)
       return true
     }
@@ -572,8 +990,21 @@ final class ViewerController: NSObject, NSWindowDelegate {
     return true
   }
 
-  /// yabai's `external_bar`, read as each window opens.
+  /// yabai's `external_bar`, refreshed asynchronously with a TTL so window opens never stall.
   private static var barSetting = ""
+  private static var lastBarRefresh: TimeInterval = 0
+
+  static func refreshBarSettingAsync() {
+    let now = Date.timeIntervalSinceReferenceDate
+    guard now - lastBarRefresh > 30 else { return }
+    lastBarRefresh = now
+    DispatchQueue.global(qos: .utility).async {
+      if let data = Yabai.run(["config", "external_bar"]),
+         let setting = String(data: data, encoding: .utf8) {
+        DispatchQueue.main.async { Self.barSetting = setting }
+      }
+    }
+  }
 
   /// The screen under the pointer, where a new window opens.
   private static var pointerScreen: NSScreen? {
@@ -581,10 +1012,12 @@ final class ViewerController: NSObject, NSWindowDelegate {
     return NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
   }
 
-  /// The part of `screen` a window can use: its visible frame, less the
-  /// bar yabai keeps clear, which macOS doesn't count.
-  static func room(on screen: NSScreen?) -> NSRect {
+  /// The part of `screen` a window can use. When `allowFullHeight` is enabled,
+  /// uses the full display frame (never forced under SketchyBar or above the Dock);
+  /// otherwise keeps clear of the menu bar, Dock, and yabai `external_bar`.
+  static func room(on screen: NSScreen?, fullHeight: Bool = ViewerPreferences.shared.allowFullHeight) -> NSRect {
     guard let screen else { return NSRect(x: 0, y: 0, width: 1280, height: 800) }
+    if fullHeight { return screen.frame }
     let bar = Yabai.barInsets(barSetting, onMain: screen == NSScreen.screens.first)
     var frame = screen.frame
     frame.origin.y += bar.bottom
@@ -620,7 +1053,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
 
   func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
     guard let model = models[ObjectIdentifier(window)] else { return newFrame }
-    return Self.zoomFrame(for: model, from: window.frame, in: Self.room(on: window.screen ?? NSScreen.main)) ?? newFrame
+    let room = Self.room(on: window.screen ?? NSScreen.main)
+    return Self.zoomFrame(for: model, from: window.frame, in: room) ?? room
   }
 
   /// Room for `count` tiles about 400 by 300 points each, up to most of the screen.
@@ -681,7 +1115,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
     } else {
       content = CGSize(width: content.width * room, height: content.height * room)
     }
-    if locksShape {
+    if locksShape && !ViewerPreferences.shared.freeResizeVideos {
       window.contentAspectRatio = shape
     } else {
       window.contentResizeIncrements = NSSize(width: 1, height: 1)
@@ -799,6 +1233,34 @@ final class ViewerPreferences: ObservableObject {
     }
   }
 
+  enum BackgroundPolicy: String, CaseIterable, Identifiable {
+    case smart = "smart"
+    case keepPlaying = "keep_playing"
+    case pauseUnfocused = "pause_unfocused"
+
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .smart: return "Smart (Pause When Hidden)"
+      case .keepPlaying: return "Keep Playing in Background"
+      case .pauseUnfocused: return "Pause When App Unfocused"
+      }
+    }
+  }
+
+  enum DoubleClickMode: String, CaseIterable, Identifiable {
+    case defaultApp = "default"
+    case lastUsed = "last_used"
+
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .defaultApp: return "Default App / Barista View"
+      case .lastUsed: return "Last Used App (Per Type)"
+      }
+    }
+  }
+
   static let shared = ViewerPreferences()
 
   @Published private(set) var scrollZoom = ScrollZoom.normal
@@ -806,6 +1268,14 @@ final class ViewerPreferences: ObservableObject {
   @Published private(set) var zoomOutMode = ZoomOutMode.shrink
   @Published private(set) var resizeWindowOnZoom = true
   @Published private(set) var zoomStep = ZoomStep.subtle
+  @Published private(set) var memoryProfile = MemoryProfile.high
+  @Published private(set) var maxActiveVideos = 0
+  @Published private(set) var priorityBoost = true
+  @Published private(set) var allowFullHeight = true
+  @Published private(set) var backgroundPolicy = BackgroundPolicy.smart
+  @Published private(set) var freeResizeVideos = true
+  @Published private(set) var fillMultiTiles = true
+  @Published private(set) var doubleClickMode = DoubleClickMode.defaultApp
   @Published private(set) var configError: String?
   private weak var store: DockStore?
   private var observation: AnyCancellable?
@@ -830,6 +1300,20 @@ final class ViewerPreferences: ObservableObject {
     }
     let step = ZoomStep(rawValue: settings.viewerZoomStep) ?? .subtle
     if step != zoomStep { zoomStep = step }
+    let profile = MemoryProfile(rawValue: settings.viewerMemoryProfile) ?? .high
+    if profile != memoryProfile { memoryProfile = profile }
+    if settings.viewerMaxActiveVideos != maxActiveVideos { maxActiveVideos = settings.viewerMaxActiveVideos }
+    if settings.viewerPriorityBoost != priorityBoost { priorityBoost = settings.viewerPriorityBoost }
+    if settings.viewerAllowFullHeight != allowFullHeight { allowFullHeight = settings.viewerAllowFullHeight }
+    let bg = BackgroundPolicy(rawValue: settings.viewerBackgroundPolicy) ?? .smart
+    if bg != backgroundPolicy { backgroundPolicy = bg }
+    if settings.viewerFreeResizeVideos != freeResizeVideos { freeResizeVideos = settings.viewerFreeResizeVideos }
+    if settings.viewerFillMultiTiles != fillMultiTiles { fillMultiTiles = settings.viewerFillMultiTiles }
+    let dc = DoubleClickMode(rawValue: settings.filesDoubleClickMode) ?? .defaultApp
+    if dc != doubleClickMode { doubleClickMode = dc }
+    PerformanceController.shared.applyProfile(memoryProfile,
+                                              maxActiveVideos: maxActiveVideos,
+                                              priorityBoost: priorityBoost)
   }
 
   func set(scrollZoom: ScrollZoom) {
@@ -856,6 +1340,62 @@ final class ViewerPreferences: ObservableObject {
     guard let store else { self.zoomStep = zoomStep; return }
     store.updateSettings { $0.viewerZoomStep = zoomStep.rawValue }
   }
+
+  func set(memoryProfile: MemoryProfile) {
+    guard let store else {
+      self.memoryProfile = memoryProfile
+      PerformanceController.shared.applyProfile(memoryProfile, maxActiveVideos: maxActiveVideos, priorityBoost: priorityBoost)
+      return
+    }
+    store.updateSettings { $0.viewerMemoryProfile = memoryProfile.rawValue }
+  }
+
+  func set(maxActiveVideos: Int) {
+    guard let store else {
+      self.maxActiveVideos = maxActiveVideos
+      PerformanceController.shared.applyProfile(memoryProfile, maxActiveVideos: maxActiveVideos, priorityBoost: priorityBoost)
+      return
+    }
+    store.updateSettings { $0.viewerMaxActiveVideos = maxActiveVideos }
+  }
+
+  func set(priorityBoost: Bool) {
+    guard let store else {
+      self.priorityBoost = priorityBoost
+      PerformanceController.shared.applyProfile(memoryProfile, maxActiveVideos: maxActiveVideos, priorityBoost: priorityBoost)
+      return
+    }
+    store.updateSettings { $0.viewerPriorityBoost = priorityBoost }
+  }
+
+  func set(allowFullHeight: Bool) {
+    guard let store else { self.allowFullHeight = allowFullHeight; return }
+    store.updateSettings { $0.viewerAllowFullHeight = allowFullHeight }
+  }
+
+  func set(backgroundPolicy: BackgroundPolicy) {
+    guard let store else { self.backgroundPolicy = backgroundPolicy; return }
+    store.updateSettings { $0.viewerBackgroundPolicy = backgroundPolicy.rawValue }
+  }
+
+  func set(freeResizeVideos: Bool) {
+    guard let store else { self.freeResizeVideos = freeResizeVideos; return }
+    store.updateSettings { $0.viewerFreeResizeVideos = freeResizeVideos }
+  }
+
+  func set(fillMultiTiles: Bool) {
+    guard let store else { self.fillMultiTiles = fillMultiTiles; return }
+    store.updateSettings { $0.viewerFillMultiTiles = fillMultiTiles }
+  }
+
+  func set(doubleClickMode: DoubleClickMode) {
+    guard let store else { self.doubleClickMode = doubleClickMode; return }
+    store.updateSettings { $0.filesDoubleClickMode = doubleClickMode.rawValue }
+  }
+
+  func toggleDoubleClickMode() {
+    set(doubleClickMode: doubleClickMode == .defaultApp ? .lastUsed : .defaultApp)
+  }
 }
 
 /// What a viewer window shows: a Markdown file, reloaded when it changes on
@@ -878,8 +1418,19 @@ final class ViewerModel: ObservableObject {
   /// The pictures and movies a gallery window keeps, however it shows them.
   let gallery: GalleryModel?
   @Published private(set) var mode = ViewMode.one
-  /// Tiles show their pictures cut to fill them rather than whole.
-  @Published var fills = false
+  /// Tiles fill their cells cleanly to minimize black bars (toggleable via `F`).
+  @Published var fills = ViewerPreferences.shared.fillMultiTiles
+  /// Solo video fill mode (toggleable via `F` to eliminate black bars in freely resized windows).
+  @Published var soloFills = false
+  /// Pinned index for `.main` layout so clicking another tile to focus/mute doesn't eagerly jump layouts.
+  @Published var mainStageIndex = 0
+  /// True when this window was formed by combining/docking viewer windows.
+  @Published var isDockedWorkspace = false
+  /// Shows the compact bottom docked filmstrip/curation bar when multiple tiles share a window.
+  @Published var showsDockStrip = false
+  /// Shows the inline local/GPU AI Upscaling & Enhancement Studio drawer.
+  @Published var showsEnhanceStudio = false
+  weak var ownerWindow: NSWindow?
   var onTitle: ((String) -> Void)?
   /// A lone tile's window size; tiles sharing a window leave it alone.
   var onResize: ((MediaState.Resize, _ locksShape: Bool) -> Void)?
@@ -923,13 +1474,84 @@ final class ViewerModel: ObservableObject {
   }
 
   /// A gallery window, opening the way `mode` shows it.
-  init(gallery: GalleryModel, mode: ViewMode = .gallery) {
+  init(gallery: GalleryModel, mode: ViewMode = .gallery, dockedWorkspace: Bool = false) {
     url = gallery.focus ?? gallery.items.first ?? gallery.folder ?? URL(fileURLWithPath: NSHomeDirectory())
     isMedia = true
     self.gallery = gallery
+    self.isDockedWorkspace = dockedWorkspace
+    self.showsDockStrip = dockedWorkspace
     self.mode = .gallery
     layout = gallery.tileLayout
     if mode != .gallery { show(mode) }
+  }
+
+  func playAllInWindow() {
+    for tile in tiles where tile.isVideo && !tile.stopped {
+      if tile.suspended { tile.resume() }
+      tile.play()
+    }
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
+  }
+
+  func pauseAllInWindow() {
+    for tile in tiles where tile.isVideo { tile.pausePlayback() }
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
+  }
+
+  func muteAllInWindow(_ muted: Bool) {
+    for tile in tiles where tile.isVideo { tile.setMuted(muted) }
+    MediaFleetState.shared.refresh()
+  }
+
+  var favoritedTileURLs: [URL] {
+    let store = CollectionStore.shared
+    return tiles.map(\.url).filter { store.contains($0, in: CollectionStore.favorites) }
+  }
+
+  /// Removes every tile in this window that isn't currently starred in Favorites.
+  func keepOnlyFavorites() {
+    let store = CollectionStore.shared
+    store.refresh()
+    let nonFavorites = tiles.filter { !store.contains($0.url, in: CollectionStore.favorites) }
+    guard nonFavorites.count < tiles.count else {
+      media?.show(status: "Star at least one item first (⇧F)")
+      return
+    }
+    for tile in nonFavorites { remove(tile) }
+    media?.show(status: "Kept \(tiles.count) favorite\(tiles.count == 1 ? "" : "s")")
+  }
+
+  @discardableResult
+  func addAllTilesToFavorites() -> String {
+    let urls = tiles.map(\.url)
+    let result = CollectionMenu.add(urls, to: CollectionStore.favorites, store: .shared)
+    media?.show(status: result)
+    return result
+  }
+
+  @discardableResult
+  func saveFavoritesAsCollection(_ name: String) -> String? {
+    let urls = favoritedTileURLs
+    guard !urls.isEmpty else {
+      media?.show(status: "No favorited items in this window yet")
+      return nil
+    }
+    CollectionStore.shared.refresh()
+    let created = CollectionStore.shared.create(name, urls: urls)
+    media?.show(status: "Saved \(urls.count) favorites as \(created)")
+    return created
+  }
+
+  @discardableResult
+  func saveAllTilesAsCollection(_ name: String) -> String? {
+    let urls = tiles.map(\.url)
+    guard !urls.isEmpty else { return nil }
+    CollectionStore.shared.refresh()
+    let created = CollectionStore.shared.create(name, urls: urls)
+    media?.show(status: "Saved \(urls.count) items as \(created)")
+    return created
   }
 
   var title: String {
@@ -995,9 +1617,13 @@ final class ViewerModel: ObservableObject {
     case .tiles:
       var urls = chosen ?? gallery.selected
       if urls.count < 2 {
-        let around = gallery.focus.flatMap(gallery.items.firstIndex) ?? 0
-        let start = max(0, min(around, gallery.items.count - 9))
-        urls = Array(gallery.items[start..<min(start + 9, gallery.items.count)])
+        if isDockedWorkspace {
+          urls = gallery.items
+        } else {
+          let around = gallery.focus.flatMap(gallery.items.firstIndex) ?? 0
+          let start = max(0, min(around, gallery.items.count - 9))
+          urls = Array(gallery.items[start..<min(start + 9, gallery.items.count)])
+        }
       }
       guard !urls.isEmpty else { return }
       clearTiles()
@@ -1192,9 +1818,37 @@ final class ViewerModel: ObservableObject {
 
   /// Where each tile goes in a window `size` big; drawing and clicks agree.
   func frames(in size: CGSize) -> [CGRect] {
-    TileGrid.frames(count: tiles.count, in: size, layout: layout,
-                    active: tiles.firstIndex { $0 === media } ?? 0,
-                    aspects: tiles.map { tile in tile.size.map { $0.width / max($0.height, 1) } ?? 16 / 9 })
+    let stage = min(max(mainStageIndex, 0), max(tiles.count - 1, 0))
+    return TileGrid.frames(count: tiles.count, in: size, layout: layout,
+                           active: stage,
+                           aspects: tiles.map { tile in tile.size.map { $0.width / max($0.height, 1) } ?? 16 / 9 })
+  }
+
+  /// Explicitly promotes a tile into the main stage slot (for Main & Strip layout).
+  func promoteToMain(_ tile: MediaState) {
+    if let index = tiles.firstIndex(where: { $0 === tile }) {
+      mainStageIndex = index
+      focus(tile)
+    }
+  }
+
+  /// Snaps a single-item or multi-tile window tightly to its media aspect ratio to eliminate outer black bars.
+  func fitWindowToMedia() {
+    guard let window = ownerWindow else { return }
+    let visible = ViewerController.room(on: window.screen ?? NSScreen.main)
+    if tiles.count == 1, let shape = media?.shape, shape.width > 0, shape.height > 0 {
+      let current = window.contentLayoutRect.size
+      let area = current.width * current.height
+      let aspect = shape.width / shape.height
+      var w = min(visible.width, (area * aspect).squareRoot())
+      var h = w / aspect
+      if h > visible.height {
+        h = visible.height
+        w = h * aspect
+      }
+      let nextFrame = ViewerController.frame(CGSize(width: w.rounded(), height: h.rounded()), from: window.frame, in: visible)
+      window.setFrame(nextFrame, display: true, animate: true)
+    }
   }
 
   private func tile(_ url: URL, sharing count: Int) -> MediaState {
@@ -1212,7 +1866,10 @@ final class ViewerModel: ObservableObject {
       guard let self, let tile, self.tiles.count == 1, self.gallery == nil else { return }
       self.onResize?(request, tile.isVideo)
     }
+    // Debounce shape updates so multi-video grids settle calmly instead of
+    // eagerly rearranging on every single video metadata arrival.
     shapes[ObjectIdentifier(tile)] = tile.$size.dropFirst().removeDuplicates()
+      .debounce(for: .milliseconds(220), scheduler: RunLoop.main)
       .sink { [weak self] _ in self?.objectWillChange.send() }
     return tile
   }

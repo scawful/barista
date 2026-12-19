@@ -223,7 +223,9 @@ def apply_work_privacy_boundary(state: dict[str, Any]) -> None:
 
     menus = ensure_dict(state, "menus")
     apple = ensure_dict(menus, "apple")
-    ensure_dict(ensure_dict(apple, "items"), "barista_files")["enabled"] = False
+    apple_items = ensure_dict(apple, "items")
+    for item_id in ("barista_files", "barista_view", "kino"):
+        ensure_dict(apple_items, item_id)["enabled"] = False
     calendar = ensure_dict(menus, "calendar")
     calendar["task_provider"] = "files"
     calendar["task_sources"] = []

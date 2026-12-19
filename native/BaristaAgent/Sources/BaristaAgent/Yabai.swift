@@ -163,14 +163,23 @@ enum Yabai {
 
   static let viewerRuleLabel = "barista-agent-viewer"
   static let settingsRuleLabel = "barista-agent-settings"
+  private static let ruleCacheLock = NSLock()
+  private static var lastRuleSync: [String: TimeInterval] = [:]
+  private static let ruleSyncTTL: TimeInterval = 60
 
   /// Viewer windows float on the below layer with tiled windows; the file browser
   /// tiles like any app window. Placing them on the below layer allows focused tiled
-  /// windows to stack normally over them. Rules only reach windows created after them,
-  /// and a yabai restart forgets them, so this runs before each viewer window opens.
+  /// windows to stack normally over them.
   static func ensureViewerRule() {
     ensureBelowRule(label: viewerRuleLabel,
                     title: "\(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))$")
+  }
+
+  /// Non-blocking TTL-cached variant so opening viewer windows never blocks the main thread on yabai IPC.
+  static func ensureViewerRuleAsync(force: Bool = false) {
+    ensureBelowRuleAsync(label: viewerRuleLabel,
+                         title: "\(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))$",
+                         force: force)
   }
 
   /// Settings window floats on the below layer so it doesn't interrupt tiled layout.
@@ -178,10 +187,30 @@ enum Yabai {
     ensureBelowRule(label: settingsRuleLabel, title: "^\(SettingsWindowController.title)$")
   }
 
+  /// Non-blocking TTL-cached variant for Settings window open.
+  static func ensureSettingsRuleAsync(force: Bool = false) {
+    ensureBelowRuleAsync(label: settingsRuleLabel, title: "^\(SettingsWindowController.title)$", force: force)
+  }
+
+  private static func ensureBelowRuleAsync(label: String, title: String, force: Bool) {
+    let now = Date.timeIntervalSinceReferenceDate
+    let shouldRun: Bool = ruleCacheLock.withLock {
+      if !force, let last = lastRuleSync[label], now - last < ruleSyncTTL {
+        return false
+      }
+      lastRuleSync[label] = now
+      return true
+    }
+    guard shouldRun else { return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      ensureBelowRule(label: label, title: title)
+    }
+  }
+
   /// A rule that leaves Barista's `title` windows floating on the below
   /// layer; one added by an older build with another layer or app filter is replaced.
   private static func ensureBelowRule(label: String, title: String) {
-    let appPattern = "^(barista-agent|Barista Files)$"
+    let appPattern = "^(barista-agent|Barista Files|Barista View)$"
     if let data = run(["rule", "--list"]),
        let rules = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
        let rule = rules.first(where: { $0["label"] as? String == label }) {

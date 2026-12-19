@@ -102,6 +102,12 @@ struct HubView: View {
       }
       Spacer()
       if model.loading || infra.loading { ProgressView().controlSize(.small) }
+      Button { KinoHandoff.open([]) } label: { Label("Kino", systemImage: "film.stack") }
+        .buttonStyle(.borderless)
+        .help("Open Standalone Kino AI Studio")
+      Button { state.openInfraTab() } label: { Label("Infra", systemImage: "cpu") }
+        .buttonStyle(.borderless)
+        .help("Open Infra & Trainings (⇧⌘I)")
       Button { openDispatch(provider: "auto") } label: { Label("Dispatch", systemImage: "paperplane") }
         .buttonStyle(.borderless)
         .help("Launch a provider-agnostic agent run in tmux")

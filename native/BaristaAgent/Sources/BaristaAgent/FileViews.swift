@@ -196,7 +196,7 @@ struct IconGrid: View {
   private static let space = "IconGrid"
 
   private func select(in layout: IconLayout, height: CGFloat, proxy: ScrollViewProxy) -> some Gesture {
-    DragGesture(minimumDistance: 4)
+    DragGesture(minimumDistance: 12)
       .onChanged { value in
         if marquee == nil {
           let adds = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
@@ -457,10 +457,10 @@ private struct MultiFileDragSurface: NSViewRepresentable {
     }
 
     override func mouseDragged(with event: NSEvent) {
-      guard !startedDrag, let start = downEvent, let parent else { return }
+      guard !startedDrag, let start = downEvent, start.clickCount <= 1, let parent else { return }
       let distance = hypot(event.locationInWindow.x - start.locationInWindow.x,
                            event.locationInWindow.y - start.locationInWindow.y)
-      guard distance >= 5 else { return }
+      guard distance >= 14 else { return }
       startedDrag = true
       let urls = parent.dragURLs()
       guard !urls.isEmpty else { return }

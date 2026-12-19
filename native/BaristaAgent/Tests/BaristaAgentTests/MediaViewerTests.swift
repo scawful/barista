@@ -153,11 +153,21 @@ final class MediaViewerTests: XCTestCase {
   }
 
   @MainActor
-  func testSeparateMovieWindowsShareTheDecoderLimit() {
+  func testSeparateMovieWindowsScalePastFourAndHonorConfiguredLimit() {
+    defer {
+      ViewerPreferences.shared.apply(DockSettings())
+      MediaPlayerPool.shared.setLimit(MemoryProfile.high.defaultMaxActiveVideos)
+    }
+    // Default High Performance profile keeps 9+ simultaneous movies active without eviction.
     let movies = (0..<9).map {
       MediaState(url: folder.appendingPathComponent("movie\($0).mov"), kind: .video)
     }
     defer { movies.forEach { $0.stop() } }
+    XCTAssertEqual(movies.filter { $0.player?.currentItem != nil }.count, 9,
+                   "more than 4 movies must stay active simultaneously without interruption")
+
+    // When a tighter limit is explicitly configured, the pool enforces it cleanly.
+    MediaPlayerPool.shared.setLimit(4)
     XCTAssertEqual(movies.filter { $0.player?.currentItem != nil }.count, 4)
     XCTAssertNil(movies[0].player)
     movies[0].ensurePlayer()
@@ -168,7 +178,14 @@ final class MediaViewerTests: XCTestCase {
   func testMoviesTheSystemPlaysOpenInTheViewerAndStepWithPictures() throws {
     XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/clip.mov")), .video)
     XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/clip.MP4")), .video)
-    XCTAssertNil(ViewerKind.of(URL(fileURLWithPath: "/a/clip.mkv")), "AVFoundation can't play it")
+    XCTAssertTrue(ViewerKind.isNativeVideo(URL(fileURLWithPath: "/a/clip.mov")))
+    XCTAssertFalse(ViewerKind.isNativeVideo(URL(fileURLWithPath: "/a/clip.mkv")))
+    XCTAssertTrue(ViewerKind.isExtendedVideo(URL(fileURLWithPath: "/a/clip.mkv")))
+    XCTAssertTrue(ViewerKind.isExtendedVideo(URL(fileURLWithPath: "/a/clip.webm")))
+    if VideoFormatBridge.isAvailable {
+      XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/clip.mkv")), .video)
+      XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/clip.webm")), .video)
+    }
     XCTAssertNil(ViewerKind.of(URL(fileURLWithPath: "/a/song.mp3")))
 
     for name in ["b.mov", "a.png", "c.jpg", "notes.md", "song.mp3"] {
@@ -1118,6 +1135,116 @@ final class MediaViewerTests: XCTestCase {
     media.resume()
     XCTAssertFalse(media.suspended)
     XCTAssertNotNil(media.player?.currentItem, "resume restores playback item cleanly")
+  }
+
+  @MainActor
+  func testScrollZoomOutAbove100PercentNeverResizesWindowUntilPast100() throws {
+    let screen = try XCTUnwrap(NSScreen.main).frame
+    let window = ViewerWindow(contentRect: NSRect(x: screen.minX + 120, y: screen.minY + 120, width: 400, height: 300),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer {
+      window.close()
+      ViewerPreferences.shared.apply(DockSettings())
+    }
+
+    let view = ImageScrollView()
+    window.contentView = view
+    view.show(NSImage(size: NSSize(width: 400, height: 300)), zoom: .fit, pixelated: false, fills: false)
+    window.contentView?.layoutSubtreeIfNeeded()
+
+    // Zoom in to 150%: window grows to 600x450.
+    XCTAssertTrue(view.zoomWindow(to: 1.5, resizeWindow: true, zoomOutMode: .shrink))
+    let grownSize = window.frame.size
+    XCTAssertEqual(grownSize.width, 600, accuracy: 2)
+    XCTAssertEqual(grownSize.height, 450, accuracy: 2)
+
+    // Zoom out from 150% to 125%: window size MUST NOT change.
+    XCTAssertTrue(view.zoomWindow(to: 1.25, resizeWindow: true, zoomOutMode: .shrink))
+    XCTAssertEqual(window.frame.size.width, grownSize.width, accuracy: 0.5,
+                   "zooming from 150% to 125% must not shrink the window")
+    XCTAssertEqual(window.frame.size.height, grownSize.height, accuracy: 0.5)
+    XCTAssertEqual(view.magnification, 1.25, accuracy: 0.01)
+
+    // Zoom out to 100%: window size STILL must not change.
+    XCTAssertTrue(view.zoomWindow(to: 1.0, resizeWindow: true, zoomOutMode: .shrink))
+    XCTAssertEqual(window.frame.size.width, grownSize.width, accuracy: 0.5)
+    XCTAssertEqual(view.magnification, 1.0, accuracy: 0.01)
+
+    // Zoom out past 100% (to 80%): NOW the window shrinks smoothly.
+    XCTAssertTrue(view.zoomWindow(to: 0.8, resizeWindow: true, zoomOutMode: .shrink))
+    XCTAssertLessThan(window.frame.size.width, grownSize.width - 10)
+    XCTAssertEqual(view.magnification, 0.8, accuracy: 0.02)
+  }
+
+  @MainActor
+  func testFullHeightRoomAndFleetMuteControls() throws {
+    let screen = try XCTUnwrap(NSScreen.main)
+    XCTAssertEqual(ViewerController.room(on: screen, fullHeight: true), screen.frame,
+                   "full-height room uses full display bounds without Dock/SketchyBar insets")
+
+    let win = ViewerWindow(contentRect: screen.frame,
+                           styleMask: ViewerController.styleMask, backing: .buffered, defer: true)
+    win.isReleasedWhenClosed = false
+    defer { win.close() }
+    let constrained = win.constrainFrameRect(screen.frame, to: screen)
+    XCTAssertEqual(constrained.height, screen.frame.height, accuracy: 1,
+                   "ViewerWindow permits full display height")
+
+    let m1 = MediaState(url: folder.appendingPathComponent("v1.mov"), kind: .video)
+    let m2 = MediaState(url: folder.appendingPathComponent("v2.mov"), kind: .video)
+    defer { m1.stop(); m2.stop(); MediaFleetState.shared.setGlobalMuted(false) }
+    m1.setMuted(true)
+    m2.setMuted(true)
+    XCTAssertTrue(m1.isMuted)
+    XCTAssertTrue(m2.isMuted)
+    XCTAssertEqual(m1.player?.isMuted, true)
+    m1.setMuted(false)
+    XCTAssertFalse(m1.isMuted)
+  }
+
+  func testViewAppRequestRoutingAndEnhancedCopyNaming() {
+    let openURL = ViewApp.request("open", [("path", "/tmp/shot.png")])
+    XCTAssertEqual(ViewApp.Request(openURL), .open([URL(fileURLWithPath: "/tmp/shot.png")]))
+
+    let galleryURL = ViewApp.request("gallery", [("path", "/tmp/pics"), ("focus", "/tmp/pics/a.png")])
+    XCTAssertEqual(ViewApp.Request(galleryURL),
+                   .gallery(URL(fileURLWithPath: "/tmp/pics"), focus: URL(fileURLWithPath: "/tmp/pics/a.png")))
+
+    let enhanceURL = ViewApp.request("enhance", [("path", "/tmp/video.mkv")])
+    XCTAssertEqual(ViewApp.Request(enhanceURL), .enhance(URL(fileURLWithPath: "/tmp/video.mkv")))
+
+    let mediaURL = ViewApp.request("media", [("action", "mute-all")])
+    XCTAssertEqual(ViewApp.Request(mediaURL), .media("mute-all"))
+
+    let src = folder.appendingPathComponent("hero.png")
+    XCTAssertEqual(MediaEnhanceModel.enhancedCopyURL(for: src, scale: 2, ext: "png").lastPathComponent,
+                   "hero (enhanced 2x).png")
+    let already = folder.appendingPathComponent("hero (enhanced 2x).png")
+    XCTAssertEqual(MediaEnhanceModel.enhancedCopyURL(for: already, scale: 4, ext: "png").lastPathComponent,
+                   "hero (enhanced 4x).png")
+
+    let studioURL = ViewApp.request("studio")
+    XCTAssertEqual(ViewApp.Request(studioURL), .studio)
+    XCTAssertEqual(FilesApp.Request(FilesApp.request("studio")), .studio)
+  }
+
+  func testCompactLayoutAspectCropAndLastUsedDoubleClick() throws {
+    let frames = TileGrid.frames(count: 3, in: CGSize(width: 1200, height: 800), layout: .compact, aspects: [16/9, 16/9, 16/9])
+    XCTAssertEqual(frames.count, 3)
+    XCTAssertEqual(frames[2].width, 1200, accuracy: 1, "tight mosaic fills full row width to avoid side black bars")
+
+    let square = MediaEdit.centeredCrop(aspect: 1.0, in: CGSize(width: 1920, height: 1080))
+    XCTAssertEqual(square.height, 1.0, accuracy: 0.001)
+    XCTAssertEqual(square.width, 1080.0 / 1920.0, accuracy: 0.001)
+
+    let store = folder.appendingPathComponent("last_used.json")
+    let sample = folder.appendingPathComponent("clip.mp4")
+    LastUsedApps.recordBaristaViewer(for: sample, to: store)
+    XCTAssertEqual(LastUsedApps.lastChoice(for: sample, from: store), .baristaViewer)
+    let finder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+    LastUsedApps.record(app: finder, for: sample, to: store)
+    XCTAssertEqual(LastUsedApps.lastChoice(for: sample, from: store), .app(finder))
   }
 }
 

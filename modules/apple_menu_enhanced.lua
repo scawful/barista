@@ -112,6 +112,7 @@ end
 
 local afs_app_names = {
   ["menu.tools.barista_files"] = true,
+  ["menu.tools.barista_view"] = true,
   ["menu.tools.cortex"] = true,
 }
 
@@ -304,6 +305,19 @@ local function resolve_barista_files_app(ctx)
   }, true)
 end
 
+local function resolve_barista_view_app(ctx)
+  local use_global_apps = type(ctx) ~= "table" or ctx.use_global_apps ~= false
+  local paths = type(ctx) == "table" and type(ctx.paths) == "table" and ctx.paths or nil
+  local home = os.getenv("HOME") or ""
+  return locator.resolve_path({
+    paths and paths.barista_view_app or nil,
+    type(ctx) == "table" and ctx.barista_view_app or nil,
+    use_global_apps and os.getenv("BARISTA_VIEW_APP") or nil,
+    use_global_apps and (home ~= "" and (home .. "/Applications/Barista View.app") or nil) or nil,
+    use_global_apps and "/Applications/Barista View.app" or nil,
+  }, true)
+end
+
 local function resolve_stemforge_app(ctx)
   return locator.resolve_stemforge_app(ctx)
 end
@@ -445,6 +459,7 @@ local function build_prepared(ctx)
   local use_global_apps = not (type(ctx) == "table" and ctx.use_global_apps == false)
   local work_profile = profile_module.is_work_profile(state)
   local barista_files_enabled = profile_module.personal_apple_item_enabled(state, "barista_files")
+  local barista_view_enabled = profile_module.personal_apple_item_enabled(state, "barista_view")
   local barista_files_app, barista_files_app_ok = nil, false
   local barista_agent_script, barista_agent_ok = nil, false
   if barista_files_enabled then
@@ -453,6 +468,10 @@ local function build_prepared(ctx)
       ctx.paths and ctx.paths.barista_agent_script or nil,
       config_dir and (config_dir .. "/scripts/barista_agent.sh") or nil,
     })
+  end
+  local barista_view_app, barista_view_app_ok = nil, false
+  if barista_view_enabled then
+    barista_view_app, barista_view_app_ok = resolve_barista_view_app(ctx)
   end
   local ghostty_app, ghostty_ok = locator.resolve_ghostty_app(ctx)
   local lm_studio_app, lm_studio_ok = locator.resolve_lm_studio_app(ctx)
@@ -582,6 +601,13 @@ local function build_prepared(ctx)
     afs_query_action = open_terminal(afs_cli(afs_root, "context query --interactive"))
   end
 
+  local barista_view_action = ""
+  local barista_view_available = false
+  if barista_view_enabled and barista_view_app and barista_view_app_ok then
+    barista_view_action = string.format("open %s", shell_quote(barista_view_app))
+    barista_view_available = true
+  end
+
   local base_items = {}
   if not work_profile then
     table.insert(base_items, {
@@ -593,6 +619,16 @@ local function build_prepared(ctx)
       action = barista_files_action,
       shortcut_action = "launch_barista_files",
       available = barista_files_available,
+      default_enabled = true,
+    })
+    table.insert(base_items, {
+      id = "barista_view",
+      label = "Barista View",
+      icon = "󰋩",
+      icon_color = tc("PEACH", "YELLOW"),
+      section = "apps",
+      action = barista_view_action,
+      available = barista_view_available,
       default_enabled = true,
     })
   end

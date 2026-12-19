@@ -343,8 +343,18 @@ final class GalleryThumbnails: @unchecked Sendable {
   private let cache = NSCache<NSString, NSImage>()
 
   private init() {
-    cache.countLimit = 2000
-    cache.totalCostLimit = 256 << 20
+    let profile = MemoryProfile.high
+    cache.countLimit = profile.thumbnailCacheCount
+    cache.totalCostLimit = profile.thumbnailCacheBytes
+  }
+
+  func configure(countLimit: Int, byteLimit: Int) {
+    cache.countLimit = max(256, countLimit)
+    cache.totalCostLimit = max(32 << 20, byteLimit)
+  }
+
+  func removeAll() {
+    cache.removeAllObjects()
   }
 
   /// The smallest size with two pixels to a point at `points`.
@@ -372,10 +382,15 @@ final class GalleryThumbnails: @unchecked Sendable {
     let points = CGFloat(pixels) / 2
     let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: points, height: points),
                                                scale: 2, representationTypes: .all)
-    let image = await withTaskCancellationHandler {
+    var image = await withTaskCancellationHandler {
       try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
     } onCancel: {
       QLThumbnailGenerator.shared.cancel(request)
+    }
+    if image == nil, !Task.isCancelled, VideoFormatBridge.needsBridge(url), VideoFormatBridge.isAvailable {
+      image = await Task.detached(priority: .userInitiated) {
+        VideoFormatBridge.shared.posterImage(for: url, maxPixels: min(pixels, 1024))
+      }.value
     }
     if let image { cache.setObject(image, forKey: key, cost: pixels * pixels * 4) }
     return image
@@ -397,8 +412,10 @@ struct GalleryItem: Equatable {
     guard item.exists else { return item }
     item.modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     if item.isVideo {
-      if let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
-         let loaded = try? await track.load(.naturalSize, .preferredTransform) {
+      if VideoFormatBridge.needsBridge(url), let probe = VideoFormatBridge.shared.probe(url), let sz = probe.size, sz.height > 0 {
+        item.aspect = sz.width / sz.height
+      } else if let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+                let loaded = try? await track.load(.naturalSize, .preferredTransform) {
         let upright = loaded.0.applying(loaded.1)
         if upright.height != 0 { item.aspect = abs(upright.width / upright.height) }
       }
@@ -1403,12 +1420,66 @@ private struct GalleryBar: View {
   @ObservedObject var model: ViewerModel
   @ObservedObject var gallery: GalleryModel
   @ObservedObject private var store = CollectionStore.shared
+  @ObservedObject private var fleet = MediaFleetState.shared
+  @ObservedObject private var prefs = SidebarPreferences.shared
+
+  private var barScale: CGFloat { max(1.0, min(2.0, CGFloat(prefs.uiScale))) }
+  private var hit: CGFloat { max(30, (30 * barScale).rounded()) }
+  private var sym: CGFloat { max(14, (14 * barScale).rounded()) }
 
   var body: some View {
-    HStack(spacing: 4) {
-      Text(gallery.title).font(.headline).lineLimit(1).truncationMode(.middle)
-      Text(count).font(.caption).foregroundStyle(.white.opacity(0.7)).fixedSize()
+    let selectedURLs = gallery.selectedOrFocus
+    let isFav = gallery.isFavorite(selectedURLs)
+    let favItems = gallery.items.filter { store.contains($0, in: CollectionStore.favorites) }
+    HStack(spacing: max(4, (5 * barScale).rounded())) {
+      Text(gallery.title)
+        .font(prefs.font(13.5, weight: .semibold))
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Text(count)
+        .font(prefs.font(11.5))
+        .foregroundStyle(.white.opacity(0.72))
+        .fixedSize()
       Spacer(minLength: 8)
+      if fleet.openVideoCount > 0 {
+        HStack(spacing: 2) {
+          BaristaIconButton(
+            symbol: fleet.playingCount > 0 ? "pause.fill" : "play.fill",
+            help: fleet.playingCount > 0 ? "Pause All Open Videos (⇧Space)" : "Play All Open Videos (⇧Space)",
+            darkChrome: true,
+            uiScale: Double(barScale)
+          ) { ViewerController.shared.togglePlayPauseAll() }
+          BaristaIconButton(
+            symbol: fleet.allMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+            help: fleet.allMuted ? "Unmute All Open Videos (⌥⌘M)" : "Mute All Open Videos (⌥⌘M)",
+            darkChrome: true,
+            tint: fleet.allMuted ? .orange : nil,
+            uiScale: Double(barScale)
+          ) { ViewerController.shared.toggleMuteAll() }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(Color.white.opacity(0.14), in: Capsule())
+      }
+      if !selectedURLs.isEmpty {
+        BaristaIconButton(
+          symbol: isFav ? "star.fill" : "star",
+          active: isFav,
+          help: isFav ? "Remove Selection from Favorites" : "Add Selection to Favorites",
+          darkChrome: true,
+          tint: isFav ? .yellow : nil,
+          uiScale: Double(barScale)
+        ) { gallery.toggleFavorite(selectedURLs) }
+      }
+      if fleet.openMediaWindowCount > 1, let owner = model.ownerWindow {
+        icon("rectangle.stack.badge.plus", "Dock All Other Open Windows Here") {
+          _ = ViewerController.shared.pullOtherWindows(into: owner)
+        }
+      }
+      icon("arrow.up.and.down.square", "Toggle Full Height (⇧⌘F)") {
+        ViewerController.toggleFullHeight(model.ownerWindow)
+      }
+      Divider().frame(height: max(16, (18 * barScale).rounded())).padding(.horizontal, 2)
       ForEach(GalleryLayout.allCases) { layout in
         icon(layout.symbol, "\(layout.title) (L for the next)", on: model.mode == .gallery && gallery.layout == layout) {
           if model.mode != .gallery { model.show(.gallery) }
@@ -1418,7 +1489,7 @@ private struct GalleryBar: View {
       icon("rectangle.3.offgrid", "Free Board Mode (⌘4)", on: model.mode == .free) {
         model.show(model.mode == .free ? .gallery : .free)
       }
-      Divider().frame(height: 16).padding(.horizontal, 2)
+      Divider().frame(height: max(16, (18 * barScale).rounded())).padding(.horizontal, 2)
       icon("minus", "Smaller (−)") { gallery.resize(by: -1) }
       icon("plus", "Bigger (+)") { gallery.resize(by: 1) }
       Menu {
@@ -1439,6 +1510,17 @@ private struct GalleryBar: View {
         Button("Select All") { gallery.selectAll() }
         if !gallery.selection.isEmpty {
           AddToCollectionMenu(urls: { gallery.selected }, done: { gallery.show(status: $0) })
+        }
+        if !favItems.isEmpty {
+          Button("Save Favorited (\(favItems.count)) as Collection…") {
+            let name = CollectionPrompt.name("Save Favorites as Collection",
+                                             value: store.uniqueName("\(gallery.title) Favorites"))
+            if let name {
+              store.refresh()
+              let created = store.create(name, urls: favItems)
+              gallery.show(status: "Saved \(favItems.count) favorites as \(created)")
+            }
+          }
         }
         if gallery.isCollection {
           Button("Add Pictures or Movies…") {
@@ -1462,19 +1544,20 @@ private struct GalleryBar: View {
           }
         }
       } label: {
-        Image(systemName: "ellipsis.circle")
+        ScaledSymbol.image("ellipsis.circle", pointSize: sym + 1, weight: .medium)
+          .frame(width: hit, height: hit)
+          .contentShape(Rectangle())
       }
       .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
       .fixedSize()
       .help("More")
     }
-    .controlSize(.small)
     .foregroundStyle(.white)
     .buttonStyle(.borderless)
     .padding(.leading, 78)
-    .padding(.trailing, 10)
-    .frame(height: 38)
+    .padding(.trailing, 12)
+    .frame(height: max(44, (44 * barScale).rounded()))
     .background {
       ZStack {
         LinearGradient(colors: [.black.opacity(0.7), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
@@ -1510,13 +1593,14 @@ private struct GalleryBar: View {
   }
 
   private func icon(_ symbol: String, _ help: String, on: Bool = false, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .frame(width: 24, height: 24)
-        .background(on ? Color.white.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .contentShape(Rectangle())
-    }
-    .help(help)
+    BaristaIconButton(
+      symbol: symbol,
+      active: on,
+      help: help,
+      darkChrome: true,
+      uiScale: Double(barScale),
+      action: action
+    )
   }
 }
 

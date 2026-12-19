@@ -1,0 +1,36 @@
+{
+  "local": {
+    "label": "Local Workstation",
+    "short_label": "Local",
+    "vlm_endpoint": "http://127.0.0.1:1234/v1",
+    "vlm_label": "Local Vision Server"
+  },
+  "remote_nodes": [
+    {
+      "id": "gpu-primary",
+      "ssh": "gpu-box-1",
+      "label": "Primary GPU Node",
+      "short_label": "GPU 1",
+      "os": "windows",
+      "python_candidates": [
+        "D:\\ComfyUI_windows_portable\\python_embeded\\python.exe",
+        "D:\\pytorch_env\\Scripts\\python.exe",
+        "D:\\venvs\\barista-enhance\\Scripts\\python.exe"
+      ],
+      "model_dirs": [
+        "D:\\models\\upscale",
+        "D:\\ComfyUI_windows_portable\\ComfyUI\\models\\upscale_models"
+      ],
+      "gen_image_dirs": [
+        "D:\\models\\hf",
+        "D:\\models\\diffusion",
+        "D:\\ComfyUI_windows_portable\\ComfyUI\\models\\checkpoints"
+      ],
+      "gen_video_dirs": [
+        "D:\\models\\video_gen",
+        "D:\\models\\hf"
+      ],
+      "stage_dir": "D:\\tmp\\barista-enhance"
+    }
+  ]
+}

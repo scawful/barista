@@ -93,20 +93,34 @@ final class SettingsViewTests: XCTestCase {
     settings.viewerScrollZoom = "invalid"
     settings.viewerZoomOutMode = "invalid"
     settings.viewerZoomStep = "invalid"
+    settings.viewerMemoryProfile = "invalid"
+    settings.viewerMaxActiveVideos = -99
     let clamped = settings.clamped
     XCTAssertEqual(clamped.viewerScrollZoom, "normal")
     XCTAssertEqual(clamped.viewerZoomOutMode, "shrink")
     XCTAssertEqual(clamped.viewerZoomStep, "subtle")
+    XCTAssertEqual(clamped.viewerMemoryProfile, "high")
+    XCTAssertEqual(clamped.viewerMaxActiveVideos, -1)
     XCTAssertTrue(clamped.viewerResizeWindowOnZoom)
+    XCTAssertTrue(clamped.viewerPriorityBoost)
+    XCTAssertTrue(clamped.viewerAllowFullHeight)
 
     settings.viewerScrollZoom = "off"
     settings.viewerZoomOutMode = "fit"
     settings.viewerZoomStep = "medium"
+    settings.viewerMemoryProfile = "maximum"
+    settings.viewerMaxActiveVideos = 64
+    settings.viewerPriorityBoost = false
+    settings.viewerAllowFullHeight = false
     settings.viewerResizeWindowOnZoom = false
     let valid = settings.clamped
     XCTAssertEqual(valid.viewerScrollZoom, "off")
     XCTAssertEqual(valid.viewerZoomOutMode, "fit")
     XCTAssertEqual(valid.viewerZoomStep, "medium")
+    XCTAssertEqual(valid.viewerMemoryProfile, "maximum")
+    XCTAssertEqual(valid.viewerMaxActiveVideos, 64)
+    XCTAssertFalse(valid.viewerPriorityBoost)
+    XCTAssertFalse(valid.viewerAllowFullHeight)
     XCTAssertFalse(valid.viewerResizeWindowOnZoom)
 
     let store = DockStore(passive: true)
@@ -206,5 +220,25 @@ final class SettingsViewTests: XCTestCase {
     XCTAssertEqual(clampedOnInit.markdownFontSize, 28.0)
     XCTAssertEqual(clampedOnInit.codeFontSize, 9.0)
     XCTAssertEqual(clampedOnInit.listFontSize, 20.0)
+  }
+
+  func testSuiteBackgroundPolicyAndDoubleClickSettingsClamping() {
+    var settings = DockSettings()
+    XCTAssertEqual(settings.viewerBackgroundPolicy, "smart")
+    XCTAssertTrue(settings.viewerFreeResizeVideos)
+    XCTAssertTrue(settings.viewerFillMultiTiles)
+    XCTAssertEqual(settings.filesDoubleClickMode, "default")
+
+    settings.viewerBackgroundPolicy = "invalid"
+    settings.filesDoubleClickMode = "bogus"
+    let clamped = settings.clamped()
+    XCTAssertEqual(clamped.viewerBackgroundPolicy, "smart")
+    XCTAssertEqual(clamped.filesDoubleClickMode, "default")
+
+    settings.viewerBackgroundPolicy = "pause_unfocused"
+    settings.filesDoubleClickMode = "last_used"
+    let valid = settings.clamped()
+    XCTAssertEqual(valid.viewerBackgroundPolicy, "pause_unfocused")
+    XCTAssertEqual(valid.filesDoubleClickMode, "last_used")
   }
 }

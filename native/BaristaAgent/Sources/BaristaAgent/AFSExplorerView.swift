@@ -466,14 +466,12 @@ struct AFSExplorerView: View {
       }
     } label: {
       HStack(spacing: scaled(5)) {
-        Image(systemName: "folder.badge.gearshape")
-          .font(.system(size: scaled(11)))
+        ScaledSymbol.image("folder.badge.gearshape", pointSize: scaled(11.5), weight: .medium)
           .foregroundStyle(theme.accent)
         Text(activeName)
           .font(.system(size: scaled(11.5), weight: .medium))
           .lineLimit(1)
-        Image(systemName: "chevron.down")
-          .font(.system(size: scaled(9), weight: .semibold))
+        ScaledSymbol.image("chevron.down", pointSize: scaled(9.5), weight: .semibold)
           .foregroundStyle(.secondary)
       }
       .padding(.horizontal, scaled(9))
@@ -515,7 +513,7 @@ struct AFSExplorerView: View {
     }
     .padding(.horizontal, scaled(8))
     .padding(.vertical, scaled(4))
-    .frame(width: min(240, scaled(185)))
+    .frame(width: scaled(200))
     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
   }
@@ -771,7 +769,7 @@ struct AFSExplorerView: View {
               .font(.system(size: scaled(11), weight: .medium))
           }
           .buttonStyle(.bordered)
-          .controlSize(.mini)
+          .controlSize(.small)
           .help("Mark message done (afs messages ack)")
         }
 
@@ -978,7 +976,7 @@ struct AFSExplorerView: View {
           .listStyle(.plain)
         }
       }
-      .frame(width: min(360, max(250, scaled(300))))
+      .frame(width: max(260, scaled(310)))
       .background(theme.sidebarSurface.opacity(0.55))
 
       Divider()
@@ -1187,7 +1185,7 @@ struct AFSExplorerView: View {
         }
         .padding(scaled(14))
       }
-      .frame(width: min(470, max(320, scaled(390))))
+      .frame(width: max(320, scaled(400)))
       .background(theme.sidebarSurface.opacity(0.45))
 
       Divider()
@@ -1261,11 +1259,11 @@ struct AFSExplorerView: View {
           Label("Reveal", systemImage: "folder")
         }
         .buttonStyle(.bordered)
-        .controlSize(.mini)
+        .controlSize(.small)
 
         if canEditStatus {
           if isBusy {
-            ProgressView().controlSize(.mini)
+            ProgressView().controlSize(.small)
           } else {
             let nextStatus = normalizedStatus == "pending" ? "in_progress" : (normalizedStatus == "in_progress" ? "done" : "pending")
             let nextLabel = nextStatus == "in_progress" ? "Start" : (nextStatus == "done" ? "Done" : "Reopen")
@@ -1273,7 +1271,7 @@ struct AFSExplorerView: View {
               model.updateTaskStatus(task, to: nextStatus)
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
+            .controlSize(.small)
 
             Menu {
               ForEach(AFSContext.statuses.filter { $0 != normalizedStatus }, id: \.self) { status in
@@ -1282,10 +1280,12 @@ struct AFSExplorerView: View {
                 }
               }
             } label: {
-              Image(systemName: "ellipsis.circle")
-                .font(.system(size: scaled(11)))
+              ScaledSymbol.image("ellipsis.circle", pointSize: scaled(13), weight: .medium)
+                .frame(width: max(24, scaled(26)), height: max(24, scaled(26)))
+                .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
           }
         }
@@ -1329,7 +1329,7 @@ struct AFSExplorerView: View {
           Label("Reveal", systemImage: "folder")
         }
         .buttonStyle(.bordered)
-        .controlSize(.mini)
+        .controlSize(.small)
       }
       if !doc.snippet.isEmpty {
         Text(doc.snippet)

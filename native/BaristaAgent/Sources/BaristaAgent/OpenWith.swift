@@ -99,6 +99,83 @@ enum OpenRules {
   }
 }
 
+/// Remembers the last application explicitly used to open each file extension
+/// in private local state (`~/.local/state/barista/last_used_apps.json`) so
+/// double-click can alternate between Default and Last Used.
+enum LastUsedApps {
+  private static let lock = NSLock()
+  private static var cache: [String: String]?
+
+  static var storeURL: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent(".local/state/barista/last_used_apps.json")
+  }
+
+  /// Special sentinel representing Barista's built-in viewer.
+  static let baristaViewerToken = "__barista_viewer__"
+
+  private static func loadLocked(from url: URL = storeURL) -> [String: String] {
+    if let cache, url == storeURL { return cache }
+    let map = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))) ?? [:]
+    if url == storeURL { cache = map }
+    return map
+  }
+
+  private static func saveLocked(_ map: [String: String], to url: URL = storeURL) {
+    if url == storeURL { cache = map }
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    if let data = try? encoder.encode(map) {
+      try? (data + Data("\n".utf8)).write(to: url, options: .atomic)
+    }
+  }
+
+  static func record(app: URL, for file: URL, to url: URL = storeURL) {
+    let ext = file.pathExtension.lowercased()
+    guard !ext.isEmpty else { return }
+    let abbreviated = (app.path as NSString).abbreviatingWithTildeInPath
+    lock.withLock {
+      var map = loadLocked(from: url)
+      map[ext] = abbreviated
+      saveLocked(map, to: url)
+    }
+  }
+
+  static func recordBaristaViewer(for file: URL, to url: URL = storeURL) {
+    let ext = file.pathExtension.lowercased()
+    guard !ext.isEmpty else { return }
+    lock.withLock {
+      var map = loadLocked(from: url)
+      map[ext] = baristaViewerToken
+      saveLocked(map, to: url)
+    }
+  }
+
+  enum Choice: Equatable {
+    case baristaViewer
+    case app(URL)
+  }
+
+  static func lastChoice(for file: URL, from url: URL = storeURL) -> Choice? {
+    let ext = file.pathExtension.lowercased()
+    guard !ext.isEmpty else { return nil }
+    let raw: String? = lock.withLock { loadLocked(from: url)[ext] }
+    guard let raw, !raw.isEmpty else { return nil }
+    if raw == baristaViewerToken { return .baristaViewer }
+    let expanded = (raw as NSString).expandingTildeInPath
+    let appURL = URL(fileURLWithPath: expanded)
+    return FileManager.default.fileExists(atPath: appURL.path) ? .app(appURL) : nil
+  }
+
+  static func clear(at url: URL = storeURL) {
+    lock.withLock {
+      if url == storeURL { cache = [:] }
+      try? FileManager.default.removeItem(at: url)
+    }
+  }
+}
+
 /// The system's default apps, as Finder's Open With and Get Info show them.
 enum DefaultApps {
   /// The apps that open `file`, its default first, then the editors Barista
@@ -137,6 +214,12 @@ enum DefaultApps {
 
   /// What opening `file` in Barista Files uses, in words.
   static func opener(for file: URL, in rules: [OpenRule] = OpenRules.load()) -> String {
+    if ViewerPreferences.shared.doubleClickMode == .lastUsed, let last = LastUsedApps.lastChoice(for: file) {
+      switch last {
+      case .baristaViewer: return "Barista Viewer (last used)"
+      case .app(let app): return "\(name(app)) (last used)"
+      }
+    }
     let rule = OpenRules.rule(for: file, in: rules)
     if let rule, let app = rule.availableApp {
       let scope = rule.folderPath.map { " in \(DisplayNames.name(of: URL(fileURLWithPath: $0)))" } ?? ""
@@ -176,6 +259,7 @@ extension BrowserState {
       problem = "“\(DefaultApps.name(app))” is unavailable. Reconnect it or choose another app in Open With."
       return
     }
+    LastUsedApps.record(app: app, for: file)
     launch(file, app) { [weak self] error in
       guard let error else { return }
       DispatchQueue.main.async {
@@ -205,6 +289,7 @@ struct OpenWithMenu: View {
         Button("\(DefaultApps.name(chosen)) (Barista)") { state.openDocument(url, with: chosen) }
       } else if ViewerKind.readable(url) != nil {
         Button("Barista Viewer") {
+          LastUsedApps.recordBaristaViewer(for: url)
           if !ViewerController.shared.open(url) { state.problem = "Can’t read “\(url.lastPathComponent)”." }
         }
       }
@@ -216,6 +301,11 @@ struct OpenWithMenu: View {
         Button(DefaultApps.name(app)) { state.openDocument(url, with: app) }
       }
       Divider()
+      Divider()
+      let mode = ViewerPreferences.shared.doubleClickMode
+      Button(mode == .defaultApp ? "Double-Click: Default App (Switch to Last Used)" : "Double-Click: Last Used App (Switch to Default)") {
+        ViewerPreferences.shared.toggleDoubleClickMode()
+      }
       ChangeAppMenu(file: url, folder: state.location, apps: apps, rule: rule) { state.problem = $0 }
     }
   }

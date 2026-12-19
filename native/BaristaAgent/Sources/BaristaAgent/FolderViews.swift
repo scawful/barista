@@ -1,17 +1,29 @@
 import Foundation
 
 /// How a folder is drawn. A field left out falls through to the next
-/// source: Barista's choice for the folder, then Finder's, then the defaults.
+/// source: Barista's choice for the folder, then Finder's `.DS_Store` (when enabled),
+/// then Barista's user defaults, then `.fallback`.
 struct FolderView: Codable, Equatable {
   var layout: BrowserLayout?
   var sortKey: FileSortKey?
   var ascending: Bool?
   var iconSize: Double?
+  var foldersFirst: Bool?
+  var kindFilter: BrowserKindFilter?
+  var showHidden: Bool?
 
-  /// Up to Finder's largest; the steps grow with the icons, so ⌘= crosses
+  /// Up to Finder's largest; the steps grow with the icons, so ⌥⌘= crosses
   /// the range in a dozen presses.
   static let iconSizes: [Double] = [32, 48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512]
-  static let fallback = FolderView(layout: .list, sortKey: .name, ascending: true, iconSize: 64)
+  static let fallback = FolderView(
+    layout: .list,
+    sortKey: .name,
+    ascending: true,
+    iconSize: 80,
+    foldersFirst: true,
+    kindFilter: .all,
+    showHidden: false
+  )
 
   /// Icons come in steps, so a few sizes are drawn and cached, not one per
   /// slider position.
@@ -31,18 +43,40 @@ struct FolderView: Codable, Equatable {
 
   /// `self`, with what it leaves out taken from `other`.
   func filled(from other: FolderView) -> FolderView {
-    FolderView(layout: layout ?? other.layout, sortKey: sortKey ?? other.sortKey,
-               ascending: ascending ?? other.ascending, iconSize: iconSize ?? other.iconSize)
+    FolderView(
+      layout: layout ?? other.layout,
+      sortKey: sortKey ?? other.sortKey,
+      ascending: ascending ?? other.ascending,
+      iconSize: iconSize ?? other.iconSize,
+      foldersFirst: foldersFirst ?? other.foldersFirst,
+      kindFilter: kindFilter ?? other.kindFilter,
+      showHidden: showHidden ?? other.showHidden
+    )
   }
 
-  /// What Finder recorded for a folder: its "Always open in" view, and how
-  /// its icon and list views are arranged.
+  /// What Finder recorded for a folder in `.DS_Store`: its view style, icon/list
+  /// sorting & sizing, text size, grid spacing, calculate-all-sizes, and sidebar hints.
   struct Finder: Equatable {
     var layout: BrowserLayout?
     var icons = FolderView()
     var list = FolderView()
+    var textSize: Double?
+    var gridSpacing: Double?
+    var calculateAllSizes: Bool?
+    var showPreviewHint: Bool?
+    var hasDSStoreData: Bool = false
+
+    private struct CachedEntry {
+      let ownMtime: Date?
+      let parentMtime: Date?
+      let value: Finder
+    }
+
+    private static let cacheLock = NSLock()
+    private static var cache: [String: CachedEntry] = [:]
 
     init(records: [String: DSStore.Value]) {
+      hasDSStoreData = !records.isEmpty
       if case .type(let style) = records["vstl"] {
         switch style {
         case "icnv", "Flwv": layout = .icons
@@ -58,12 +92,45 @@ struct FolderView: Codable, Equatable {
           icons.ascending = key.ascendsByDefault
         }
         if let size = icon["iconSize"] as? Double { icons.iconSize = FolderView.iconSize(size) }
+        else if let sizeNum = icon["iconSize"] as? NSNumber { icons.iconSize = FolderView.iconSize(sizeNum.doubleValue) }
+        if let ts = (icon["textSize"] as? NSNumber)?.doubleValue, ts >= 10 && ts <= 18 { textSize = ts }
+        if let gs = (icon["gridSpacing"] as? NSNumber)?.doubleValue { gridSpacing = gs }
       }
-      if let listed = DSStore.plist(records["lsvP"] ?? records["lsvp"]),
-         let column = listed["sortColumn"] as? String, let key = Self.sortKey(column) {
-        list.sortKey = key
-        list.ascending = Self.column(column, in: listed)?["ascending"] as? Bool ?? key.ascendsByDefault
+      if let listed = DSStore.plist(records["lsvP"] ?? records["lsvp"]) {
+        if let column = listed["sortColumn"] as? String, let key = Self.sortKey(column) {
+          list.sortKey = key
+          list.ascending = Self.column(column, in: listed)?["ascending"] as? Bool ?? key.ascendsByDefault
+        }
+        if let calc = listed["calculateAllSizes"] as? Bool { calculateAllSizes = calc }
+        if textSize == nil, let ts = (listed["textSize"] as? NSNumber)?.doubleValue, ts >= 10 && ts <= 18 {
+          textSize = ts
+        }
       }
+      if let bwsp = DSStore.plist(records["bwsp"]) {
+        if let preview = bwsp["ShowPreviewPane"] as? Bool { showPreviewHint = preview }
+      }
+    }
+
+    /// Fast mtime-cached `.DS_Store` lookup. Avoids re-parsing binary B-trees on revisits.
+    static func readCached(_ folder: URL) -> Finder {
+      let std = folder.standardizedFileURL
+      let path = std.path
+      let fm = FileManager.default
+      let ownStore = std.appendingPathComponent(".DS_Store").path
+      let parentStore = path == "/" ? nil : std.deletingLastPathComponent().appendingPathComponent(".DS_Store").path
+      let ownMtime = (try? fm.attributesOfItem(atPath: ownStore))?[.modificationDate] as? Date
+      let parentMtime = parentStore.flatMap { (try? fm.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
+
+      if let hit = cacheLock.withLock({ cache[path] }),
+         hit.ownMtime == ownMtime && hit.parentMtime == parentMtime {
+        return hit.value
+      }
+      let fresh = read(std)
+      cacheLock.withLock {
+        if cache.count > 1000 { cache.removeAll(keepingCapacity: true) }
+        cache[path] = CachedEntry(ownMtime: ownMtime, parentMtime: parentMtime, value: fresh)
+      }
+      return fresh
     }
 
     /// Finder keeps most folders' settings in the parent's `.DS_Store` under
@@ -134,6 +201,8 @@ final class FolderViews {
 
   private static func key(_ folder: URL) -> String { folder.standardizedFileURL.path }
 
+  var overrideCount: Int { views.count }
+
   func saved(for folder: URL) -> FolderView? { views[Self.key(folder)] }
 
   func update(_ folder: URL, _ change: (inout FolderView) -> Void) {
@@ -144,6 +213,24 @@ final class FolderViews {
     order.removeAll { $0 == key }
     order.append(key)
     while order.count > limit { views[order.removeFirst()] = nil }
+    persist()
+  }
+
+  /// Clears Barista's per-folder override so `folder` inherits Finder `.DS_Store` / defaults cleanly.
+  func reset(for folder: URL) {
+    let key = Self.key(folder)
+    views.removeValue(forKey: key)
+    order.removeAll { $0 == key }
+    persist()
+  }
+
+  func resetAll() {
+    views.removeAll()
+    order.removeAll()
+    persist()
+  }
+
+  private func persist() {
     let saved = order.compactMap { path in views[path].map { Saved(path: path, view: $0) } }
     store.set(try? JSONEncoder().encode(saved), forKey: Self.savedKey)
   }
@@ -160,17 +247,21 @@ final class FolderViews {
   }
 
   /// `folder`'s view in a window showing `current` (nil for a new window).
-  /// The window keeps its layout unless the folder has one of its own, as
-  /// Finder's "Always open in" works; columns stay columns while browsing.
-  /// Sort and icon size are always the folder's.
-  func view(for folder: URL, current: BrowserLayout?, finder: FolderView.Finder?) -> FolderView {
+  /// Priority: Barista per-folder choice → Finder `.DS_Store` (if enabled) → Barista defaults.
+  func view(
+    for folder: URL,
+    current: BrowserLayout?,
+    finder: FolderView.Finder?,
+    inheritDSStore: Bool = true
+  ) -> FolderView {
     let own = saved(for: folder) ?? FolderView()
     let defaults = self.defaults
-    let layout = current == .columns ? .columns : own.layout ?? finder?.layout ?? current ?? defaults.layout ?? .list
+    let effectiveFinder = inheritDSStore ? finder : nil
+    let layout = current == .columns ? .columns : own.layout ?? effectiveFinder?.layout ?? current ?? defaults.layout ?? .list
     var recorded = FolderView()
-    if let finder {
-      recorded = layout == .list ? finder.list : layout == .icons ? finder.icons : FolderView()
-      recorded.iconSize = finder.icons.iconSize
+    if let effectiveFinder {
+      recorded = layout == .list ? effectiveFinder.list : layout == .icons ? effectiveFinder.icons : FolderView()
+      recorded.iconSize = effectiveFinder.icons.iconSize
     }
     var view = own.filled(from: recorded).filled(from: defaults)
     view.layout = layout

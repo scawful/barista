@@ -113,7 +113,8 @@ final class BrowserController {
     }
     state.reload()
     if let screenOrigin {
-      let frame = NSScreen.screens.first { $0.frame.contains(screenOrigin) }?.visibleFrame ?? NSScreen.main?.visibleFrame
+      let screen = NSScreen.screens.first { $0.frame.contains(screenOrigin) } ?? NSScreen.main
+      let frame = ViewerPreferences.shared.allowFullHeight ? screen?.frame : screen?.visibleFrame
       var origin = NSPoint(x: screenOrigin.x - 140, y: screenOrigin.y - window.frame.height + 24)
       if let visible = frame {
         origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - window.frame.width))
@@ -142,8 +143,10 @@ final class BrowserController {
         self.keyMonitor = nil
       }
       AgentWindows.closed(closing)
+      PerformanceController.shared.refreshActivity()
     }
     present(window)
+    PerformanceController.shared.refreshActivity()
   }
 
   private func persistPrimaryTabs() {
@@ -151,21 +154,31 @@ final class BrowserController {
     FileMetadataStore.shared.saveTabs(state.serializedTabs())
   }
 
-  /// The front browser as it was left, or a new one restoring saved tabs (or Home).
+  /// The front browser as it was left, or a new one honoring Startup Mode & Startup Folder.
   func show() {
     if !FilesApp.isStandalone, let app = FilesApp.installedURL {
-      // Reopening the app shows its front window, or Home.
+      // Reopening the app shows its front window, or opens the configured startup surface.
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = true
       NSWorkspace.shared.openApplication(at: app, configuration: configuration)
       return
     }
     guard let window = windows.last(where: { $0.isVisible }) ?? windows.last else {
-      let home = FileManager.default.homeDirectoryForCurrentUser
-      if let restored = BrowserState.restoredTabs(fallback: home) {
-        openWindow(state: BrowserState(tabs: restored))
-      } else {
-        open(home)
+      let prefs = SidebarPreferences.shared
+      let startup = prefs.startupFolderURL
+      switch prefs.startupMode {
+      case .restoreSession:
+        if let restored = BrowserState.restoredTabs(fallback: startup) {
+          openWindow(state: BrowserState(tabs: restored))
+        } else {
+          open(startup)
+        }
+      case .startupFolder:
+        open(startup)
+      case .aiMediaLab:
+        openWindow(state: BrowserState(tabs: BrowserTabs(destination: .studio, fallbackFolder: startup)))
+      case .agentHub:
+        openWindow(state: BrowserState(tabs: BrowserTabs(destination: .hub, fallbackFolder: startup)))
       }
       return
     }
@@ -214,6 +227,16 @@ final class BrowserController {
     present(window)
   }
 
+  /// AI Media Studio in the front browser, or a new one.
+  func showStudio() {
+    if FilesApp.forward(FilesApp.request("studio")) { return }
+    if windows.isEmpty { open(FileManager.default.homeDirectoryForCurrentUser) }
+    guard let window = windows.last(where: { $0.isVisible }) ?? windows.last,
+          let state = states[ObjectIdentifier(window)] else { return }
+    state.openStudioTab()
+    present(window)
+  }
+
   /// The browser window frontmost under `screenPoint`, if any.
   func browser(at screenPoint: NSPoint) -> (window: NSWindow, state: BrowserState)? {
     let number = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0)
@@ -256,16 +279,19 @@ final class BrowserController {
         return nil
       }
       switch (flags, event.keyCode, key) {
-      case ([], 53, _) where (state.hubShown || state.infraShown || state.afsShown) && !typing:
+      case ([], 53, _) where (state.hubShown || state.infraShown || state.afsShown || state.studioShown) && !typing:
         if state.hubShown { state.hubShown = false }
         if state.infraShown { state.infraShown = false }
         if state.afsShown { state.afsShown = false }
+        if state.studioShown { state.studioShown = false }
       case (.command, _, "r") where state.hubShown && !typing:
         HubModel.shared.refresh(force: true)
       case (.command, _, "r") where state.afsShown && !typing:
         Task { @MainActor in AFSExplorerModel.shared.refresh(force: true) }
+      case (.command, _, "r") where state.studioShown && !typing:
+        AIMediaLibraryStore.shared.refresh()
       // Virtual dashboard is active: never let file-listing or file-mutation keys hit hidden rows behind it.
-      case _ where (state.hubShown || state.infraShown || state.afsShown) && !typing
+      case _ where (state.hubShown || state.infraShown || state.afsShown || state.studioShown) && !typing
         && (flags.isEmpty && ([36, 49, 51, 76, 115, 116, 119, 121, 123, 124, 125, 126].contains(event.keyCode) || Self.typesToSelect(key))
             || flags == .shift && Self.typesToSelect(key)
             || flags == .command && ([51, 125].contains(event.keyCode) || ["a", "c", "d", "e", "i", "o", "r", "v", "y"].contains(key))
@@ -284,8 +310,15 @@ final class BrowserController {
       case ([.command, .shift], _, "v"), ([.command, .shift], _, "V"): state.showViewBar.toggle()
       case (.command, _, "b") where !typing: state.toggleStarSelectionOrCurrent()
       case (.command, _, "w"): state.closeTab(state.tabs.selectedID)
-      case ([.command, .option, .shift], _, "d"), ([.command, .option, .shift], _, "D"): state.deduping = true
-      case (.command, _, "n"): self.open(state.tabs.selected.location, newWindow: true)
+      case ([.command, .option, .shift], _, "d"), ([.command, .option, .shift], _, "D"): state.storageSheetFolder = state.location
+      case (.command, _, "n"):
+        let target: URL
+        switch SidebarPreferences.shared.newWindowMode {
+        case .startupFolder: target = SidebarPreferences.shared.startupFolderURL
+        case .currentFolder: target = state.tabs.selected.location
+        case .home: target = FileManager.default.homeDirectoryForCurrentUser
+        }
+        self.open(target, newWindow: true)
       case (.command, _, "["): state.back()
       case (.command, _, "]"): state.forward()
       case (.command, _, "f"): state.focusSearch += 1
@@ -303,6 +336,7 @@ final class BrowserController {
         state.hubShown = false
         state.infraShown = false
         state.afsShown = false
+        state.studioShown = false
         state.layout = BrowserLayout.allCases[Int(key)! - 1]
       case (.command, 126, _): state.up()
       case (.command, 125, _), (.command, _, "o"): state.openSelection()
@@ -321,6 +355,7 @@ final class BrowserController {
       case ([.command, .shift], _, "n"), ([.command, .shift], _, "N"): state.newFolder()
       case (.command, _, "k"), ([.command, .shift], _, "g"), ([.command, .shift], _, "G"): state.jumping = true
       case ([.command, .shift], _, "e"), ([.command, .shift], _, "E"): state.toggleAFS()
+      case ([.command, .shift], _, "m"), ([.command, .shift], _, "M"): state.toggleStudio()
       case ([.command, .shift], _, "i"), ([.command, .shift], _, "I"): state.toggleInfra()
       case ([.command, .shift], _, "j"), ([.command, .shift], _, "J"): state.toggleHub()
       case (.command, _, "i") where !typing: state.getInfo()
@@ -348,14 +383,15 @@ final class BrowserController {
         state.stepIconSize(1)
       case ([.command, .option], _, "-"), ([.command, .option], 78, _):
         state.stepIconSize(-1)
-      case ([.command, .option], _, "0") where state.layout.showsIcons && !state.boardShown && !state.hubShown && !state.infraShown && !state.afsShown,
-           ([.command, .option], 82, _) where state.layout.showsIcons && !state.boardShown && !state.hubShown && !state.infraShown && !state.afsShown:
+      case ([.command, .option], _, "0") where state.layout.showsIcons && !state.boardShown && !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown,
+           ([.command, .option], 82, _) where state.layout.showsIcons && !state.boardShown && !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown:
         state.resetIconSize()
       case ([.command, .option], _, "0") where state.workspace != nil,
            ([.command, .option], 82, _) where state.workspace != nil:
         state.hubShown = false
         state.infraShown = false
         state.afsShown = false
+        state.studioShown = false
         state.showBoard.toggle()
       case ([.command, .option], _, "0"), ([.command, .option], 82, _):
         NSSound.beep()
@@ -429,12 +465,13 @@ final class BrowserController {
         $0.hubShown = false
         $0.infraShown = false
         $0.afsShown = false
+        $0.studioShown = false
         $0.layout = layout
       })
     }
     view.addItem(.separator())
     let iconSizeEnabled: (BrowserState) -> Bool = {
-      $0.layout.showsIcons && !$0.boardShown && !$0.hubShown && !$0.infraShown && !$0.afsShown
+      $0.layout.showsIcons && !$0.boardShown && !$0.hubShown && !$0.infraShown && !$0.afsShown && !$0.studioShown
     }
     view.addItem(item("Larger Icons", "=", [.command, .option], enabled: iconSizeEnabled) { $0.stepIconSize(1) })
     view.addItem(item("Smaller Icons", "-", [.command, .option], enabled: iconSizeEnabled) { $0.stepIconSize(-1) })
@@ -469,6 +506,7 @@ final class BrowserController {
     go.addItem(item("Go to Folder…", "g", [.command, .shift]) { $0.jumping = true })
     go.addItem(item("Infra & Trainings", "i", [.command, .shift]) { $0.toggleInfra() })
     go.addItem(item("AFS Explorer", "e", [.command, .shift]) { $0.toggleAFS() })
+    go.addItem(item("AI Media Studio", "m", [.command, .shift]) { $0.toggleStudio() })
     go.addItem(item("Agent Hub", "j", [.command, .shift]) { $0.toggleHub() })
     go.addItem(.separator())
     go.addItem(item("New Tab", "t") { $0.newTab(at: $0.location) })
@@ -476,6 +514,10 @@ final class BrowserController {
                       enabled: { !$0.tabs.recentlyClosed.isEmpty }) { $0.reopenClosedTab() })
     go.addItem(item("Star / Unstar Selection", "b", .command) { $0.toggleStarSelectionOrCurrent() })
     go.addItem(item("New Folder with Selection", "n", [.command, .control]) { $0.newFolderWithSelection() })
+    go.addItem(.separator())
+    go.addItem(item("Toggle Double-Click: Default / Last Used", "d", [.command, .option]) { _ in
+      ViewerPreferences.shared.toggleDoubleClickMode()
+    })
     // Rebind shared View Zoom items so Barista Files zooms its UI while Viewer keeps picture zoom.
     if let existingView = main.item(withTitle: "View")?.submenu {
       for entry in existingView.items {
@@ -651,6 +693,17 @@ final class BrowserState: ObservableObject {
       }
     }
   }
+  /// AI Media Studio in place of the listing, kept in sync with `tabs.selected.destination`.
+  @Published var studioShown = false {
+    didSet {
+      guard !syncingDestination, studioShown != oldValue else { return }
+      if studioShown {
+        navigateCurrentTab(to: .studio)
+      } else if tabs.selected.destination == .studio {
+        leaveVirtualTab()
+      }
+    }
+  }
   /// SQLite-backed Smart View (`Starred`, `Recent`, `Annotated`), kept in sync with `tabs.selected.destination`.
   @Published var smartView: BrowserSmartView? = nil {
     didSet {
@@ -689,13 +742,14 @@ final class BrowserState: ObservableObject {
   @Published var layout = BrowserLayout.list {
     didSet {
       guard !applyingView else { return }
-      if hubShown || infraShown || afsShown {
+      if hubShown || infraShown || afsShown || studioShown {
         syncingDestination = true
         hubShown = false
         infraShown = false
         afsShown = false
+        studioShown = false
         syncingDestination = false
-        if tabs.selected.destination == .hub || tabs.selected.destination == .infra || tabs.selected.destination == .afs {
+        if tabs.selected.destination == .hub || tabs.selected.destination == .infra || tabs.selected.destination == .afs || tabs.selected.destination == .studio {
           tabs.navigate(to: .folder(tabs.selected.location))
           reload()
         }
@@ -755,6 +809,21 @@ final class BrowserState: ObservableObject {
   @Published private(set) var scrollTarget: URL?
   /// What Get Info is showing; empty when it's closed.
   @Published var inspecting: [URL] = []
+  /// Active password-protection sheet for locking or removing a FolderVault.
+  @Published var vaultSheetAction: FolderVaultSheet.Action?
+  /// Active Storage & True Duplicates sheet target folder.
+  @Published var storageSheetFolder: URL?
+  private static var lastSidebarRefreshAt: Date = .distantPast
+
+  /// Refreshes sidebar mounts, favorites, and collections at most once per 3s off the hot click path.
+  static func refreshSidebarMonitorsIfStale(force: Bool = false) {
+    let now = Date()
+    guard force || now.timeIntervalSince(lastSidebarRefreshAt) >= 3.0 else { return }
+    lastSidebarRefreshAt = now
+    VolumeMonitor.shared.refresh()
+    PlacesMonitor.shared.refresh()
+    CollectionStore.shared.refresh()
+  }
   /// Enabled for real browser windows; false in bare `BrowserState(location:)` tests.
   var tabsPersistenceEnabled = false
   var onTabsChanged: (() -> Void)?
@@ -826,7 +895,7 @@ final class BrowserState: ObservableObject {
     let hidden = self.hidden
 
     switch destination {
-    case .hub, .infra, .afs:
+    case .hub, .infra, .afs, .studio:
       watcher = nil
       loading = false
       git = nil
@@ -834,6 +903,7 @@ final class BrowserState: ObservableObject {
       contextRoot = nil
       workspace = nil
       available = nil
+      Self.refreshSidebarMonitorsIfStale()
       onTitle?(tabs.displayTitle(for: tabs.selected))
       return
 
@@ -887,9 +957,7 @@ final class BrowserState: ObservableObject {
         measured = [:]
         measuredIn = folder.path
       }
-      VolumeMonitor.shared.refresh()
-      PlacesMonitor.shared.refresh()
-      CollectionStore.shared.refresh()
+      Self.refreshSidebarMonitorsIfStale()
       watcher = FileWatcher(url: folder) { [weak self] in self?.scheduleReload() }
       if isDeepSearch { search() }
       let listed = "\(hidden)|\(folder.path)"
@@ -909,7 +977,7 @@ final class BrowserState: ObservableObject {
       DispatchQueue.global(qos: .userInitiated).async {
         let listing = FileListing.load(folder, hidden: hidden)
         let workspace = Workspace.load(folder)
-        let finder = FolderView.Finder.read(folder)
+        let finder = FolderView.Finder.readCached(folder)
         // With the listing, so a folder change draws once, not twice; a
         // network mount's free space waits until after it.
         let local = (try? folder.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal != false
@@ -1041,7 +1109,7 @@ final class BrowserState: ObservableObject {
   private func refreshShown() {
     let base = results ?? FileListing.filtered(entries ?? [], query: query)
     let filtered = kindFilter == .all ? base : base.filter { kindFilter.matches($0) }
-    shown = FileListing.sorted(filtered, by: sortKey, ascending: ascending)
+    shown = FileListing.sorted(filtered, by: sortKey, ascending: ascending, foldersFirst: SidebarPreferences.shared.foldersFirst)
     largestSize = shown.compactMap(\.size).max() ?? 0
   }
 
@@ -1053,15 +1121,50 @@ final class BrowserState: ObservableObject {
       inheritedLayout = viewedFolder == nil ? nil : layout
       viewedFolder = folder.path
     }
-    let view = views.view(for: folder, current: inheritedLayout, finder: Self.finderViews[folder.path])
+    let view = views.view(
+      for: folder,
+      current: inheritedLayout,
+      finder: Self.finderViews[folder.path],
+      inheritDSStore: SidebarPreferences.shared.inheritDSStore
+    )
     let resorts = (view.sortKey ?? sortKey) != sortKey || (view.ascending ?? ascending) != ascending
     applyingView = true
     if let new = view.layout, new != layout { layout = new }
     if let new = view.sortKey, new != sortKey { sortKey = new }
     if let new = view.ascending, new != ascending { ascending = new }
     if let new = view.iconSize, new != iconSize { iconSize = new }
+    if !again, let savedFilter = views.saved(for: folder)?.kindFilter, savedFilter != kindFilter {
+      kindFilter = savedFilter
+    }
     applyingView = false
     if resorts { refreshShown() }
+  }
+
+  /// Resets the current folder's Barista view override so it cleanly inherits Finder's `.DS_Store` or defaults.
+  func resetFolderViewToFinder() {
+    guard !tabs.selected.destination.isVirtual else { return }
+    views.reset(for: location)
+    kindFilter = .all
+    applyView(for: location, again: true)
+  }
+
+  /// Saves the active kind filter & hidden state as a custom Barista view rule for this folder.
+  func saveCustomFilterForCurrentFolder() {
+    guard !tabs.selected.destination.isVirtual else { return }
+    views.update(location) {
+      $0.layout = layout
+      $0.sortKey = sortKey
+      $0.ascending = ascending
+      $0.iconSize = iconSize
+      $0.kindFilter = kindFilter
+      $0.showHidden = hidden
+      $0.foldersFirst = SidebarPreferences.shared.foldersFirst
+    }
+  }
+
+  var currentFolderUsesDSStore: Bool {
+    guard !tabs.selected.destination.isVirtual, SidebarPreferences.shared.inheritDSStore else { return false }
+    return views.saved(for: location) == nil && (Self.finderViews[location.path]?.hasDSStoreData == true)
   }
 
   private func finderRead(_ finder: FolderView.Finder, for folder: URL) {
@@ -1084,7 +1187,7 @@ final class BrowserState: ObservableObject {
 
   /// `steps` of `FolderView.iconSizes` bigger, or smaller when negative; icons only.
   func stepIconSize(_ steps: Int) {
-    guard layout == .icons, !boardShown, !hubShown, !infraShown, !afsShown else { return NSSound.beep() }
+    guard layout == .icons, !boardShown, !hubShown, !infraShown, !afsShown, !studioShown else { return NSSound.beep() }
     let size = FolderView.iconSize(iconSize, steppedBy: steps)
     if size != iconSize { iconSize = size }
   }
@@ -1172,26 +1275,37 @@ final class BrowserState: ObservableObject {
       hubShown = false
       infraShown = false
       afsShown = false
+      studioShown = false
       smartView = nil
     case .hub:
       hubShown = true
       infraShown = false
       afsShown = false
+      studioShown = false
       smartView = nil
     case .infra:
       hubShown = false
       infraShown = true
       afsShown = false
+      studioShown = false
       smartView = nil
     case .afs:
       hubShown = false
       infraShown = false
       afsShown = true
+      studioShown = false
+      smartView = nil
+    case .studio:
+      hubShown = false
+      infraShown = false
+      afsShown = false
+      studioShown = true
       smartView = nil
     case .smart(let view):
       hubShown = false
       infraShown = false
       afsShown = false
+      studioShown = false
       smartView = view
     }
   }
@@ -1257,6 +1371,9 @@ final class BrowserState: ObservableObject {
       case .afs:
         kind = "afs"
         path = ""
+      case .studio:
+        kind = "studio"
+        path = ""
       case .smart(let smart):
         kind = "smart"
         path = smart.rawValue
@@ -1290,6 +1407,8 @@ final class BrowserState: ObservableObject {
         tab = BrowserTab(destination: .infra, fallbackFolder: location, isPinned: record.pinned, customTitle: title)
       case "afs":
         tab = BrowserTab(destination: .afs, fallbackFolder: location, isPinned: record.pinned, customTitle: title)
+      case "studio":
+        tab = BrowserTab(destination: .studio, fallbackFolder: location, isPinned: record.pinned, customTitle: title)
       case "smart":
         tab = BrowserSmartView(rawValue: record.path).map {
           BrowserTab(destination: .smart($0), fallbackFolder: location, isPinned: record.pinned, customTitle: title)
@@ -1357,6 +1476,18 @@ final class BrowserState: ObservableObject {
       if tabs.selected.canNavigateBack { back() } else { afsShown = false }
     } else {
       openAFSTab()
+    }
+  }
+
+  func openStudioTab(inNewTab: Bool = false) {
+    KinoHandoff.open(AIMediaStudioQueue.shared.stagedURLs)
+  }
+
+  func toggleStudio() {
+    if studioShown {
+      if tabs.selected.canNavigateBack { back() } else { studioShown = false }
+    } else {
+      openStudioTab()
     }
   }
 
@@ -1628,9 +1759,21 @@ final class BrowserState: ObservableObject {
       go(to: entry.url)
     } else {
       FileMetadataStore.shared.recordVisit(entry.url)
+      if ViewerPreferences.shared.doubleClickMode == .lastUsed,
+         let last = LastUsedApps.lastChoice(for: entry.url) {
+        switch last {
+        case .baristaViewer:
+          if ViewerController.shared.open(entry.url) { return }
+        case .app(let app):
+          openDocument(entry.url, with: app)
+          return
+        }
+      }
       if let app = OpenRules.app(for: entry.url, in: rules) {
         openDocument(entry.url, with: app)
-      } else if !ViewerController.shared.open(entry.url), !NSWorkspace.shared.open(entry.url) {
+      } else if ViewerController.shared.open(entry.url) {
+        LastUsedApps.recordBaristaViewer(for: entry.url)
+      } else if !NSWorkspace.shared.open(entry.url) {
         problem = "Couldn’t open “\(entry.url.lastPathComponent)”. Choose another app in Open With."
       }
     }
@@ -2135,6 +2278,9 @@ struct BrowserView: View {
   @ObservedObject private var tags = TagCatalog.shared
   @ObservedObject private var hub = HubModel.shared
   @ObservedObject private var metadata = FileMetadataStore.shared
+  @ObservedObject private var vault = FolderVaultStore.shared
+  /// Keeps visited virtual workspaces warm-mounted so mode switching is <16ms instant.
+  @State private var visitedVirtual: Set<String> = []
   /// The collection row files are being dragged over.
   @State private var collectionTarget: String?
   @State private var tabDrag: (id: UUID, translation: CGSize)?
@@ -2151,8 +2297,8 @@ struct BrowserView: View {
   @AppStorage(BrowserSidebarSections.collapsedDefaultsKey, store: BaristaDefaults.shared) private var collapsedSections = ""
   @State private var width: CGFloat = 1000
   static var surface: Color { SidebarPreferences.shared.resolvedTheme.surface }
-  private static let sidebarWidths: ClosedRange<Double> = 140...360
-  private static let previewWidths: ClosedRange<Double> = 200...720
+  private static let sidebarWidths: ClosedRange<Double> = 180...540
+  private static let previewWidths: ClosedRange<Double> = 240...920
 
   var body: some View {
     let theme = sidebarPrefs.resolvedTheme
@@ -2163,14 +2309,14 @@ struct BrowserView: View {
       if tight && (searchRow || !state.query.isEmpty) {
         searchField.padding(.horizontal, sidebarPrefs.scaled(10)).padding(.vertical, sidebarPrefs.scaled(5))
       }
-      if !state.query.isEmpty, !state.hubShown, !state.infraShown, !state.afsShown { scopeBar }
-      if let notice = state.notice, !state.hubShown, !state.infraShown, !state.afsShown { noticeBar(notice) }
+      if !state.query.isEmpty, !state.hubShown, !state.infraShown, !state.afsShown, !state.studioShown { scopeBar }
+      if let notice = state.notice, !state.hubShown, !state.infraShown, !state.afsShown, !state.studioShown { noticeBar(notice) }
       Divider()
       GeometryReader { geometry in
         // A tiled window can be narrow: the panes give way so the list keeps room.
         let total = geometry.size.width
         let side = state.showSidebar ? min(sidebarWidth, total * 0.35) : 0
-        let showingPreview = state.showPreview && !state.hubShown && !state.infraShown && !state.afsShown
+        let showingPreview = state.showPreview && !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown
         let preview = showingPreview ? min(previewWidth, max(160, total - side - 320)) : 0
         HStack(spacing: 0) {
           if state.showSidebar {
@@ -2187,7 +2333,7 @@ struct BrowserView: View {
           }
         }
       }
-      if !state.boardShown, !state.hubShown, !state.infraShown, !state.afsShown, !state.selection.isEmpty { selectionActionBar }
+      if !state.boardShown, !state.hubShown, !state.infraShown, !state.afsShown, !state.studioShown, !state.selection.isEmpty { selectionActionBar }
       Divider()
       statusBar
     }
@@ -2198,16 +2344,71 @@ struct BrowserView: View {
     .background(theme.surface)
     .tint(theme.accent)
     .preferredColorScheme(theme.colorScheme)
+    .baristaScaledUI(sidebarPrefs.uiScale)
+    .overlay(alignment: .bottom) {
+      if sidebarPrefs.showZoomHUD {
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass")
+          Text("UI Zoom \(sidebarPrefs.uiScalePercent)%")
+            .fontWeight(.semibold).monospacedDigit()
+          Text("· ⌘0 to reset")
+            .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+        .padding(.bottom, 34)
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        .allowsHitTesting(false)
+      }
+    }
+    .animation(.easeOut(duration: 0.16), value: sidebarPrefs.showZoomHUD)
     .onChange(of: state.focusSearch) {
       if tight { searchRow = true }
       DispatchQueue.main.async { searchFocused = true }
     }
+    .onChange(of: state.hubShown) { _, shown in if shown { visitedVirtual.insert("hub") } }
+    .onChange(of: state.infraShown) { _, shown in if shown { visitedVirtual.insert("infra") } }
+    .onChange(of: state.afsShown) { _, shown in if shown { visitedVirtual.insert("afs") } }
+    .onChange(of: state.studioShown) { _, shown in if shown { visitedVirtual.insert("studio") } }
     .onAppear {
-      tags.refresh()
-      hub.appeared()
+      BrowserState.refreshSidebarMonitorsIfStale(force: true)
+      if state.hubShown { visitedVirtual.insert("hub") }
+      if state.infraShown { visitedVirtual.insert("infra") }
+      if state.afsShown { visitedVirtual.insert("afs") }
+      if state.studioShown { visitedVirtual.insert("studio") }
+      if state.hubShown {
+        hub.appeared()
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+          tags.refresh()
+          hub.appeared()
+        }
+      }
     }
     .sheet(isPresented: $state.jumping) { JumpView(state: state) }
     .sheet(isPresented: $state.deduping) { DedupeSheetView(state: state) }
+    .sheet(isPresented: Binding(get: { state.storageSheetFolder != nil }, set: { if !$0 { state.storageSheetFolder = nil } })) {
+      if let folder = state.storageSheetFolder {
+        FolderStorageSheet(
+          folder: folder,
+          onRefresh: { state.reload() },
+          onReveal: { url in
+            state.go(to: url.deletingLastPathComponent(), selecting: url)
+          }
+        )
+      }
+    }
+    .sheet(isPresented: Binding(get: { state.vaultSheetAction != nil }, set: { if !$0 { state.vaultSheetAction = nil } })) {
+      if let action = state.vaultSheetAction {
+        FolderVaultSheet(action: action) {
+          state.reload()
+        }
+      }
+    }
     .sheet(isPresented: Binding(get: { !state.inspecting.isEmpty }, set: { if !$0 { state.inspecting = [] } })) {
       GetInfoView(urls: state.inspecting, repo: state.git?.root) { state.inspecting = [] }
     }
@@ -2228,29 +2429,28 @@ struct BrowserView: View {
   static let chromeHeight: CGFloat = 74
 
   static func toolbarHeight(uiScale: Double) -> CGFloat {
-    // Keep 44pt at <= 1.0x so macOS traffic lights stay vertically centered inside fullSizeContentView.
-    max(44, (44 + (uiScale > 1 ? (uiScale - 1) * 16 : 0)).rounded())
+    max(48, (48 * CGFloat(uiScale)).rounded())
   }
 
   static func tabStripHeight(uiScale: Double) -> CGFloat {
-    (30 * CGFloat(uiScale)).rounded()
+    max(34, (36 * CGFloat(uiScale)).rounded())
   }
 
   static func viewBarHeight(uiScale: Double) -> CGFloat {
-    (32 * CGFloat(uiScale)).rounded()
+    max(38, (40 * CGFloat(uiScale)).rounded())
   }
 
-  /// Under this width the search field gets its own row and the view
-  /// picker folds into a menu, so the sidebar button never moves.
-  private var tight: Bool { width < 720 }
+  /// Under this width (scaled by `uiScale`) the search field gets its own row and the view
+  /// picker folds into a menu, so the sidebar button never moves even when zoomed in.
+  private var tight: Bool { width < max(680, 720 * CGFloat(sidebarPrefs.uiScale)) }
 
   /// The toolbar: navigation pinned at the left beside the window buttons,
   /// then the folder, view, sort, and search. A narrow window folds the
   /// right-hand controls before anything slides under the window buttons.
   private var toolbar: some View {
-    let compact = width < 860
-    let tight = self.tight
     let uiScale = sidebarPrefs.uiScale
+    let compact = width < max(820, 880 * CGFloat(uiScale))
+    let tight = self.tight
     let buttonStyle = ChromeButtonStyle.toolbar(uiScale: uiScale)
     let smallChrome = buttonStyle.size
     let symbolSize = buttonStyle.symbol
@@ -2260,7 +2460,7 @@ struct BrowserView: View {
         Button { state.showSidebar.toggle() } label: { Image(systemName: "sidebar.left") }
           .buttonStyle(ChromeButtonStyle.toolbar(uiScale: uiScale, active: state.showSidebar))
           .help("Sidebar (⌥⌘S)")
-        Divider().frame(height: min(22, sidebarPrefs.scaled(16).rounded())).padding(.horizontal, 2)
+        Divider().frame(height: sidebarPrefs.scaled(16).rounded()).padding(.horizontal, 2)
         Button(action: state.back) { Image(systemName: "chevron.left") }
           .disabled(!state.tabs.selected.canGoBack).help("Back (⌘[)")
         Button(action: state.forward) { Image(systemName: "chevron.right") }
@@ -2277,13 +2477,14 @@ struct BrowserView: View {
       Spacer(minLength: 8)
 
       let segment = Binding<BrowserViewSegment?> {
-        if state.hubShown || state.infraShown || state.afsShown { return nil }
+        if state.hubShown || state.infraShown || state.afsShown || state.studioShown { return nil }
         if state.boardShown { return .board }
         return .layout(state.layout)
       } set: { picked in
         state.hubShown = false
         state.infraShown = false
         state.afsShown = false
+        state.studioShown = false
         switch picked {
         case .board: state.showBoard = true
         case .layout(let layout): state.layout = layout
@@ -2303,17 +2504,20 @@ struct BrowserView: View {
             }
             .pickerStyle(.inline)
           } label: {
-            Image(systemName: state.hubShown ? "sparkles"
-                  : (state.infraShown ? "cpu"
-                     : (state.afsShown ? "square.stack.3d.up"
-                        : (state.boardShown ? "checklist" : state.layout.symbol))))
-              .font(.system(size: max(11, min(18, sidebarPrefs.scaled(13).rounded()))))
+            let sym = state.hubShown ? "sparkles"
+              : (state.infraShown ? "cpu"
+                 : (state.afsShown ? "square.stack.3d.up"
+                    : (state.studioShown ? "camera.aperture"
+                       : (state.boardShown ? "checklist" : state.layout.symbol))))
+            ScaledSymbol.image(sym, pointSize: symbolSize)
               .frame(width: smallChrome.width, height: smallChrome.height)
+              .contentShape(Rectangle())
           }
           .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
           .help(state.hubShown ? "Agent Hub"
                 : (state.infraShown ? "Infra & Trainings"
-                   : (state.afsShown ? "AFS Explorer" : "View: \(state.layout.title)")))
+                   : (state.afsShown ? "AFS Explorer"
+                      : (state.studioShown ? "AI Media Studio" : "View: \(state.layout.title)"))))
         } else {
           Picker("View", selection: segment) {
             if state.workspace != nil {
@@ -2348,9 +2552,9 @@ struct BrowserView: View {
           Divider()
           Button(state.ascending ? "Sort Descending" : "Sort Ascending") { state.ascending.toggle() }
         } label: {
-          Image(systemName: "arrow.up.arrow.down")
-            .font(.system(size: max(11, min(18, sidebarPrefs.scaled(13).rounded()))))
+          ScaledSymbol.image("arrow.up.arrow.down", pointSize: symbolSize)
             .frame(width: smallChrome.width, height: smallChrome.height)
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -2367,7 +2571,7 @@ struct BrowserView: View {
             .buttonStyle(ChromeButtonStyle.toolbar(uiScale: uiScale, active: searchRow || !state.query.isEmpty))
             .help("Search (⌘F)")
         } else {
-          searchField.frame(width: min(220, sidebarPrefs.scaled(compact ? 118 : 176).rounded()))
+          searchField.frame(width: min(380, max(160, sidebarPrefs.scaled(compact ? 148 : 210).rounded())))
         }
 
         if !compact {
@@ -2386,19 +2590,47 @@ struct BrowserView: View {
 
         Menu {
           Button("Jump to Folder… (⌘K)") { state.jumping = true }
-          Button("Find Duplicate Files…") { state.deduping = true }
+          Button {
+            state.storageSheetFolder = state.location
+          } label: {
+            Label("Storage & True Duplicates… (⇧⌥⌘D)", systemImage: "internaldrive")
+          }
+          .disabled(state.tabs.selected.destination.isVirtual)
           Button("New Folder (⇧⌘N)") { state.newFolder() }
             .disabled(state.tabs.selected.destination.isVirtual)
           Button("New Tab (⌘T)") { state.newTab(at: state.location) }
           Button("Reopen Closed Tab (⇧⌘T)") { state.reopenClosedTab() }
             .disabled(state.tabs.recentlyClosed.isEmpty)
-          if !state.hubShown && !state.infraShown && !state.afsShown {
+          if !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown {
             let folderStarred = metadata.isStarred(state.location)
             Button(state.selection.isEmpty
                    ? (folderStarred ? "Unstar Current Folder (⌘B)" : "Star Current Folder (⌘B)")
                    : "Star / Unstar Selection (⌘B)") {
               state.toggleStarSelectionOrCurrent()
             }
+            Divider()
+            Button("Set Current Folder as Startup Folder") {
+              sidebarPrefs.setStartupFolder(state.location)
+            }
+            if let existingVault = vault.record(covering: state.location) {
+              if !vault.isLocked(existingVault) {
+                Button("Lock Protected Folder Now") {
+                  vault.lock(existingVault)
+                  state.reload()
+                }
+              }
+              Button("Remove Password Protection…") {
+                state.vaultSheetAction = .remove(existingVault)
+              }
+            } else {
+              Button("Password-Protect Current Folder…") {
+                state.vaultSheetAction = .protect(state.location)
+              }
+            }
+            Divider()
+            Button("Save Filter & View for This Folder") { state.saveCustomFilterForCurrentFolder() }
+            Button("Use This View as Default for All Folders") { state.useAsDefaults() }
+            Button("Reset Folder View to Finder .DS_Store") { state.resetFolderViewToFinder() }
           }
           Divider()
           Toggle("Show Hidden Files", isOn: Binding(get: { state.hidden }, set: { _ in
@@ -2412,6 +2644,10 @@ struct BrowserView: View {
             Button("Zoom In (⌘+)") { sidebarPrefs.stepUIScale(1) }.disabled(!sidebarPrefs.canZoomInUI)
             Button("Zoom Out (⌘-)") { sidebarPrefs.stepUIScale(-1) }.disabled(!sidebarPrefs.canZoomOutUI)
             Button("Actual UI Size (⌘0)") { sidebarPrefs.resetUIScale() }.disabled(sidebarPrefs.uiScale == 1.0)
+            Divider()
+            ForEach(SidebarPreferences.zoomPresets, id: \.label) { preset in
+              Button(preset.label) { sidebarPrefs.uiScale = preset.scale }
+            }
           }
           Menu("Theme (\(sidebarPrefs.themePreset.title))") {
             ForEach(BaristaThemePreset.allCases) { preset in
@@ -2451,9 +2687,9 @@ struct BrowserView: View {
             Button("Window: Float, Tile, Level, Size…") { state.onWindowMenu?() }
           }
         } label: {
-          Image(systemName: "ellipsis.circle")
-            .font(.system(size: symbolSize))
+          ScaledSymbol.image("ellipsis.circle", pointSize: symbolSize)
             .frame(width: smallChrome.width, height: smallChrome.height)
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -2483,13 +2719,13 @@ struct BrowserView: View {
   }
 
   private var searchField: some View {
-    HStack(spacing: sidebarPrefs.scaled(4)) {
+    HStack(spacing: sidebarPrefs.scaled(6)) {
       Image(systemName: "magnifyingglass")
-        .font(.system(size: max(10, min(15, sidebarPrefs.scaled(11)))))
+        .font(.system(size: max(12, sidebarPrefs.scaled(13))))
         .foregroundStyle(.secondary)
       TextField("Search", text: $state.query)
         .textFieldStyle(.plain)
-        .font(.system(size: max(10, min(17, sidebarPrefs.scaled(12)))))
+        .font(.system(size: max(12, sidebarPrefs.scaled(13.5))))
         .focused($searchFocused)
         .onExitCommand {
           state.query = ""
@@ -2498,16 +2734,18 @@ struct BrowserView: View {
       if !state.query.isEmpty {
         Button { state.query = "" } label: {
           Image(systemName: "xmark.circle.fill")
-            .font(.system(size: max(10, min(15, sidebarPrefs.scaled(11)))))
+            .font(.system(size: max(12, sidebarPrefs.scaled(13))))
             .foregroundStyle(.secondary)
+            .frame(width: max(24, sidebarPrefs.scaled(24)), height: max(24, sidebarPrefs.scaled(24)))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
       }
     }
-    .padding(.horizontal, sidebarPrefs.scaled(8))
-    .padding(.vertical, max(3, min(7, sidebarPrefs.scaled(5))))
-    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+    .padding(.horizontal, sidebarPrefs.scaled(10))
+    .frame(minHeight: max(30, sidebarPrefs.scaled(32).rounded()))
+    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.10)))
     .help("Search (⌘F); ⇧⌘F searches file contents; Escape clears")
   }
 
@@ -2555,7 +2793,7 @@ struct BrowserView: View {
     switch tab.destination {
     case .folder(let url):
       return sidebarPrefs.symbol(for: url)
-    case .hub, .infra, .afs, .smart:
+    case .hub, .infra, .afs, .studio, .smart:
       return tab.destination.symbol
     }
   }
@@ -2609,14 +2847,13 @@ struct BrowserView: View {
           .coordinateSpace(name: "tabStrip")
         }
 
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
           Button { state.newTab(at: state.location) } label: {
             Image(systemName: "plus")
-              .font(.system(size: sidebarPrefs.scaled(11), weight: .medium))
           }
-          .buttonStyle(ChromeButtonStyle(size: CGSize(width: sidebarPrefs.scaled(24).rounded(),
-                                                      height: sidebarPrefs.scaled(22).rounded()),
-                                         symbol: sidebarPrefs.scaled(11)))
+          .buttonStyle(ChromeButtonStyle(size: CGSize(width: max(26, sidebarPrefs.scaled(28).rounded()),
+                                                      height: max(24, sidebarPrefs.scaled(26).rounded())),
+                                         symbol: sidebarPrefs.scaled(12.5)))
           .help("New Tab (⌘T)")
 
           Menu {
@@ -2654,9 +2891,9 @@ struct BrowserView: View {
               }
             }
           } label: {
-            Image(systemName: "chevron.down")
-              .font(.system(size: sidebarPrefs.scaled(10), weight: .semibold))
-              .frame(width: sidebarPrefs.scaled(22).rounded(), height: sidebarPrefs.scaled(22).rounded())
+            ScaledSymbol.image("chevron.down", pointSize: sidebarPrefs.scaled(11.5), weight: .semibold)
+              .frame(width: max(26, sidebarPrefs.scaled(28).rounded()), height: max(24, sidebarPrefs.scaled(26).rounded()))
+              .contentShape(Rectangle())
           }
           .menuStyle(.borderlessButton)
           .menuIndicator(.hidden)
@@ -2676,7 +2913,7 @@ struct BrowserView: View {
     let uiScale = sidebarPrefs.uiScale
     let smallStyle = ChromeButtonStyle.small(uiScale: uiScale)
     let pillFont = Font.system(size: sidebarPrefs.scaled(11), weight: .medium)
-    let showsListingControls = !state.hubShown && !state.infraShown && !state.afsShown && !state.boardShown
+    let showsListingControls = !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown && !state.boardShown
     let showKinds = showsListingControls && sidebarPrefs.viewBarShowKindFilters
     let showGit = showsListingControls && sidebarPrefs.viewBarShowGitActions
     let showIcons = showsListingControls && state.layout.showsIcons && sidebarPrefs.viewBarShowIconSizing
@@ -2719,8 +2956,8 @@ struct BrowserView: View {
                 Slider(value: Binding(get: { Double(FolderView.iconStep(of: state.iconSize)) },
                                       set: { state.iconSize = FolderView.iconSizes[Int($0.rounded())] }),
                        in: 0...Double(FolderView.iconSizes.count - 1), step: 1)
-                  .controlSize(.mini)
-                  .frame(width: sidebarPrefs.scaled(92).rounded())
+                  .controlSize(sidebarPrefs.uiScale >= 1.25 ? .regular : .small)
+                  .frame(width: sidebarPrefs.scaled(96).rounded())
                   .help("Icon size: \(Int(state.iconSize)) pt (⌥⌘- and ⌥⌘+, or pinch)")
 
                 Button { state.stepIconSize(1) } label: { Image(systemName: "plus") }
@@ -2784,7 +3021,7 @@ struct BrowserView: View {
                                                symbol: smallStyle.symbol, weight: .medium, flexibleWidth: true))
                 .help("Sort by \(state.sortKey.title) (\(state.ascending ? "Ascending" : "Descending")) — click to reverse")
               }
-            } else if !showsListingControls && !state.hubShown && !state.infraShown && !state.afsShown && sidebarPrefs.viewBarShowQuickToggles {
+            } else if !showsListingControls && !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown && sidebarPrefs.viewBarShowQuickToggles {
               viewBarDivider
               Button { state.showPreview.toggle() } label: {
                 Image(systemName: "sidebar.right")
@@ -2803,9 +3040,9 @@ struct BrowserView: View {
         Menu {
           viewBarCustomizeMenuItems
         } label: {
-          Image(systemName: "slider.horizontal.3")
-            .font(.system(size: smallStyle.symbol))
+          ScaledSymbol.image("slider.horizontal.3", pointSize: smallStyle.symbol, weight: .medium)
             .frame(width: smallStyle.size.width, height: smallStyle.size.height)
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -2856,14 +3093,13 @@ struct BrowserView: View {
           }
         } label: {
           HStack(spacing: sidebarPrefs.scaled(4)) {
-            Image(systemName: "arrow.triangle.branch")
-              .font(.system(size: sidebarPrefs.scaled(10)))
+            ScaledSymbol.image("arrow.triangle.branch", pointSize: sidebarPrefs.scaled(11), weight: .medium)
             Text(label)
-              .font(.system(size: sidebarPrefs.scaled(11), weight: .medium))
+              .font(.system(size: sidebarPrefs.scaled(11.5), weight: .medium))
               .lineLimit(1)
           }
-          .padding(.horizontal, sidebarPrefs.scaled(7))
-          .padding(.vertical, max(2, sidebarPrefs.scaled(3)))
+          .padding(.horizontal, sidebarPrefs.scaled(8))
+          .padding(.vertical, max(3, sidebarPrefs.scaled(4)))
           .foregroundStyle(count > 0 ? Color.orange : sidebarPrefs.resolvedTheme.accent)
           .background(Color.primary.opacity(0.06), in: Capsule())
         }
@@ -2950,12 +3186,14 @@ struct BrowserView: View {
           .font(.system(size: sidebarPrefs.scaled(8)))
           .foregroundStyle(selected ? theme.accent : Color.secondary.opacity(0.75))
       } else if state.tabs.tabs.count > 1 && (selected || hovered) {
+        let closeSize = max(20, sidebarPrefs.scaled(20).rounded())
         Button { state.closeTab(tab.id) } label: {
           Image(systemName: "xmark")
-            .font(.system(size: sidebarPrefs.scaled(9), weight: .semibold))
+            .font(.system(size: sidebarPrefs.scaled(10), weight: .semibold))
             .foregroundStyle(.secondary)
-            .frame(width: sidebarPrefs.scaled(14).rounded(), height: sidebarPrefs.scaled(14).rounded())
-            .background(hovered ? Color.primary.opacity(0.08) : .clear, in: Circle())
+            .frame(width: closeSize, height: closeSize)
+            .background(hovered ? Color.primary.opacity(0.10) : .clear, in: Circle())
+            .contentShape(Circle())
         }
         .buttonStyle(.borderless)
       }
@@ -3042,7 +3280,7 @@ struct BrowserView: View {
   }
 
   private func tabDragGesture(tab: BrowserTab) -> some Gesture {
-    DragGesture(minimumDistance: 6, coordinateSpace: .named("tabStrip"))
+    DragGesture(minimumDistance: 10, coordinateSpace: .named("tabStrip"))
       .onChanged { value in
         guard tornOut == nil else { return }
         // Off the strip, the tab comes loose and AppKit carries it from here.
@@ -3136,6 +3374,7 @@ struct BrowserView: View {
       agentChatRow
       InfraSidebarRowHost(state: state)
       AFSSidebarRowHost(state: state) { fontSizeMenu }
+      StudioSidebarRowHost(state: state) { fontSizeMenu }
       Section(isExpanded: expanded("Smart")) {
         smartRow(.starred, count: starredCount, tint: .yellow)
         smartRow(.recent, count: nil, tint: accent)
@@ -3546,18 +3785,29 @@ struct BrowserView: View {
 
   private func placeRow(_ place: Place) -> some View {
     let symbol = sidebarPrefs.symbol(for: place.url)
+    let protectedRec = vault.record(for: place.url)
+    let isVaultLocked = protectedRec.map { vault.isLocked($0) } ?? false
     let active = !state.tabs.selected.destination.isVirtual
       && state.location.resolvingSymlinksInPath().standardizedFileURL.path
       == place.url.resolvingSymlinksInPath().standardizedFileURL.path
-    let iconColor: Color = active ? sidebarPrefs.resolvedTheme.accent
-      : (place.symbol == "icloud" || ICloudSupport.isUbiquitous(place.url)
-         ? .cyan : sidebarPrefs.resolvedTheme.accent.opacity(0.85))
+    let iconColor: Color = isVaultLocked ? .orange
+      : (active ? sidebarPrefs.resolvedTheme.accent
+         : (place.symbol == "icloud" || ICloudSupport.isUbiquitous(place.url)
+            ? .cyan : sidebarPrefs.resolvedTheme.accent.opacity(0.85)))
     return Label {
-      Text(place.name)
-        .lineLimit(1)
-        .fontWeight(active ? .semibold : .regular)
+      HStack(spacing: 4) {
+        Text(place.name)
+          .lineLimit(1)
+          .fontWeight(active ? .semibold : .regular)
+        if protectedRec != nil {
+          Spacer(minLength: 2)
+          Image(systemName: isVaultLocked ? "lock.fill" : "lock.open.fill")
+            .font(.system(size: max(9, sidebarPrefs.scaled(9))))
+            .foregroundStyle(isVaultLocked ? .orange : .mint)
+        }
+      }
     } icon: {
-      Image(systemName: symbol)
+      Image(systemName: isVaultLocked ? "lock.fill" : symbol)
         .foregroundStyle(iconColor)
     }
     .help((place.url.path as NSString).abbreviatingWithTildeInPath + " (⌘-click for new tab)")
@@ -3576,8 +3826,18 @@ struct BrowserView: View {
     .contextMenu {
       Button("Open in New Tab") { state.newTab(at: place.url) }
       Button("Open in New Window") { BrowserController.shared.open(place.url, newWindow: true) }
+      Button("Set as Startup Folder") { sidebarPrefs.setStartupFolder(place.url) }
       Button("Get Info") { state.inspecting = [place.url] }
       Button("Copy Path") { copyText(place.url.path) }
+      Divider()
+      if let rec = protectedRec {
+        if !vault.isLocked(rec) {
+          Button("Lock Folder Now") { vault.lock(rec); state.reload() }
+        }
+        Button("Remove Password Protection…") { state.vaultSheetAction = .remove(rec) }
+      } else {
+        Button("Password-Protect Folder…") { state.vaultSheetAction = .protect(place.url) }
+      }
       Divider()
       iconCustomizationMenu(for: place.url, current: symbol)
       fontSizeMenu
@@ -3633,26 +3893,90 @@ struct BrowserView: View {
 
   @MainActor @ViewBuilder
   private var listing: some View {
-    if state.hubShown {
-      HubView(state: state)
-    } else if state.infraShown {
-      InfraDesktopView { url in state.go(to: url) }
-    } else if state.afsShown {
-      AFSExplorerView { url in state.go(to: url) }
-    } else if state.entries == nil {
-      Text(FileManager.default.fileExists(atPath: state.location.path)
-           ? "Barista can't read this folder. Allow it in System Settings → Privacy & Security → Files and Folders."
-           : "This folder was moved or deleted.")
-        .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else if state.boardShown, let workspace = state.workspace {
-      WorkspaceBoard(state: state, workspace: workspace, drafts: state.workspaceDrafts)
+    let activeVirtual: String? = state.hubShown ? "hub"
+      : (state.infraShown ? "infra"
+         : (state.afsShown ? "afs"
+            : (state.studioShown ? "studio" : nil)))
+
+    ZStack {
+      // Base file / vault layer (hidden cleanly while a virtual workspace is frontmost)
+      if activeVirtual == nil {
+        fileListingLayer
+      }
+
+      // Lazy-retained virtual workspaces: allocated on first visit, kept warm for <16ms switching
+      if visitedVirtual.contains("hub") || activeVirtual == "hub" {
+        HubView(state: state)
+          .opacity(activeVirtual == "hub" ? 1 : 0)
+          .allowsHitTesting(activeVirtual == "hub")
+      }
+      if visitedVirtual.contains("infra") || activeVirtual == "infra" {
+        InfraDesktopView { url in state.go(to: url) }
+          .opacity(activeVirtual == "infra" ? 1 : 0)
+          .allowsHitTesting(activeVirtual == "infra")
+      }
+      if visitedVirtual.contains("afs") || activeVirtual == "afs" {
+        AFSExplorerView { url in state.go(to: url) }
+          .opacity(activeVirtual == "afs" ? 1 : 0)
+          .allowsHitTesting(activeVirtual == "afs")
+      }
+      if visitedVirtual.contains("studio") || activeVirtual == "studio" {
+        AIMediaStudioView { url in state.go(to: url) }
+          .opacity(activeVirtual == "studio" ? 1 : 0)
+          .allowsHitTesting(activeVirtual == "studio")
+      }
+    }
+  }
+
+  @MainActor @ViewBuilder
+  private var fileListingLayer: some View {
+    let coveringVault = state.tabs.selected.destination.isVirtual ? nil : vault.record(covering: state.location)
+    if let rec = coveringVault, vault.isLocked(rec) {
+      LockedFolderGateView(record: rec) {
+        state.reload()
+      }
     } else {
-      switch state.layout {
-      case .list: FileTable(state: state).overlay { emptyNote }
-      case .icons: IconGrid(state: state).overlay { emptyNote }
-      case .columns: ColumnBrowser(state: state)
-      case .gallery: GalleryBrowser(state: state).overlay { emptyNote }
+      VStack(spacing: 0) {
+        if let rec = coveringVault {
+          HStack(spacing: 8) {
+            Image(systemName: "lock.open.fill").foregroundStyle(.mint)
+            Text("Protected Folder Unlocked (\(rec.mode.shortTitle))")
+              .font(.caption.weight(.semibold))
+            Text("· Auto-relock: \(rec.autoRelock.title)")
+              .font(.caption2).foregroundStyle(.secondary)
+            Spacer()
+            Button {
+              vault.lock(rec)
+              state.reload()
+            } label: {
+              Label("Lock Now", systemImage: "lock.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(sidebarPrefs.controlSize)
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .background(Color.mint.opacity(0.10))
+          Divider()
+        }
+
+        if state.entries == nil {
+          Text(FileManager.default.fileExists(atPath: state.location.path)
+               ? "Barista can't read this folder. Allow it in System Settings → Privacy & Security → Files and Folders."
+               : "This folder was moved or deleted.")
+            .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if state.boardShown, let workspace = state.workspace {
+          WorkspaceBoard(state: state, workspace: workspace, drafts: state.workspaceDrafts)
+        } else {
+          switch state.layout {
+          case .list: FileTable(state: state).overlay { emptyNote }
+          case .icons: IconGrid(state: state).overlay { emptyNote }
+          case .columns: ColumnBrowser(state: state)
+          case .gallery: GalleryBrowser(state: state).overlay { emptyNote }
+          }
+        }
       }
     }
   }
@@ -3701,6 +4025,12 @@ struct BrowserView: View {
             ViewerController.shared.openBatch(mediaURLs, title: state.location.lastPathComponent, mode: .free)
           }
           Button("Tiles") { ViewerController.shared.open(mediaURLs) }
+          Button {
+            KinoHandoff.open(mediaURLs)
+          } label: {
+            Label("Open in Kino (\(mediaURLs.count))", systemImage: "film.stack")
+          }
+          .help("Open selected media in standalone Kino studio")
           Menu("Add to Favorites / Group") {
             ForEach(CollectionMenu.names(collections), id: \.self) { name in
               Button(name) {
@@ -3730,9 +4060,9 @@ struct BrowserView: View {
   private var statusBar: some View {
     let uiScale = sidebarPrefs.uiScale
     return HStack(spacing: sidebarPrefs.scaled(6)) {
-      if state.hubShown || state.infraShown || state.afsShown {
-        Label(state.hubShown ? "Agent Hub" : (state.infraShown ? "Infra & Trainings" : "AFS Explorer"),
-              systemImage: state.hubShown ? "sparkles" : (state.infraShown ? "cpu" : "square.stack.3d.up"))
+      if state.hubShown || state.infraShown || state.afsShown || state.studioShown {
+        Label(state.hubShown ? "Agent Hub" : (state.infraShown ? "Infra & Trainings" : (state.afsShown ? "AFS Explorer" : "AI Media Studio")),
+              systemImage: state.hubShown ? "sparkles" : (state.infraShown ? "cpu" : (state.afsShown ? "square.stack.3d.up" : "camera.aperture")))
           .fontWeight(.medium)
       } else if let smart = state.smartView {
         Label(smart == .annotated ? "Smart · Notes" : "Smart · \(smart.title)",
@@ -3750,23 +4080,23 @@ struct BrowserView: View {
         statusDetails(available: false)
       }
       if sidebarPrefs.uiScale != SidebarPreferences.defaultUIScale {
-        ViewBarPillButton(
-          title: "\(sidebarPrefs.uiScalePercent)% ↺",
-          active: true,
-          uiScale: uiScale,
-          monospaced: true,
-          help: "UI Zoom \(sidebarPrefs.uiScalePercent)% — click to reset to 100% (⌘0)"
-        ) {
-          sidebarPrefs.resetUIScale()
+        Button { sidebarPrefs.resetUIScale() } label: {
+          Text("\(sidebarPrefs.uiScalePercent)%")
+            .font(sidebarPrefs.monoFont(11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .frame(minHeight: max(24, sidebarPrefs.scaled(26)))
+            .contentShape(Rectangle())
         }
-        .fixedSize()
+        .buttonStyle(.plain)
+        .help("UI Zoom \(sidebarPrefs.uiScalePercent)% — click or press ⌘0 to reset")
       }
     }
-    .font(.system(size: sidebarPrefs.scaled(11)))
+    .font(.system(size: max(11.5, sidebarPrefs.scaled(12))))
     .foregroundStyle(.secondary)
     .lineLimit(1)
-    .padding(.horizontal, sidebarPrefs.scaled(8))
-    .frame(height: sidebarPrefs.scaled(26).rounded())
+    .padding(.horizontal, sidebarPrefs.scaled(10))
+    .frame(height: max(30, sidebarPrefs.scaled(32).rounded()))
   }
 
   private func statusDetails(available: Bool) -> some View {
@@ -3778,6 +4108,8 @@ struct BrowserView: View {
         Text("Cluster & Runs")
       } else if state.afsShown {
         AFSStatusDetailsView()
+      } else if state.studioShown {
+        Text("\(AIMediaLibraryStore.shared.items.count) items · Local AI Studio")
       } else if state.boardShown, let workspace = state.workspace {
         let open = workspace.tasks.filter { $0.state != .done }.count
         Text("\(open) open task\(open == 1 ? "" : "s") · \(workspace.notes.count) notes · \(workspace.ideas.count) ideas")
@@ -3792,13 +4124,13 @@ struct BrowserView: View {
         Text("measuring \(state.sizesPending)")
           .help("Measuring \(state.sizesPending) folder\(state.sizesPending == 1 ? "" : "s")")
       }
-      if !state.boardShown && !state.hubShown && !state.infraShown && !state.afsShown {
+      if !state.boardShown && !state.hubShown && !state.infraShown && !state.afsShown && !state.studioShown {
         Button { state.measuringSizes.toggle() } label: {
           Image(systemName: state.measuringSizes ? "scalemass.fill" : "scalemass")
         }
         .buttonStyle(ChromeButtonStyle(
-          size: CGSize(width: sidebarPrefs.scaled(24).rounded(), height: sidebarPrefs.scaled(22).rounded()),
-          symbol: sidebarPrefs.scaled(12),
+          size: CGSize(width: max(28, sidebarPrefs.scaled(28).rounded()), height: max(26, sidebarPrefs.scaled(26).rounded())),
+          symbol: sidebarPrefs.scaled(13),
           active: state.measuringSizes))
         .help(state.measuringSizes ? "Hide Folder Sizes"
               : "Calculate Sizes: measures every folder shown, so sorting by Size ranks what takes the space")
@@ -3847,7 +4179,7 @@ struct PaneHandle: View {
             hovering = inside
             if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
           }
-          .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+          .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { drag in
               let base = start ?? width
               start = base
@@ -3947,109 +4279,7 @@ private struct PathBar: View {
 /// above, as Finder's title does.
 /// A toolbar or status bar button: a bigger target than a borderless
 /// button's symbol, lit while the pointer is over it.
-struct ChromeButtonStyle: ButtonStyle {
-  var size = CGSize(width: 28, height: 28)
-  var symbol: CGFloat = 14
-  var weight = Font.Weight.regular
-  var active = false
-  var flexibleWidth = false
-
-  /// Small step/toggle buttons in Chrome bars: small symbols, whole-button target.
-  static let small = ChromeButtonStyle(size: CGSize(width: 22, height: 22), symbol: 10, weight: .bold)
-
-  static func small(uiScale: Double, active: Bool = false) -> ChromeButtonStyle {
-    let scale = CGFloat(uiScale)
-    return ChromeButtonStyle(
-      size: CGSize(width: max(18, (22 * scale).rounded()), height: max(18, (22 * scale).rounded())),
-      symbol: max(8.5, (10 * scale).rounded()),
-      weight: .bold,
-      active: active
-    )
-  }
-
-  static func toolbar(uiScale: Double, active: Bool = false) -> ChromeButtonStyle {
-    let scale = CGFloat(uiScale)
-    return ChromeButtonStyle(
-      size: CGSize(width: max(24, min(38, (28 * scale).rounded())),
-                   height: max(24, min(36, (28 * scale).rounded()))),
-      symbol: max(11, min(19, (14 * scale).rounded())),
-      active: active
-    )
-  }
-
-  func makeBody(configuration: Configuration) -> some View {
-    Chrome(configuration: configuration, size: size, symbol: symbol, weight: weight,
-           active: active, flexibleWidth: flexibleWidth)
-  }
-
-  private struct Chrome: View {
-    let configuration: ButtonStyleConfiguration
-    let size: CGSize
-    let symbol: CGFloat
-    let weight: Font.Weight
-    let active: Bool
-    let flexibleWidth: Bool
-    @Environment(\.isEnabled) private var enabled
-    @State private var hovering = false
-
-    var body: some View {
-      let lit = configuration.isPressed ? 0.16 : active ? 0.14 : hovering && enabled ? 0.08 : 0
-      let fill: Color = active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(lit)
-      let tint: AnyShapeStyle = active ? AnyShapeStyle(Color.accentColor)
-        : (enabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-      configuration.label
-        .font(.system(size: symbol, weight: weight))
-        .foregroundStyle(tint)
-        .frame(width: flexibleWidth ? nil : size.width, height: size.height)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill))
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-    }
-  }
-}
-
-struct ViewBarPillButton: View {
-  let title: String
-  var symbol: String? = nil
-  let active: Bool
-  let uiScale: Double
-  var monospaced = false
-  let help: String
-  let action: () -> Void
-  @State private var hovering = false
-
-  var body: some View {
-    let scale = CGFloat(uiScale)
-    let fontSize = (11 * scale)
-    let baseFont: Font = monospaced
-      ? .system(size: fontSize, weight: active ? .semibold : .medium).monospacedDigit()
-      : .system(size: fontSize, weight: active ? .semibold : .medium)
-    Button(action: action) {
-      HStack(spacing: (3.5 * scale).rounded()) {
-        if let symbol {
-          Image(systemName: symbol)
-            .font(.system(size: (10 * scale)))
-        }
-        if !title.isEmpty {
-          Text(title)
-            .font(baseFont)
-            .lineLimit(1)
-        }
-      }
-      .padding(.horizontal, (7 * scale).rounded())
-      .padding(.vertical, max(2, (3 * scale).rounded()))
-      .foregroundStyle(active ? Color.accentColor : .secondary)
-      .background(
-        Capsule().fill(active ? Color.accentColor.opacity(0.18)
-                       : (hovering ? Color.primary.opacity(0.08) : Color.clear))
-      )
-      .contentShape(Capsule())
-    }
-    .buttonStyle(.plain)
-    .onHover { hovering = $0 }
-    .help(help)
-  }
-}
+// Shared `ChromeButtonStyle` and `ViewBarPillButton` live in `BaristaChrome.swift`.
 
 private struct FolderTitle: View {
   let destination: TabDestination
@@ -4062,7 +4292,7 @@ private struct FolderTitle: View {
 
   private var displayTitle: String {
     switch destination {
-    case .hub, .infra, .afs, .smart:
+    case .hub, .infra, .afs, .studio, .smart:
       return destination.defaultTitle
     case .folder(let url):
       if url.standardizedFileURL.path == ICloudSupport.driveURL.path {
@@ -4073,7 +4303,7 @@ private struct FolderTitle: View {
   }
 
   var body: some View {
-    let fontSize = max(11, min(19, (13.5 * uiScale)))
+    let fontSize = max(12, 13.5 * uiScale)
     let titleFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
     return Menu {
       if destination.isVirtual {
@@ -4088,25 +4318,23 @@ private struct FolderTitle: View {
         }
       }
     } label: {
-      HStack(spacing: 5) {
+      HStack(spacing: max(5, (6 * uiScale).rounded())) {
         if destination.isVirtual {
-          Image(systemName: destination.symbol)
-            .font(.system(size: max(12, min(20, (14 * uiScale).rounded())), weight: .semibold))
+          ScaledSymbol.image(destination.symbol, pointSize: max(13, (14.5 * uiScale).rounded()), weight: .semibold)
             .foregroundStyle(SidebarPreferences.shared.resolvedTheme.accent)
         } else {
-          FileIcon(url: location, points: max(13, min(22, (16 * uiScale).rounded())))
+          FileIcon(url: location, points: max(14, (16.5 * uiScale).rounded()))
         }
         // Measured, because the menu sizes its label to fit and won't truncate it.
         let natural = (displayTitle as NSString).size(withAttributes: [.font: titleFont]).width
         Text(displayTitle).font(Font(titleFont)).lineLimit(1)
           .truncationMode(.middle)
-          .frame(width: min(maxWidth * min(uiScale, 1.25), ceil(natural) + 2), alignment: .leading)
-        Image(systemName: "chevron.down")
-          .font(.system(size: max(8, min(12, 9 * uiScale)), weight: .semibold))
+          .frame(width: min(maxWidth * uiScale, ceil(natural) + 4), alignment: .leading)
+        ScaledSymbol.image("chevron.down", pointSize: max(9, (10 * uiScale).rounded()), weight: .semibold)
           .foregroundStyle(.secondary)
       }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 4)
+      .padding(.horizontal, max(8, (8 * uiScale).rounded()))
+      .padding(.vertical, max(4, (5 * uiScale).rounded()))
       .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
         .fill(hovering ? Color.primary.opacity(0.07) : Color.clear))
       .onHover { hovering = $0 }
@@ -4263,7 +4491,7 @@ private struct FileTable: View {
     let uiScale = CGFloat(sidebarPrefs.uiScale)
     let listFontSize = CGFloat(sidebarPrefs.listFontSize) * uiScale
     let rowFont = Font.system(size: listFontSize)
-    let rowHeight = max(18, (listFontSize * 1.85).rounded())
+    let rowHeight = max(28, (listFontSize * 2.15).rounded())
     return Table(of: FileEntry.self, selection: $state.selection, sortOrder: order, columnCustomization: $columns) {
       TableColumn("Name", value: \.name) { entry in
         TableNameCell(state: state, entry: entry, uiScale: uiScale, fontSize: listFontSize)
@@ -4359,7 +4587,7 @@ private struct TableScaleConfigurator: NSViewRepresentable {
         tableView.rowHeight = targetRowHeight
         tableView.tile()
       }
-      let headerSize = min(16, max(9.5, 11.5 * scale))
+      let headerSize = max(10, 11.5 * scale)
       let headerFont = NSFont.systemFont(ofSize: headerSize, weight: .medium)
       var updatedHeader = false
       for column in tableView.tableColumns {
@@ -4425,6 +4653,12 @@ struct EntryMenu: View {
       } else if let single, entries.first?.isEvictedICloud == false {
         OpenWithMenu(state: state, url: single)
       }
+      let mediaItems = sorted.filter { ViewerKind.of($0)?.isMedia == true }
+      if !mediaItems.isEmpty {
+        Button(mediaItems.count > 1 ? "Open \(mediaItems.count) Items in Kino" : "Open in Kino") {
+          KinoHandoff.open(mediaItems)
+        }
+      }
       let mediaURLs = BrowserState.localMediaURLs(entries)
       let evicted = entries.filter(\.isEvictedICloud).map(\.url)
       let inCloud = entries.filter { $0.isInICloud && !$0.isEvictedICloud }.map(\.url)
@@ -4443,6 +4677,11 @@ struct EntryMenu: View {
           }
           Button("Tiles Window") { ViewerController.shared.open(mediaURLs) }
           Button("Separate Windows") { mediaURLs.forEach { _ = ViewerController.shared.open($0) } }
+        }
+      }
+      if mediaURLs.count == 1, let target = mediaURLs.first {
+        Button("AI Enhance & Upscale…") {
+          _ = ViewerController.shared.openAndEnhance(target)
         }
       }
       if !mediaURLs.isEmpty {
@@ -4497,6 +4736,30 @@ struct EntryMenu: View {
           state.compressSelection()
         }
       }
+      if let singleFolder {
+        Divider()
+        if let rec = FolderVaultStore.shared.record(for: singleFolder) {
+          if !FolderVaultStore.shared.isLocked(rec) {
+            Button("Lock Folder Now") {
+              FolderVaultStore.shared.lock(rec)
+              state.reload()
+            }
+          }
+          Button("Remove Password Protection…") {
+            state.vaultSheetAction = .remove(rec)
+          }
+        } else {
+          Button("Password-Protect Folder…") {
+            state.vaultSheetAction = .protect(singleFolder)
+          }
+        }
+        Button("Set as Startup Folder") {
+          SidebarPreferences.shared.setStartupFolder(singleFolder)
+        }
+        Button("Storage & True Duplicates…") {
+          state.storageSheetFolder = singleFolder
+        }
+      }
       Divider()
       ToolButtons(urls: sorted, directory: singleFolder ?? state.location)
       Divider()
@@ -4530,7 +4793,7 @@ struct EntryMenu: View {
   @ViewBuilder
   private var folderMenu: some View {
     Button("New Folder") { state.newFolder() }.keyboardShortcut("n", modifiers: [.command, .shift])
-    Button("Find Duplicate Files…") { state.deduping = true }
+    Button("Storage & True Duplicates…") { state.storageSheetFolder = state.location }
       .keyboardShortcut("d", modifiers: [.command, .option, .shift])
     Button("Paste") { state.paste(move: false) }.disabled(!state.canPaste).keyboardShortcut("v")
     Button("Move Items Here") { state.paste(move: true) }.disabled(!state.canPaste)
@@ -4542,6 +4805,23 @@ struct EntryMenu: View {
         FileMetadataStore.shared.toggleStar(state.location)
       }
       .keyboardShortcut("b")
+      Button("Set as Startup Folder") {
+        SidebarPreferences.shared.setStartupFolder(state.location)
+      }
+      if let rec = FolderVaultStore.shared.record(covering: state.location) {
+        if !FolderVaultStore.shared.isLocked(rec) {
+          Button("Lock Folder Now") {
+            FolderVaultStore.shared.lock(rec)
+            state.reload()
+          }
+        }
+        Button("Remove Password Protection…") { state.vaultSheetAction = .remove(rec) }
+      } else {
+        Button("Password-Protect This Folder…") { state.vaultSheetAction = .protect(state.location) }
+      }
+      Divider()
+      Button("Save Filter & View for This Folder") { state.saveCustomFilterForCurrentFolder() }
+      Button("Reset View to Finder .DS_Store") { state.resetFolderViewToFinder() }
     }
     if state.workspace == nil {
       Button("Make Workspace Here") { state.makeWorkspace() }
@@ -4707,6 +4987,28 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
   private var hoverFlashedAt = Date.distantPast
 
   private var previewed: [URL] { state?.selectedURLs ?? [] }
+
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    guard ViewerPreferences.shared.allowFullHeight,
+          let screen = screen ?? self.screen ?? NSScreen.main else {
+      return super.constrainFrameRect(frameRect, to: screen)
+    }
+    var rect = frameRect
+    let bounds = screen.frame
+    let minVisible: CGFloat = 48
+    if rect.maxY > bounds.maxY {
+      if rect.height <= bounds.height {
+        rect.origin.y = bounds.maxY - rect.height
+      } else {
+        rect.origin.y = bounds.minY
+        rect.size.height = bounds.height
+      }
+    }
+    if rect.minY < bounds.minY - rect.height + minVisible {
+      rect.origin.y = bounds.minY - rect.height + minVisible
+    }
+    return rect
+  }
 
   override func sendEvent(_ event: NSEvent) {
     switch event.type {
@@ -4944,6 +5246,43 @@ private struct AFSSidebarRowHost<FontMenu: View>: View {
   }
 }
 
+private struct StudioSidebarRowHost<FontMenu: View>: View {
+  @ObservedObject var state: BrowserState
+  @ObservedObject private var library = AIMediaLibraryStore.shared
+  @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+  @ViewBuilder let fontSizeMenu: () -> FontMenu
+
+  var body: some View {
+    let count = library.items.count
+    Label {
+      HStack(spacing: sidebarPrefs.scaled(6)) {
+        Text("Kino Studio")
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        if count > 0 {
+          Text("\(count)")
+            .font(.system(size: sidebarPrefs.scaled(10), weight: .semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+      }
+    } icon: {
+      Image(systemName: "film.stack")
+        .foregroundStyle(.orange)
+    }
+    .contentShape(Rectangle())
+    .onTapGesture {
+      KinoHandoff.open([])
+    }
+    .help("Launch standalone Kino AI photo, video & LoRA studio")
+    .contextMenu {
+      Button("Launch Kino") { KinoHandoff.open([]) }
+      Button("Browse Kino Studio Renders") { state.go(to: AIMediaLibraryStore.shared.ensureStudioFolder()) }
+      Divider()
+      fontSizeMenu()
+    }
+  }
+}
+
 private struct AFSSidebarRow<FontMenu: View>: View {
   @ObservedObject var state: BrowserState
   @ObservedObject var explorer: AFSExplorerModel
@@ -5110,6 +5449,26 @@ private struct MiddleClickMonitor: NSViewRepresentable {
       if bounds.contains(local) {
         onMiddleClick?()
       }
+    }
+  }
+}
+
+enum KinoHandoff {
+  static var appURL: URL? {
+    let cand = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Applications/Kino.app")
+    return FileManager.default.fileExists(atPath: cand.path) ? cand : nil
+  }
+
+  static func open(_ urls: [URL]) {
+    let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+    guard let app = appURL else { return }
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = true
+    if valid.isEmpty {
+      NSWorkspace.shared.openApplication(at: app, configuration: cfg)
+    } else {
+      NSWorkspace.shared.open(valid, withApplicationAt: app, configuration: cfg)
     }
   }
 }

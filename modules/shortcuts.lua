@@ -587,6 +587,13 @@ shortcuts.global = {
     symbol = "⌘⌥D"
   },
   {
+    mods = {"cmd", "alt", "shift"},
+    key = "d",
+    action = "toggle_barista_dock",
+    desc = "Toggle Barista / macOS Dock",
+    symbol = "⌘⌥⇧D"
+  },
+  {
     mods = {"cmd", "alt"},
     key = "n",
     action = "capture_task",
@@ -788,6 +795,7 @@ shortcuts.actions = setmetatable({
   -- The arrow keys move through the bar's popups until Esc (barista-agent).
   navigate_menus = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "menus"),
   open_agent_hub = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "hub"),
+  toggle_barista_dock = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "dock", "toggle"),
 
   -- Yabai
   toggle_yabai_shortcuts = script_action(SCRIPTS_DIR .. "/toggle_shortcuts.sh", "toggle"),

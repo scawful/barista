@@ -22,10 +22,11 @@ import QuartzCore
 /// `isLifted`); the canvas never moves within it.
 final class DockScene: ObservableObject {
   struct Input: Equatable {
-    /// Top-level tile ids, left to right: pins, running apps, others,
+    /// Top-level tile ids, left to right: pins, running apps, recent apps, others,
     /// minimized windows, and the system tiles that share the Trash's section.
     var pinned: [String] = []
     var running: [String] = []
+    var recent: [String] = []
     var others: [String] = []
     var minimized: [String] = []
     var system: [String] = []
@@ -54,7 +55,7 @@ final class DockScene: ObservableObject {
         }
         return result
       }
-      return split(pinned) + [running] + split(others) + [minimized, system + trash]
+      return split(pinned) + [running] + (recent.isEmpty ? [] : [recent]) + split(others) + [minimized, system + trash]
     }
   }
 
@@ -145,6 +146,8 @@ final class DockScene: ObservableObject {
   /// When each attention hop began; each tile hops once per reveal.
   private var hops: [String: CFTimeInterval] = [:]
   private var hopped: Set<String> = []
+  /// Launch bounce hops started explicitly when opening an unlaunched app.
+  private var manualHops: Set<String> = []
 
   private var visible = false
   private var revealed = false
@@ -212,6 +215,7 @@ final class DockScene: ObservableObject {
     lastTime = nil
     hops = [:]
     hopped = []
+    manualHops = []
     if isLifted {
       isLifted = false
       onLiftChange(false)
@@ -445,10 +449,19 @@ final class DockScene: ObservableObject {
     return next
   }
 
+  /// Plays a native-style launch hop on `id` when opening an unlaunched app.
+  func bounce(_ id: String) {
+    guard revealed, !reduceMotion else { return }
+    manualHops.insert(id)
+    hops[id] = currentTime()
+    requestFrame()
+  }
+
   /// Starts a hop for each tile newly asking for attention, after the reveal
   /// has landed, and drops finished hops.
   private func updateHops(now: CFTimeInterval, phaseTime: CFTimeInterval) {
-    hops = hops.filter { input.attention.contains($0.key) && now - $0.value < Self.hopDuration }
+    hops = hops.filter { (input.attention.contains($0.key) || manualHops.contains($0.key)) && now - $0.value < Self.hopDuration }
+    manualHops.formIntersection(hops.keys)
     hopped.formIntersection(input.attention)
     guard revealed, !reduceMotion else { return }
     for id in input.attention where !hopped.contains(id) {

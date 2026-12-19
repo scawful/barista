@@ -123,9 +123,16 @@ struct DockSettings: Equatable {
   var revealDelay: Double = 0.5
   var hideDelay: Double = 0.3
   var showRunning = true
+  var showRecentApps = true
   var showTrash = true
   /// Minimized windows get tiles of their own before the Trash, as in the native Dock.
   var showMinimized = true
+  /// Automatically hide and show the dock like macOS's native Dock; false keeps it visible.
+  var autoHide = true
+  /// Read macOS app notification badges (Messages, Mail, Discord, Slack, etc.) via LaunchServices.
+  var showNativeBadges = true
+  /// Draw a macOS-style floating label pill centered above the hovered tile.
+  var showHoverLabels = true
   /// A group opens inline while one of its apps is frontmost.
   var expandActiveGroup = true
   /// Days a shelf item stays before it is cleared.
@@ -218,8 +225,12 @@ extension DockSettings: Codable {
     case revealDelay = "reveal_delay"
     case hideDelay = "hide_delay"
     case showRunning = "show_running"
+    case showRecentApps = "show_recent_apps"
     case showTrash = "show_trash"
     case showMinimized = "show_minimized"
+    case autoHide = "auto_hide"
+    case showNativeBadges = "show_native_badges"
+    case showHoverLabels = "show_hover_labels"
     case expandActiveGroup = "expand_active_group"
     case shelfDays = "shelf_days"
     case filesBrowser = "files_browser"
@@ -251,8 +262,12 @@ extension DockSettings: Codable {
     revealDelay = try container.decodeIfPresent(Double.self, forKey: .revealDelay) ?? defaults.revealDelay
     hideDelay = try container.decodeIfPresent(Double.self, forKey: .hideDelay) ?? defaults.hideDelay
     showRunning = try container.decodeIfPresent(Bool.self, forKey: .showRunning) ?? defaults.showRunning
+    showRecentApps = try container.decodeIfPresent(Bool.self, forKey: .showRecentApps) ?? defaults.showRecentApps
     showTrash = try container.decodeIfPresent(Bool.self, forKey: .showTrash) ?? defaults.showTrash
     showMinimized = try container.decodeIfPresent(Bool.self, forKey: .showMinimized) ?? defaults.showMinimized
+    autoHide = try container.decodeIfPresent(Bool.self, forKey: .autoHide) ?? defaults.autoHide
+    showNativeBadges = try container.decodeIfPresent(Bool.self, forKey: .showNativeBadges) ?? defaults.showNativeBadges
+    showHoverLabels = try container.decodeIfPresent(Bool.self, forKey: .showHoverLabels) ?? defaults.showHoverLabels
     expandActiveGroup = try container.decodeIfPresent(Bool.self, forKey: .expandActiveGroup)
       ?? defaults.expandActiveGroup
     shelfDays = try container.decodeIfPresent(Double.self, forKey: .shelfDays) ?? defaults.shelfDays
@@ -423,6 +438,24 @@ struct DockConfig: Equatable {
     editList(holding: key) { items, index in items[index].hidden = hidden ? true : nil }
   }
 
+  /// Sets a folder stack's sort order (`added`, `name`, or `modified`).
+  mutating func setFolderSort(_ key: String, to sort: DockItem.Sort) {
+    editList(holding: key) { items, index in
+      guard items[index].kind == .folder else { return }
+      items[index].sort = sort
+    }
+  }
+
+  /// Non-destructively appends any apps/folders pinned in macOS's native Dock
+  /// that aren't already anywhere in this config (including inside groups).
+  @discardableResult
+  mutating func mergeFromNativeDock(_ native: DockConfig) -> Int {
+    let before = pinned.count + others.count
+    insert(native.pinned, at: nil, in: .pinned)
+    insert(native.others, at: nil, in: .others)
+    return (pinned.count + others.count) - before
+  }
+
   mutating func dedupe() {
     var seen = Set<String>()
     func unique(_ items: [DockItem]) -> [DockItem] {
@@ -566,13 +599,35 @@ enum DockConfigFile {
     (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
   }
 
-  /// Copies the native Dock's apps and stacks so the Barista dock starts out matching it.
+  /// Copies the native Dock's apps, stacks, Finder tile, and core sizing preferences
+  /// so the Barista dock starts out matching macOS's base Dock.
   static func seedFromNativeDock() -> DockConfig {
     let domain = "com.apple.dock" as CFString
     CFPreferencesAppSynchronize(domain)
     let apps = CFPreferencesCopyAppValue("persistent-apps" as CFString, domain) as? [[String: Any]] ?? []
     let others = CFPreferencesCopyAppValue("persistent-others" as CFString, domain) as? [[String: Any]] ?? []
-    var config = DockConfig(pinned: items(fromNativeTiles: apps), others: items(fromNativeTiles: others))
+    var pinned = items(fromNativeTiles: apps)
+    let finder = DockItem(kind: .app, path: "/System/Library/CoreServices/Finder.app", bundleID: "com.apple.finder")
+    if !pinned.contains(where: { $0.bundleID == "com.apple.finder" }) {
+      pinned.insert(finder, at: 0)
+    }
+    var settings = DockSettings()
+    if let tileSize = CFPreferencesCopyAppValue("tilesize" as CFString, domain) as? Double, tileSize >= 24 {
+      settings.iconSize = tileSize
+    }
+    if let magEnabled = CFPreferencesCopyAppValue("magnification" as CFString, domain) as? Bool {
+      if !magEnabled {
+        settings.magnification = 1.0
+      } else if let large = CFPreferencesCopyAppValue("largesize" as CFString, domain) as? Double,
+                large > settings.iconSize {
+        settings.magnification = large / settings.iconSize
+      }
+    }
+    if let showRecents = CFPreferencesCopyAppValue("show-recents" as CFString, domain) as? Bool {
+      settings.showRecentApps = showRecents
+    }
+    settings = settings.clamped
+    var config = DockConfig(settings: settings, pinned: pinned, others: items(fromNativeTiles: others))
     config.dedupe()
     return config
   }

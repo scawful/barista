@@ -212,8 +212,12 @@ for mode in auto required optional disabled; do
 done
 
 DOCK_LABEL="Dock: macOS"
-[[ ! -f "${BARISTA_AGENT_PLIST:-$HOME/Library/LaunchAgents/dev.barista.agent.plist}" ]] || DOCK_LABEL="Dock: Barista"
-UPDATES+=(--set cc.dock "label=$DOCK_LABEL")
+DOCK_COLOR="0xff74c7ec"
+if [[ -f "${BARISTA_AGENT_PLIST:-$HOME/Library/LaunchAgents/dev.barista.agent.plist}" ]]; then
+  DOCK_LABEL="Dock: Barista"
+  DOCK_COLOR="0xffa6e3a1"
+fi
+UPDATES+=(--set cc.dock "label=$DOCK_LABEL" "icon.color=$DOCK_COLOR")
 
 if [[ "$WM_ENABLED" == "1" && "$LAYOUT_ROWS" == "1" ]]; then
   if [[ "$WM_SKHD_RUNNING" -eq 1 ]]; then

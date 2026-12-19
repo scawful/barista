@@ -561,14 +561,15 @@ function control_center.create_popup_items(sbar, theme, font_string, settings, o
     }, settings_name)
   end
 
+  -- Top-level one-click toggle between Barista Dock and macOS Dock.
   local dock_plist = io.open((os.getenv("HOME") or "") .. "/Library/LaunchAgents/dev.barista.agent.plist", "r")
   if dock_plist then dock_plist:close() end
   add_row("cc.dock", {
     icon = "󱂩",
-    color = tc("SAPPHIRE"),
+    color = dock_plist and tc("GREEN") or tc("SAPPHIRE"),
     label = dock_plist and "Dock: Barista" or "Dock: macOS",
     click_script = close_after(shell_command(config_dir .. "/scripts/barista_agent.sh", "dock toggle")),
-  }, settings_name)
+  })
 
   -- Barista's own controls (formerly the Apple menu's Controls section).
   add_row("cc.barista", {

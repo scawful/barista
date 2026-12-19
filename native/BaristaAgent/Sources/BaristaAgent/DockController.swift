@@ -73,6 +73,7 @@ func makeOverlayPanel(levelOffset: Int = 0, typing: Bool = false) -> NSPanel {
 final class DockHostingView<Content: View>: NSHostingView<Content> {
   var onPointer: ((CGPoint?) -> Void)?
   var onScroll: ((CGFloat) -> Void)?
+  var onMiddleClick: (() -> Void)?
   private var tracking: NSTrackingArea?
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -82,6 +83,14 @@ final class DockHostingView<Content: View>: NSHostingView<Content> {
       onScroll?(event.scrollingDeltaY)
     }
     super.scrollWheel(with: event)
+  }
+
+  override func otherMouseUp(with event: NSEvent) {
+    if event.buttonNumber == 2 {
+      onMiddleClick?()
+      return
+    }
+    super.otherMouseUp(with: event)
   }
 
   override func updateTrackingAreas() {
@@ -163,6 +172,7 @@ final class DockController {
     actions.activate = { [weak self] tile in self?.activate(tile) }
     host.onPointer = { [weak self] point in self?.pointerChanged(point) }
     host.onScroll = { [weak self] deltaY in self?.handleScroll(deltaY) }
+    host.onMiddleClick = { [weak self] in self?.handleMiddleClick() }
     scene.requestFrame = { [weak self] in self?.clock?.start() }
     scene.onLiftChange = { [weak self] _ in
       self?.relayout()
@@ -412,6 +422,29 @@ final class DockController {
       lastScrollAction = now
       popover.close()
       store.showAllWindows(of: tile)
+    }
+  }
+
+  /// Power-user middle-click actions on hovered Dock tiles:
+  /// - Running app → open a New Window
+  /// - Minimized window → close that window
+  /// - Recent app → dismiss from Recents
+  /// - Non-trash folder → open directly in Crate/Finder (bypassing stack popover)
+  private func handleMiddleClick() {
+    guard screen != nil, !menuOpen, !scene.isDragging,
+          let hoveredID = scene.frame.hoveredID,
+          let tile = store.tilesByID[hoveredID],
+          !tile.isSpacer
+    else { return }
+    popover.close()
+    if let window = tile.window {
+      store.close(window)
+    } else if tile.section == .recent {
+      store.removeRecent(tile)
+    } else if tile.item.kind == .app, tile.pid != nil {
+      store.newWindow(tile)
+    } else if tile.item.kind == .folder, tile.section != .trash {
+      store.open(tile)
     }
   }
 

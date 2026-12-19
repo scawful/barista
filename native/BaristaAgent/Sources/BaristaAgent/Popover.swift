@@ -243,7 +243,7 @@ final class PopoverController {
     controls = model
     model.start()
     present(animated: true) { [weak self] arrowX in
-      ControlsPopover(model: model, theme: store.theme, arrowX: arrowX,
+      ControlsPopover(model: model, store: store, theme: store.theme, arrowX: arrowX,
                       focusShortcut: store.settings.focusShortcut,
                       onPane: { pane in
                         NSWorkspace.shared.open(pane.url)

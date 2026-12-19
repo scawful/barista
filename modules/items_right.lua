@@ -365,6 +365,87 @@ local function get_layout(ctx)
     }))
   end
 
+  -- Ambient yabai-wm agent sandbox badge: hidden when 0 leases are active,
+  -- woken instantaneously by `yabai-wm` via `agent_sandbox_update` (zero polling).
+  do
+    local sandbox_script = PLUGIN_DIR .. "/agent_sandbox.sh"
+    local yaya_bin = (os.getenv("HOME") or "") .. "/bin/yaya"
+    table.insert(layout, factory.create_item("agent_sandbox", optional_display_props({
+      position = "left",
+      drawing = false,
+      icon = {
+        string = "󰍹",
+        color = tc("PEACH", "BLUE"),
+        padding_left = 6,
+        padding_right = 4,
+      },
+      label = {
+        string = "0",
+        color = tc("PEACH", "WHITE"),
+        padding_left = 2,
+        padding_right = 8,
+        font = font_small,
+      },
+      update_freq = 0,
+      updates = true,
+      script = hover_env .. shell_quote(sandbox_script),
+      click_script = ui.toggle_then_refresh_async("agent_sandbox", shell_quote(sandbox_script) .. " popup", popup_toggle_options),
+      background = widget_pill({
+        color = theme.BG_SEC_COLR or "0x18313a46",
+        corner_radius = math.max(group_corner_radius, 4),
+        height = widget_height,
+      }),
+      popup = {
+        align = "left",
+        background = popup_background(),
+      },
+    })))
+    table.insert(layout, { action = "subscribe_popup_autoclose", name = "agent_sandbox" })
+    table.insert(layout, { action = "attach_hover", name = "agent_sandbox" })
+    table.insert(layout, {
+      action = "exec",
+      cmd = string.format(
+        "sleep %.1f; %s --subscribe agent_sandbox agent_sandbox_update system_woke",
+        POST_CONFIG_DELAY,
+        SKETCHYBAR_BIN
+      ),
+    })
+
+    local add_sb = popup_items.make_add("agent_sandbox", { hover_script = hover_script_cmd })
+    table.insert(layout, add_sb("agent_sandbox.header", {
+      icon = "",
+      label = "Agent Sandboxes (Peek / Reap)",
+      ["label.font"] = font_string(settings.font.text, settings.font.style_map["Bold"], settings.font.sizes.small),
+      background = { drawing = false },
+    }))
+    for row = 1, 4 do
+      table.insert(layout, add_sb("agent_sandbox.lease." .. row, {
+        drawing = false,
+        icon = "󰍹",
+        label = "",
+        ["label.font"] = font_small,
+      }))
+    end
+    table.insert(layout, add_sb("agent_sandbox.sep", {
+      icon = "",
+      label = "──────────────",
+      ["label.color"] = "0x40cdd6f4",
+      background = { drawing = false },
+    }))
+    table.insert(layout, add_sb("agent_sandbox.gc", {
+      icon = "󰃢",
+      label = "GC Stale Leases",
+      ["label.font"] = font_small,
+      click_script = close_popup_after("agent_sandbox", shell_quote(yaya_bin) .. " sandbox gc >/dev/null 2>&1"),
+    }))
+    table.insert(layout, add_sb("agent_sandbox.reap_all", {
+      icon = "󰅖",
+      label = "Reap All Sandboxes",
+      ["label.font"] = font_small,
+      click_script = close_popup_after("agent_sandbox", shell_quote(yaya_bin) .. " sandbox reap-all >/dev/null 2>&1"),
+    }))
+  end
+
   -- AFS approvals badge: agent-gate requests waiting for a human.
   -- The plugin hides the item while nothing is pending, so seeing it at all
   -- is the notification. Rows open bin/afs-approvals-review in a terminal;

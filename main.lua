@@ -631,6 +631,7 @@ for _, event_name in ipairs({
   "display_removed",
   "task_state_changed",
   "afs_approvals_changed",
+  "agent_sandbox_update",
 }) do
   sbar.add("event", event_name)
 end

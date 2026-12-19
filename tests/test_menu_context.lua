@@ -67,7 +67,9 @@ run_test("menu: legacy fallback omits Barista Files and Kino on work profiles an
   local captured = nil
   local tmp_root = string.format("%s/barista_menu_context_%d", os.getenv("TMPDIR") or "/tmp", math.random(100000, 999999))
   local kino_app = tmp_root .. "/Kino.app"
-  os.execute(string.format("mkdir -p %q", kino_app))
+  local crate_app = tmp_root .. "/Crate.app"
+  local prism_app = tmp_root .. "/Prism.app"
+  os.execute(string.format("mkdir -p %q %q %q", kino_app, crate_app, prism_app))
 
   package.loaded.apple_menu_enhanced = nil
   package.preload.apple_menu_enhanced = function()
@@ -93,6 +95,8 @@ run_test("menu: legacy fallback omits Barista Files and Kino on work profiles an
       paths = {
         apple_launcher = "/tmp/open_control_panel.sh",
         kino_app = kino_app,
+        crate_app = crate_app,
+        prism_app = prism_app,
       },
       scripts = { yabai_control = "/tmp/scripts/yabai_control.sh" },
       subscribe_popup_autoclose = function() end,
@@ -118,11 +122,15 @@ run_test("menu: legacy fallback omits Barista Files and Kino on work profiles an
   local ok_run, run_err = pcall(function()
     local work = render_for({ profile = "work" })
     assert_nil(work["menu.tools.barista.files"], "work hides legacy Barista Files row")
+    assert_nil(work["menu.tools.crate"], "work hides legacy Crate row")
+    assert_nil(work["menu.tools.prism"], "work hides legacy Prism row")
     assert_nil(work["menu.tools.kino"], "work hides legacy Kino row")
     assert_true(work["menu.tools.barista.config"] == true, "work keeps Barista config row")
 
     local restricted = render_for({ profile = "work", machine = { profile_variant = "restricted-work", restricted = true } })
     assert_nil(restricted["menu.tools.barista.files"], "restricted-work hides legacy Barista Files row")
+    assert_nil(restricted["menu.tools.crate"], "restricted-work hides legacy Crate row")
+    assert_nil(restricted["menu.tools.prism"], "restricted-work hides legacy Prism row")
     assert_nil(restricted["menu.tools.kino"], "restricted-work hides legacy Kino row")
 
     local disabled = render_for({
@@ -131,16 +139,22 @@ run_test("menu: legacy fallback omits Barista Files and Kino on work profiles an
         apple = {
           items = {
             barista_files = { enabled = false },
+            crate = { enabled = false },
+            prism = { enabled = false },
             kino = { enabled = false },
           },
         },
       },
     })
     assert_nil(disabled["menu.tools.barista.files"], "explicit disable hides legacy Barista Files row")
+    assert_nil(disabled["menu.tools.crate"], "explicit disable hides legacy Crate row")
+    assert_nil(disabled["menu.tools.prism"], "explicit disable hides legacy Prism row")
     assert_nil(disabled["menu.tools.kino"], "explicit disable hides legacy Kino row")
 
     local personal = render_for({ profile = "personal" })
     assert_true(personal["menu.tools.barista.files"] == true, "personal keeps legacy Barista Files row")
+    assert_true(personal["menu.tools.crate"] == true, "personal keeps legacy Crate row when installed")
+    assert_true(personal["menu.tools.prism"] == true, "personal keeps legacy Prism row when installed")
     assert_true(personal["menu.tools.kino"] == true, "personal keeps legacy Kino row when installed")
 
     local carried_over = render_for({
@@ -149,12 +163,16 @@ run_test("menu: legacy fallback omits Barista Files and Kino on work profiles an
         apple = {
           items = {
             barista_files = { enabled = true },
+            crate = { enabled = true },
+            prism = { enabled = true },
             kino = { enabled = true },
           },
         },
       },
     })
     assert_nil(carried_over["menu.tools.barista.files"], "carried-over enabled=true keeps legacy Barista Files row hidden on work")
+    assert_nil(carried_over["menu.tools.crate"], "carried-over enabled=true keeps legacy Crate row hidden on work")
+    assert_nil(carried_over["menu.tools.prism"], "carried-over enabled=true keeps legacy Prism row hidden on work")
     assert_nil(carried_over["menu.tools.kino"], "carried-over enabled=true keeps legacy Kino row hidden on work")
   end)
 

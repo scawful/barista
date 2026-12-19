@@ -231,13 +231,13 @@ final class SettingsViewTests: XCTestCase {
 
     settings.viewerBackgroundPolicy = "invalid"
     settings.filesDoubleClickMode = "bogus"
-    let clamped = settings.clamped()
+    let clamped = settings.clamped
     XCTAssertEqual(clamped.viewerBackgroundPolicy, "smart")
     XCTAssertEqual(clamped.filesDoubleClickMode, "default")
 
     settings.viewerBackgroundPolicy = "pause_unfocused"
     settings.filesDoubleClickMode = "last_used"
-    let valid = settings.clamped()
+    let valid = settings.clamped
     XCTAssertEqual(valid.viewerBackgroundPolicy, "pause_unfocused")
     XCTAssertEqual(valid.filesDoubleClickMode, "last_used")
   }

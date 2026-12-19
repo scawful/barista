@@ -567,15 +567,19 @@ local function has_entry_id(entries, target_id)
   return false
 end
 
-run_test("apple_menu.prepare: Barista Files and Barista View stay hidden on work and restricted-work even when installed", function()
+run_test("apple_menu.prepare: Barista Files, Barista View, Crate, and Prism stay hidden on work and restricted-work even when installed", function()
   local root = make_temp_dir("apple_menu_prepare_work_isolation")
   local config_dir = root .. "/config"
   local barista_files_app = root .. "/apps/Barista Files.app"
   local barista_view_app = root .. "/apps/Barista View.app"
+  local crate_app = root .. "/apps/Crate.app"
+  local prism_app = root .. "/apps/Prism.app"
   local agent_script = config_dir .. "/scripts/barista_agent.sh"
   mkdir(config_dir .. "/scripts")
   mkdir(barista_files_app)
   mkdir(barista_view_app)
+  mkdir(crate_app)
+  mkdir(prism_app)
   write_file(agent_script, "#!/bin/sh\nexit 0\n")
   chmod_x(agent_script)
 
@@ -586,15 +590,20 @@ run_test("apple_menu.prepare: Barista Files and Barista View stay hidden on work
     { label = "restricted-work/agents-on", profile = "work", machine = { profile_variant = "restricted-work", restricted = true }, agents = true },
   }
 
+  local personal_ids = { "barista_files", "barista_view", "crate", "prism" }
+  local app_paths = {
+    barista_files_app = barista_files_app,
+    barista_view_app = barista_view_app,
+    crate_app = crate_app,
+    prism_app = prism_app,
+  }
+
   for _, tc in ipairs(cases) do
     local ctx = build_ctx(root, {
       open_url = function(url)
         return string.format("open %q", url)
       end,
-      paths = {
-        barista_files_app = barista_files_app,
-        barista_view_app = barista_view_app,
-      },
+      paths = app_paths,
     })
     ctx.state.profile = tc.profile
     ctx.state.machine = tc.machine
@@ -602,7 +611,7 @@ run_test("apple_menu.prepare: Barista Files and Barista View stay hidden on work
     ctx.state.menus.apple.show_missing = true
 
     local prepared = apple_menu.prepare(ctx)
-    for _, item_id in ipairs({ "barista_files", "barista_view" }) do
+    for _, item_id in ipairs(personal_ids) do
       assert_true(not has_entry_id(prepared.rendered, item_id), tc.label .. ": " .. item_id .. " hidden from Apple menu")
       assert_true(not has_entry_id(prepared.agent_entries.apps, item_id), tc.label .. ": " .. item_id .. " hidden from Agents apps")
       assert_true(not has_entry_id(prepared.agent_entries.tools, item_id), tc.label .. ": " .. item_id .. " hidden from Agents tools")
@@ -610,50 +619,52 @@ run_test("apple_menu.prepare: Barista Files and Barista View stay hidden on work
     end
   end
 
-  local carried_over_work = build_ctx(root, {
-    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
-  })
+  local carried_over_work = build_ctx(root, { paths = app_paths })
   carried_over_work.state.profile = "work"
   carried_over_work.state.menus.apple.items = {
     barista_files = { enabled = true },
     barista_view = { enabled = true },
+    crate = { enabled = true },
+    prism = { enabled = true },
   }
   local carried_work_rendered = apple_menu.prepare(carried_over_work).rendered
-  assert_true(not has_entry_id(carried_work_rendered, "barista_files"), "carried-over personal enable flag stays hidden on work (barista_files)")
-  assert_true(not has_entry_id(carried_work_rendered, "barista_view"), "carried-over personal enable flag stays hidden on work (barista_view)")
+  for _, item_id in ipairs(personal_ids) do
+    assert_true(not has_entry_id(carried_work_rendered, item_id), "carried-over personal enable flag stays hidden on work (" .. item_id .. ")")
+  end
 
-  local carried_over_restricted = build_ctx(root, {
-    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
-  })
+  local carried_over_restricted = build_ctx(root, { paths = app_paths })
   carried_over_restricted.state.profile = "work"
   carried_over_restricted.state.machine = { profile_variant = "restricted-work", restricted = true }
   carried_over_restricted.state.menus.apple.items = {
     barista_files = { enabled = true },
     barista_view = { enabled = true },
+    crate = { enabled = true },
+    prism = { enabled = true },
   }
   local carried_restricted_rendered = apple_menu.prepare(carried_over_restricted).rendered
-  assert_true(not has_entry_id(carried_restricted_rendered, "barista_files"), "carried-over personal enable flag stays hidden on restricted-work (barista_files)")
-  assert_true(not has_entry_id(carried_restricted_rendered, "barista_view"), "carried-over personal enable flag stays hidden on restricted-work (barista_view)")
+  for _, item_id in ipairs(personal_ids) do
+    assert_true(not has_entry_id(carried_restricted_rendered, item_id), "carried-over personal enable flag stays hidden on restricted-work (" .. item_id .. ")")
+  end
 
-  local personal_on = build_ctx(root, {
-    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
-  })
+  local personal_on = build_ctx(root, { paths = app_paths })
   personal_on.state.profile = "personal"
   local personal_on_rendered = apple_menu.prepare(personal_on).rendered
-  assert_true(has_entry_id(personal_on_rendered, "barista_files"), "personal shows Barista Files when installed")
-  assert_true(has_entry_id(personal_on_rendered, "barista_view"), "personal shows Barista View when installed")
+  for _, item_id in ipairs(personal_ids) do
+    assert_true(has_entry_id(personal_on_rendered, item_id), "personal shows " .. item_id .. " when installed")
+  end
 
-  local personal_off = build_ctx(root, {
-    paths = { barista_files_app = barista_files_app, barista_view_app = barista_view_app },
-  })
+  local personal_off = build_ctx(root, { paths = app_paths })
   personal_off.state.profile = "personal"
   personal_off.state.menus.apple.items = {
     barista_files = { enabled = false },
     barista_view = { enabled = false },
+    crate = { enabled = false },
+    prism = { enabled = false },
   }
   local personal_off_rendered = apple_menu.prepare(personal_off).rendered
-  assert_true(not has_entry_id(personal_off_rendered, "barista_files"), "explicit disable hides Barista Files on personal")
-  assert_true(not has_entry_id(personal_off_rendered, "barista_view"), "explicit disable hides Barista View on personal")
+  for _, item_id in ipairs(personal_ids) do
+    assert_true(not has_entry_id(personal_off_rendered, item_id), "explicit disable hides " .. item_id .. " on personal")
+  end
 
   cleanup(root)
 end)

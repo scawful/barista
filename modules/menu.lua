@@ -515,6 +515,32 @@ function menu.render_all_menus(ctx)
     })
   end
 
+  if profile_module.personal_apple_item_enabled(ctx.state, "crate") then
+    local crate_app = (type(ctx.paths) == "table" and ctx.paths.crate_app)
+      or ((os.getenv("HOME") or "") .. "/Applications/Crate.app")
+    if path_exists(crate_app, true) then
+      table.insert(apple_menu_items, {
+        type = "item",
+        name = "menu.tools.crate",
+        icon = "󰉋",
+        label = "Crate",
+        action = string.format("open -a %q", crate_app),
+      })
+    end
+  end
+  if profile_module.personal_apple_item_enabled(ctx.state, "prism") then
+    local prism_app = (type(ctx.paths) == "table" and ctx.paths.prism_app)
+      or ((os.getenv("HOME") or "") .. "/Applications/Prism.app")
+    if path_exists(prism_app, true) then
+      table.insert(apple_menu_items, {
+        type = "item",
+        name = "menu.tools.prism",
+        icon = "󰋩",
+        label = "Prism",
+        action = string.format("open -a %q", prism_app),
+      })
+    end
+  end
   if profile_module.personal_apple_item_enabled(ctx.state, "barista_files") then
     table.insert(apple_menu_items, {
       type = "item",

@@ -2231,37 +2231,58 @@ final class MediaEnhanceModel: ObservableObject {
     if trackActive { activeProcess = proc }
 
     DispatchQueue.global(qos: .userInitiated).async {
-      var errBuf = ""
+      let ioLock = NSLock()
+      var errChunks = Data()
       var partial = ""
       stdout.fileHandleForReading.readabilityHandler = { handle in
         let chunk = handle.availableData
         guard !chunk.isEmpty, let text = String(data: chunk, encoding: .utf8) else { return }
-        partial += text
-        while let range = partial.range(of: "\n") {
-          let line = String(partial[..<range.lowerBound])
-          partial = String(partial[range.upperBound...])
-          if !line.isEmpty { onLine(line) }
+        var readyLines: [String] = []
+        ioLock.withLock {
+          partial += text
+          while let range = partial.range(of: "\n") {
+            let line = String(partial[..<range.lowerBound])
+            partial = String(partial[range.upperBound...])
+            if !line.isEmpty { readyLines.append(line) }
+          }
         }
+        for line in readyLines { onLine(line) }
+      }
+      stderr.fileHandleForReading.readabilityHandler = { handle in
+        let chunk = handle.availableData
+        guard !chunk.isEmpty else { return }
+        ioLock.withLock { errChunks.append(chunk) }
       }
       do {
         try proc.run()
       } catch {
         stdout.fileHandleForReading.readabilityHandler = nil
+        stderr.fileHandleForReading.readabilityHandler = nil
         onFinish(1, error.localizedDescription)
         return
       }
       proc.waitUntilExit()
       stdout.fileHandleForReading.readabilityHandler = nil
+      stderr.fileHandleForReading.readabilityHandler = nil
       let tail = stdout.fileHandleForReading.readDataToEndOfFile()
+      let remainingPartial = ioLock.withLock { () -> String in
+        let p = partial
+        partial = ""
+        return p
+      }
       if let text = String(data: tail, encoding: .utf8), !text.isEmpty {
-        for line in (partial + text).split(separator: "\n") {
+        for line in (remainingPartial + text).split(separator: "\n") {
           onLine(String(line))
         }
-      } else if !partial.isEmpty {
-        onLine(partial)
+      } else if !remainingPartial.isEmpty {
+        onLine(remainingPartial)
       }
-      let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-      errBuf = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let tailErr = stderr.fileHandleForReading.readDataToEndOfFile()
+      let errData = ioLock.withLock { () -> Data in
+        errChunks.append(tailErr)
+        return errChunks
+      }
+      let errBuf = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       if trackActive {
         DispatchQueue.main.async { [weak self] in
           if self?.activeProcess === proc { self?.activeProcess = nil }

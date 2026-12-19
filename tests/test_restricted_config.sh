@@ -82,6 +82,8 @@ assert state["menus"]["calendar"]["meeting_cache_file"] == ""
 assert state["menus"]["calendar"]["syshelp_path"] == ""
 assert state["menus"]["apple"]["items"]["barista_files"]["enabled"] is False
 assert state["menus"]["apple"]["items"]["barista_view"]["enabled"] is False
+assert state["menus"]["apple"]["items"]["crate"]["enabled"] is False
+assert state["menus"]["apple"]["items"]["prism"]["enabled"] is False
 assert state["menus"]["apple"]["items"]["kino"]["enabled"] is False
 assert state["widgets"]["task_focus"] is False
 

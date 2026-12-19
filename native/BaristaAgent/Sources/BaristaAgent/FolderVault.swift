@@ -212,13 +212,33 @@ final class FolderVaultStore: ObservableObject {
   }
 
   private func reconcileInitialLockStates() {
-    // Ensure Quick Lock folders that should start locked remain chmod 0000 on launch.
-    for rec in records where rec.mode == .quickLock {
-      if FileManager.default.fileExists(atPath: rec.folderPath) {
-        _ = chmod(rec.folderPath, 0o000)
+    // Observe real POSIX / mount state instead of blindly mutating permissions on launch
+    // so opening a second process (e.g. Barista View or Prism) never relocks an active vault.
+    let fm = FileManager.default
+    var detectedUnlocked: Set<String> = []
+    for rec in records {
+      guard fm.fileExists(atPath: rec.folderPath) else { continue }
+      if rec.mode == .quickLock {
+        if let attrs = try? fm.attributesOfItem(atPath: rec.folderPath),
+           let posix = attrs[.posixPermissions] as? Int,
+           (posix & 0o700) != 0 {
+          detectedUnlocked.insert(rec.id)
+        }
+      } else {
+        if (try? fm.contentsOfDirectory(atPath: rec.folderPath)) != nil {
+          var s = statfs()
+          if statfs(rec.folderPath, &s) == 0 {
+            let mountPoint = withUnsafePointer(to: &s.f_mntonname) {
+              $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            if Self.norm(mountPoint) == Self.norm(rec.folderPath) {
+              detectedUnlocked.insert(rec.id)
+            }
+          }
+        }
       }
     }
-    unlockedIDs.removeAll()
+    unlockedIDs = detectedUnlocked
     unlockedDeadlines.removeAll()
     rebuildLockedSnapshot()
   }

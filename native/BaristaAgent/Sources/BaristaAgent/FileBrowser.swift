@@ -2139,15 +2139,19 @@ final class BrowserState: ObservableObject {
       group.enter()
       if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
-          if let url { DispatchQueue.main.async { urls.append(url) } }
-          group.leave()
+          DispatchQueue.main.async {
+            if let url { urls.append(url) }
+            group.leave()
+          }
         }
       } else {
         // A picture, link, or text from another app becomes a new file.
         let name = provider.suggestedName
         PastedContent.load(provider) { content in
-          if let content { DispatchQueue.main.async { pasted.append((content, name)) } }
-          group.leave()
+          DispatchQueue.main.async {
+            if let content { pasted.append((content, name)) }
+            group.leave()
+          }
         }
       }
     }
@@ -3769,8 +3773,10 @@ struct BrowserView: View {
     for (index, provider) in providers.enumerated() {
       group.enter()
       _ = provider.loadObject(ofClass: URL.self) { url, _ in
-        if let url { DispatchQueue.main.async { found[index] = url } }
-        group.leave()
+        DispatchQueue.main.async {
+          if let url { found[index] = url }
+          group.leave()
+        }
       }
     }
     group.notify(queue: .main) {

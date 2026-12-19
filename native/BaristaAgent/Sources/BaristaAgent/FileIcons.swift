@@ -21,8 +21,18 @@ final class FileIcons: @unchecked Sendable {
 
   /// Big icon-view sizes are 256 px a side, so bytes bound it as well as count.
   private init() {
-    cache.countLimit = 4000
-    cache.totalCostLimit = 128 << 20
+    cache.countLimit = 8000
+    cache.totalCostLimit = 256 << 20
+  }
+
+  func configure(countLimit: Int, byteLimit: Int, highPriority: Bool) {
+    cache.countLimit = max(1000, countLimit)
+    cache.totalCostLimit = max(64 << 20, byteLimit)
+    queue.qualityOfService = highPriority ? .userInteractive : .userInitiated
+  }
+
+  func removeAll() {
+    cache.removeAllObjects()
   }
 
   /// A thumbnail shows the file's contents, so its modification date is part
@@ -32,6 +42,7 @@ final class FileIcons: @unchecked Sendable {
   }
 
   static func hasThumbnail(_ url: URL) -> Bool {
+    if VideoFormatBridge.needsBridge(url) && VideoFormatBridge.isAvailable { return true }
     guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
     return type.conforms(to: .image) || type.conforms(to: .movie)
   }
@@ -70,11 +81,17 @@ final class FileIcons: @unchecked Sendable {
   private func thumbnail(_ url: URL, points: CGFloat) async -> NSImage? {
     let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: points, height: points),
                                                scale: 2, representationTypes: .thumbnail)
-    return await withTaskCancellationHandler {
+    let ql = await withTaskCancellationHandler {
       try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
     } onCancel: {
       QLThumbnailGenerator.shared.cancel(request)
     }
+    if let ql { return ql }
+    guard !Task.isCancelled, VideoFormatBridge.needsBridge(url), VideoFormatBridge.isAvailable else { return nil }
+    let maxPx = max(128, min(Int(points * 2), 512))
+    return await Task.detached(priority: .userInitiated) {
+      VideoFormatBridge.shared.posterImage(for: url, maxPixels: maxPx)
+    }.value
   }
 
   private static func draw(_ source: NSImage, points: CGFloat) -> NSImage? {

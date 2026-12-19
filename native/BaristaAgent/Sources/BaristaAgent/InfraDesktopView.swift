@@ -198,6 +198,7 @@ struct InfraDesktopView: View {
 
   @ObservedObject private var model = InfraModel.shared
   @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+  @StateObject private var aiFleet = MediaEnhanceModel()
 
   @State private var scope: ScopeFilter = .all
   @State private var searchQuery = ""
@@ -229,6 +230,7 @@ struct InfraDesktopView: View {
               trainingsSection(snapshot.trainings)
             }
             if scope == .all || scope == .modelsAndPlan {
+              aiMediaComputeSection
               modelsAndPlanSection(snapshot)
             }
             if scope == .all || scope == .machines {
@@ -249,7 +251,10 @@ struct InfraDesktopView: View {
     .background(theme.surface)
     .tint(theme.accent)
     .preferredColorScheme(theme.colorScheme)
-    .task { await monitorLoop() }
+    .task {
+      if aiFleet.nodes.isEmpty { aiFleet.probeNodes() }
+      await monitorLoop()
+    }
     .sheet(
       isPresented: Binding(
         get: { model.selectedLog != nil },
@@ -270,6 +275,132 @@ struct InfraDesktopView: View {
 
   private func scaled(_ value: CGFloat) -> CGFloat {
     (value * scale).rounded()
+  }
+
+  /// Live local & distributed GPU readiness for AI Upscaling, Img2Img, and Video Generation.
+  private var aiMediaComputeSection: some View {
+    VStack(alignment: .leading, spacing: scaled(8)) {
+      HStack {
+        Label("Media & Compute GPU Fleet", systemImage: "camera.aperture")
+          .font(.system(size: scaled(14), weight: .semibold))
+        Spacer()
+        Button { AIFleetConfig.openConfigInEditor() } label: {
+          Label("Fleet Config", systemImage: "slider.horizontal.3")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Edit ~/.config/barista/ai_fleet.json")
+        if aiFleet.probingNodes {
+          ProgressView().controlSize(.mini)
+        } else {
+          Button { aiFleet.probeNodes() } label: {
+            Label("Probe GPUs", systemImage: "arrow.clockwise")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        Button { BrowserController.shared.showStudio() } label: {
+          Label("Open AI Studio", systemImage: "sparkles")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+      }
+
+      if aiFleet.isRunning {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack {
+            Text(aiFleet.stage).font(.caption.weight(.semibold))
+            Spacer()
+            Text("\(Int((aiFleet.progress * 100).rounded()))%").font(.caption2.monospacedDigit())
+          }
+          ProgressView(value: aiFleet.progress)
+        }
+        .padding(scaled(8))
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+      }
+
+      if aiFleet.nodes.isEmpty {
+        Text(aiFleet.probingNodes ? "Probing configured local & remote AI compute nodes…" : "Click Probe GPUs or edit ~/.config/barista/ai_fleet.json to inspect local upscaling and diffusion models.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(scaled(10))
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+      } else {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: scaled(10))], spacing: scaled(10)) {
+          ForEach(aiFleet.nodes) { info in
+            VStack(alignment: .leading, spacing: scaled(6)) {
+              HStack {
+                Circle()
+                  .fill(info.reachable ? Color.green : Color.red.opacity(0.6))
+                  .frame(width: 8, height: 8)
+                Text(info.label)
+                  .font(.system(size: scaled(12), weight: .semibold))
+                  .lineLimit(1)
+                Spacer()
+                if !info.vramBadge.isEmpty {
+                  Text(info.vramBadge)
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+              }
+              Text(info.gpu.isEmpty ? (info.reachable ? "Online" : "Offline") : info.gpu)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+              HStack(spacing: 6) {
+                if info.id == "local" {
+                  aiChip("Metal + VideoToolbox", ok: true)
+                  aiChip("Motion Synth", ok: true)
+                } else {
+                  aiChip("SR: \(info.models.count)", ok: info.isNeuralReady)
+                  aiChip("Img2Img: \(info.genImageModels.count)", ok: info.isImageGenReady)
+                  aiChip("I2V: \(info.genVideoModels.count)", ok: info.isVideoGenReady)
+                }
+              }
+
+              if info.reachable && info.id != "local" && info.cuda {
+                HStack(spacing: 6) {
+                  if !info.isNeuralReady {
+                    Button("Install Upscalers") { aiFleet.setupNode(info.id) }
+                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
+                  }
+                  if !info.isImageGenReady {
+                    Button("Install SDXL-Turbo") { aiFleet.setupGenModels(nodeID: info.id, pack: "sdxl_turbo") }
+                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
+                  }
+                  if !info.genVideoModels.contains(where: { $0.lowercased().contains("wan") }) {
+                    Button("Install Wan 2.2 5B") { aiFleet.setupGenModels(nodeID: info.id, pack: "wan22_ti2v_5b") }
+                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
+                  }
+                  if !info.genVideoModels.contains(where: { $0.lowercased().contains("ltx") }) {
+                    Button("Install LTX-Video") { aiFleet.setupGenModels(nodeID: info.id, pack: "ltx_video") }
+                      .buttonStyle(.bordered).controlSize(.small).disabled(aiFleet.isRunning)
+                  }
+                }
+              }
+            }
+            .padding(scaled(10))
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+          }
+        }
+      }
+    }
+    .padding(scaled(12))
+    .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+  }
+
+  private func aiChip(_ label: String, ok: Bool) -> some View {
+    Text(label)
+      .font(.system(size: 10, weight: .semibold))
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background((ok ? Color.green : Color.orange).opacity(0.14), in: Capsule())
+      .foregroundStyle(ok ? Color.green : Color.orange)
   }
 
   /// Auto-refreshes initially and polls faster while training is active or stale.
@@ -319,7 +450,7 @@ struct InfraDesktopView: View {
       }
       .pickerStyle(.segmented)
       .labelsHidden()
-      .frame(width: min(360, scaled(320)))
+      .frame(width: scaled(320))
 
       Button {
         model.refresh(force: true)
@@ -421,6 +552,8 @@ struct InfraDesktopView: View {
     let visible = showAllTrainings ? ordered : Array(ordered.prefix(Self.initialRunLimit))
 
     return VStack(alignment: .leading, spacing: scaled(10)) {
+      subjectLoRARunsSection
+
       HStack(spacing: scaled(8)) {
         sectionHeader(
           title: "Trainings",
@@ -462,6 +595,93 @@ struct InfraDesktopView: View {
     }
   }
 
+  private struct SubjectLoRARunRecord: Codable, Identifiable {
+    let id: String
+    let name: String
+    let trigger: String?
+    let node: String?
+    let status: String
+    let step: Int?
+    let total_steps: Int?
+    let loss: Double?
+    let lora_path: String?
+    let updated_at: String?
+  }
+
+  private var subjectLoRARuns: [SubjectLoRARunRecord] {
+    let path = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/state/barista/subject_train_runs.json")
+    guard let data = try? Data(contentsOf: path),
+          let decoded = try? JSONDecoder().decode([SubjectLoRARunRecord].self, from: data) else { return [] }
+    return decoded
+  }
+
+  @ViewBuilder
+  private var subjectLoRARunsSection: some View {
+    let runs = subjectLoRARuns
+    if !runs.isEmpty {
+      VStack(alignment: .leading, spacing: scaled(8)) {
+        sectionHeader(
+          title: "Subject LoRA Runs",
+          symbol: "person.crop.rectangle.stack",
+          count: runs.count,
+          subtitle: runs.contains(where: { $0.status == "running" }) ? "training active" : nil
+        )
+        ForEach(runs.prefix(6)) { run in
+          HStack(spacing: scaled(10)) {
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(spacing: 6) {
+                Text(run.name)
+                  .font(.system(size: scaled(12.5), weight: .semibold))
+                if let trig = run.trigger, !trig.isEmpty {
+                  Text(trig)
+                    .font(.system(size: scaled(10.5), design: .monospaced))
+                    .foregroundStyle(.secondary)
+                }
+                if let node = run.node, !node.isEmpty {
+                  Text("· \(node)")
+                    .font(.system(size: scaled(11)))
+                    .foregroundStyle(.secondary)
+                }
+              }
+              if let step = run.step, let tot = run.total_steps, tot > 0 {
+                HStack(spacing: 8) {
+                  ProgressView(value: Double(step), total: Double(tot))
+                    .frame(width: scaled(180))
+                  Text("Step \(step)/\(tot)")
+                    .font(.system(size: scaled(11), design: .monospaced))
+                    .foregroundStyle(.secondary)
+                  if let loss = run.loss {
+                    Text(String(format: "loss %.4f", loss))
+                      .font(.system(size: scaled(11), design: .monospaced))
+                      .foregroundStyle(.secondary)
+                  }
+                }
+              }
+            }
+            Spacer()
+            Text(run.status.uppercased())
+              .font(.system(size: scaled(10), weight: .bold))
+              .foregroundStyle(run.status == "completed" ? .mint : (run.status == "running" ? .orange : .red))
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3)
+              .background((run.status == "completed" ? Color.mint : (run.status == "running" ? Color.orange : Color.red)).opacity(0.14), in: Capsule())
+            if let lp = run.lora_path, !lp.isEmpty, FileManager.default.fileExists(atPath: lp) {
+              Button("Reveal LoRA") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: lp)])
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+          }
+          .padding(scaled(10))
+          .background(cardFill)
+          .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+      }
+      .padding(.bottom, scaled(8))
+    }
+  }
+
   private var runSearchField: some View {
     HStack(spacing: 5) {
       Image(systemName: "magnifyingglass")
@@ -481,7 +701,7 @@ struct InfraDesktopView: View {
     }
     .padding(.horizontal, scaled(8))
     .padding(.vertical, scaled(4))
-    .frame(width: min(240, scaled(190)))
+    .frame(width: scaled(200))
     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
   }
@@ -1181,7 +1401,7 @@ struct InfraDesktopView: View {
             }
           }
           .buttonStyle(.bordered)
-          .controlSize(.mini)
+          .controlSize(.small)
           .tint(entry.loaded ? .orange : theme.accent)
           .disabled(model.busyModelID != nil)
         }

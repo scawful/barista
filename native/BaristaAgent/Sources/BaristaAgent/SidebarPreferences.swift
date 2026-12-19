@@ -1,12 +1,99 @@
 import AppKit
 import SwiftUI
 
-/// Sidebar and UI display preferences for Barista Files: UI zoom scale, sidebar font sizing, and custom icons.
+/// What Barista Files opens on cold launch when no folder URL was passed.
+enum BaristaStartupMode: String, CaseIterable, Identifiable {
+  case restoreSession = "restore_session"
+  case startupFolder = "startup_folder"
+  case aiMediaLab = "ai_media_lab"
+  case agentHub = "agent_hub"
+
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .restoreSession: return "Restore Previous Tabs"
+    case .startupFolder: return "Open Startup Folder"
+    case .aiMediaLab: return "Open AI Media Lab"
+    case .agentHub: return "Open Agent Hub"
+    }
+  }
+}
+
+/// Which folder `⌘N` (New Window) opens by default.
+enum BaristaNewWindowMode: String, CaseIterable, Identifiable {
+  case startupFolder = "startup_folder"
+  case currentFolder = "current_folder"
+  case home = "home"
+
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .startupFolder: return "Startup Folder"
+    case .currentFolder: return "Current Folder"
+    case .home: return "Home Folder (~)"
+    }
+  }
+}
+
+/// Environment key propagating whole-UI zoom scale smoothly into every SwiftUI view.
+private struct BaristaUIScaleKey: EnvironmentKey {
+  static let defaultValue: Double = 1.0
+}
+
+extension EnvironmentValues {
+  var baristaUIScale: Double {
+    get { self[BaristaUIScaleKey.self] }
+    set { self[BaristaUIScaleKey.self] = newValue }
+  }
+}
+
+extension View {
+  /// Applies Barista's whole-app `⌘+` / `⌘-` / `⌘0` UI zoom scale consistently via SwiftUI
+  /// Dynamic Type and the `baristaUIScale` environment value.
+  func baristaScaledUI(_ scale: Double) -> some View {
+    let dtSize: DynamicTypeSize = {
+      switch scale {
+      case ..<0.80: return .xSmall
+      case ..<0.90: return .small
+      case ..<0.96: return .medium
+      case ..<1.06: return .large
+      case ..<1.16: return .xLarge
+      case ..<1.26: return .xxLarge
+      case ..<1.40: return .xxxLarge
+      case ..<1.55: return .accessibility1
+      case ..<1.70: return .accessibility2
+      default: return .accessibility3
+      }
+    }()
+    return self
+      .environment(\.baristaUIScale, scale)
+      .dynamicTypeSize(dtSize)
+  }
+}
+
+/// Sidebar, startup, browsing defaults, and whole-UI display preferences for Barista Suite.
 final class SidebarPreferences: ObservableObject {
   static let shared = SidebarPreferences()
   static let uiScaleKey = "BaristaFilesUIScale"
-  static let uiScales: [Double] = [0.85, 0.92, 1.0, 1.1, 1.2, 1.35, 1.5]
+  static let uiScales: [Double] = [0.80, 0.90, 1.0, 1.15, 1.30, 1.45, 1.65, 1.85, 2.05, 2.25, 2.50]
   static let defaultUIScale: Double = 1.0
+
+  static let zoomPresets: [(label: String, scale: Double)] = [
+    ("100%", 1.0),
+    ("130% Large", 1.30),
+    ("165% 4K", 1.65),
+    ("200% Big", 2.05),
+    ("250% Max", 2.50),
+  ]
+
+  static let startupModeKey = "BaristaFilesStartupMode"
+  static let startupFolderKey = "BaristaFilesStartupFolder"
+  static let newWindowModeKey = "BaristaFilesNewWindowMode"
+  static let inheritDSStoreKey = "BaristaFilesInheritDSStore"
+  static let foldersFirstKey = "BaristaFilesFoldersFirst"
+  static let defaultShowHiddenKey = "BaristaFilesDefaultShowHidden"
+  static let defaultShowPreviewKey = "BaristaFilesDefaultShowPreview"
+  static let defaultShowViewBarKey = "BaristaFilesDefaultShowViewBar"
 
   static let markdownFontSizeKey = "BaristaFilesMarkdownFontSize"
   static let defaultMarkdownFontSize: Double = 14.0
@@ -133,6 +220,58 @@ final class SidebarPreferences: ObservableObject {
     didSet { store.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey) }
   }
 
+  @Published var startupMode: BaristaStartupMode {
+    didSet { store.set(startupMode.rawValue, forKey: Self.startupModeKey) }
+  }
+
+  @Published var startupFolderPath: String {
+    didSet { store.set(startupFolderPath, forKey: Self.startupFolderKey) }
+  }
+
+  @Published var newWindowMode: BaristaNewWindowMode {
+    didSet { store.set(newWindowMode.rawValue, forKey: Self.newWindowModeKey) }
+  }
+
+  @Published var inheritDSStore: Bool {
+    didSet { store.set(inheritDSStore, forKey: Self.inheritDSStoreKey) }
+  }
+
+  @Published var foldersFirst: Bool {
+    didSet { store.set(foldersFirst, forKey: Self.foldersFirstKey) }
+  }
+
+  @Published var defaultShowHidden: Bool {
+    didSet { store.set(defaultShowHidden, forKey: Self.defaultShowHiddenKey) }
+  }
+
+  @Published var defaultShowPreview: Bool {
+    didSet { store.set(defaultShowPreview, forKey: Self.defaultShowPreviewKey) }
+  }
+
+  @Published var defaultShowViewBar: Bool {
+    didSet { store.set(defaultShowViewBar, forKey: Self.defaultShowViewBarKey) }
+  }
+
+  @Published private(set) var showZoomHUD = false
+  private var zoomHUDWork: DispatchWorkItem?
+
+  /// Validated startup folder URL (falls back cleanly to Home if missing/moved).
+  var startupFolderURL: URL {
+    let trimmed = startupFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      let expanded = (trimmed as NSString).expandingTildeInPath
+      var isDir: ObjCBool = false
+      if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+        return URL(fileURLWithPath: expanded).standardizedFileURL
+      }
+    }
+    return FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+  }
+
+  func setStartupFolder(_ url: URL) {
+    startupFolderPath = (url.standardizedFileURL.path as NSString).abbreviatingWithTildeInPath
+  }
+
   init(store: UserDefaults = BaristaDefaults.shared) {
     self.store = store
 
@@ -179,6 +318,15 @@ final class SidebarPreferences: ObservableObject {
     self.accentChoice = store.string(forKey: Self.accentChoiceKey).flatMap(BaristaAccentChoice.init(rawValue:)) ?? .themeDefault
     self.customAccentHex = store.string(forKey: Self.customAccentHexKey) ?? Self.defaultCustomAccentHex
     self.appearanceMode = store.string(forKey: Self.appearanceModeKey).flatMap(BaristaAppearanceMode.init(rawValue:)) ?? .auto
+
+    self.startupMode = store.string(forKey: Self.startupModeKey).flatMap(BaristaStartupMode.init(rawValue:)) ?? .restoreSession
+    self.startupFolderPath = store.string(forKey: Self.startupFolderKey) ?? "~"
+    self.newWindowMode = store.string(forKey: Self.newWindowModeKey).flatMap(BaristaNewWindowMode.init(rawValue:)) ?? .startupFolder
+    self.inheritDSStore = store.object(forKey: Self.inheritDSStoreKey) as? Bool ?? true
+    self.foldersFirst = store.object(forKey: Self.foldersFirstKey) as? Bool ?? true
+    self.defaultShowHidden = store.object(forKey: Self.defaultShowHiddenKey) as? Bool ?? false
+    self.defaultShowPreview = store.object(forKey: Self.defaultShowPreviewKey) as? Bool ?? false
+    self.defaultShowViewBar = store.object(forKey: Self.defaultShowViewBarKey) as? Bool ?? true
   }
 
   private static func loadClamped(from store: UserDefaults, key: String, range: ClosedRange<Double>, fallback: Double) -> Double {
@@ -208,6 +356,7 @@ final class SidebarPreferences: ObservableObject {
     if next != uiScale {
       uiScale = next
     }
+    flashZoomHUD()
   }
 
   /// Resets the whole-app UI zoom scale back to 100% (`1.0`).
@@ -215,6 +364,69 @@ final class SidebarPreferences: ObservableObject {
     if uiScale != Self.defaultUIScale {
       uiScale = Self.defaultUIScale
     }
+    flashZoomHUD()
+  }
+
+  private func flashZoomHUD() {
+    zoomHUDWork?.cancel()
+    showZoomHUD = true
+    let work = DispatchWorkItem { [weak self] in
+      self?.showZoomHUD = false
+    }
+    zoomHUDWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: work)
+  }
+
+  /// Exports user-configurable Barista Files preferences to JSON data for portable backup.
+  func exportSettingsBackup() -> Data? {
+    let dict: [String: Any] = [
+      "ui_scale": uiScale,
+      "sidebar_font_size": fontSize,
+      "list_font_size": listFontSize,
+      "markdown_font_size": markdownFontSize,
+      "code_font_size": codeFontSize,
+      "code_wrap_lines": codeWrapLines,
+      "theme_preset": themePreset.rawValue,
+      "accent_choice": accentChoice.rawValue,
+      "custom_accent_hex": customAccentHex,
+      "appearance_mode": appearanceMode.rawValue,
+      "startup_mode": startupMode.rawValue,
+      "startup_folder": startupFolderPath,
+      "new_window_mode": newWindowMode.rawValue,
+      "inherit_ds_store": inheritDSStore,
+      "folders_first": foldersFirst,
+      "default_show_hidden": defaultShowHidden,
+      "default_show_preview": defaultShowPreview,
+      "default_show_view_bar": defaultShowViewBar,
+      "custom_icons": customIcons,
+    ]
+    return try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
+  }
+
+  /// Restores Barista Files preferences from a previously exported JSON backup.
+  @discardableResult
+  func importSettingsBackup(from data: Data) -> Bool {
+    guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+    if let v = dict["ui_scale"] as? Double { uiScale = Self.nearestUIScale(to: v) }
+    if let v = dict["sidebar_font_size"] as? Double { fontSize = v }
+    if let v = dict["list_font_size"] as? Double { listFontSize = v }
+    if let v = dict["markdown_font_size"] as? Double { markdownFontSize = v }
+    if let v = dict["code_font_size"] as? Double { codeFontSize = v }
+    if let v = dict["code_wrap_lines"] as? Bool { codeWrapLines = v }
+    if let v = dict["theme_preset"] as? String, let p = BaristaThemePreset(rawValue: v) { themePreset = p }
+    if let v = dict["accent_choice"] as? String, let c = BaristaAccentChoice(rawValue: v) { accentChoice = c }
+    if let v = dict["custom_accent_hex"] as? String { customAccentHex = v }
+    if let v = dict["appearance_mode"] as? String, let m = BaristaAppearanceMode(rawValue: v) { appearanceMode = m }
+    if let v = dict["startup_mode"] as? String, let m = BaristaStartupMode(rawValue: v) { startupMode = m }
+    if let v = dict["startup_folder"] as? String { startupFolderPath = v }
+    if let v = dict["new_window_mode"] as? String, let m = BaristaNewWindowMode(rawValue: v) { newWindowMode = m }
+    if let v = dict["inherit_ds_store"] as? Bool { inheritDSStore = v }
+    if let v = dict["folders_first"] as? Bool { foldersFirst = v }
+    if let v = dict["default_show_hidden"] as? Bool { defaultShowHidden = v }
+    if let v = dict["default_show_preview"] as? Bool { defaultShowPreview = v }
+    if let v = dict["default_show_view_bar"] as? Bool { defaultShowViewBar = v }
+    if let icons = dict["custom_icons"] as? [String: String] { customIcons = icons }
+    return true
   }
 
   /// Scales a base point value by the current `uiScale`.
@@ -222,16 +434,36 @@ final class SidebarPreferences: ObservableObject {
     base * CGFloat(uiScale)
   }
 
+  /// Generous minimum clickable button dimension (34pt at 100%, scaling cleanly up to 85pt at 250%).
+  var hitTarget: CGFloat {
+    max(32, (34 * CGFloat(uiScale)).rounded())
+  }
+
+  /// Comfortable SwiftUI control size that scales cleanly with `uiScale` (never `.mini`).
+  var controlSize: ControlSize {
+    uiScale >= 1.20 ? .large : .regular
+  }
+
+  /// Scaled system font for crisp readability on standard and large 4K/5K displays.
+  func font(_ base: CGFloat, weight: Font.Weight = .regular) -> Font {
+    .system(size: max(11, (base * CGFloat(uiScale)).rounded()), weight: weight)
+  }
+
+  /// Scaled monospaced-digit system font for zoom percentages, counts, and metrics.
+  func monoFont(_ base: CGFloat, weight: Font.Weight = .regular) -> Font {
+    .system(size: max(11, (base * CGFloat(uiScale)).rounded()), weight: weight).monospacedDigit()
+  }
+
   var uiScalePercent: Int {
     Int((uiScale * 100).rounded())
   }
 
   var canZoomInUI: Bool {
-    uiScale < (Self.uiScales.last ?? 1.5) - 0.001
+    uiScale < (Self.uiScales.last ?? 2.50) - 0.001
   }
 
   var canZoomOutUI: Bool {
-    uiScale > (Self.uiScales.first ?? 0.85) + 0.001
+    uiScale > (Self.uiScales.first ?? 0.80) + 0.001
   }
 
   /// Returns the symbol for `url`, checking custom overrides first, then Finder defaults.

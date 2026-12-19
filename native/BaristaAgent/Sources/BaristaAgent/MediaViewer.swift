@@ -19,8 +19,9 @@ enum MediaEdit {
 
   /// `rect` after dragging a handle by `delta`. `handle` says which edges
   /// move, -1 for the left or top and 1 for the right or bottom per axis;
-  /// (0, 0) moves the whole rect.
-  static func adjust(_ rect: CGRect, handle: (x: Int, y: Int), by delta: CGSize) -> CGRect {
+  /// (0, 0) moves the whole rect. When `aspect` (normalized width/height in
+  /// rect space) is non-nil, the adjusted crop preserves that ratio.
+  static func adjust(_ rect: CGRect, handle: (x: Int, y: Int), by delta: CGSize, aspect: CGFloat? = nil) -> CGRect {
     if handle.x == 0 && handle.y == 0 {
       return CGRect(x: min(max(rect.minX + delta.width, 0), 1 - rect.width),
                     y: min(max(rect.minY + delta.height, 0), 1 - rect.height),
@@ -31,7 +32,57 @@ enum MediaEdit {
     if handle.x > 0 { maxX = max(min(maxX + delta.width, 1), minX + minimum) }
     if handle.y < 0 { minY = min(max(minY + delta.height, 0), maxY - minimum) }
     if handle.y > 0 { maxY = max(min(maxY + delta.height, 1), minY + minimum) }
-    return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    guard let aspect, aspect > 0 else {
+      return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+    var width = maxX - minX
+    var height = maxY - minY
+    if handle.x != 0 && handle.y == 0 {
+      height = width / aspect
+      let midY = (minY + maxY) / 2
+      minY = max(0, midY - height / 2)
+      maxY = min(1, minY + height)
+      if maxY - minY < height - 0.0001 {
+        minY = max(0, maxY - height)
+        height = maxY - minY
+        width = height * aspect
+        if handle.x < 0 { minX = maxX - width } else { maxX = minX + width }
+      }
+    } else if handle.y != 0 && handle.x == 0 {
+      width = height * aspect
+      let midX = (minX + maxX) / 2
+      minX = max(0, midX - width / 2)
+      maxX = min(1, minX + width)
+      if maxX - minX < width - 0.0001 {
+        minX = max(0, maxX - width)
+        width = maxX - minX
+        height = width / aspect
+        if handle.y < 0 { minY = maxY - height } else { maxY = minY + height }
+      }
+    } else {
+      // Corner drag: fit inside the dragged box while preserving aspect ratio.
+      if width / max(height, minimum) > aspect {
+        width = height * aspect
+      } else {
+        height = width / aspect
+      }
+      if handle.x < 0 { minX = max(0, maxX - width) } else { maxX = min(1, minX + width) }
+      if handle.y < 0 { minY = max(0, maxY - height) } else { maxY = min(1, minY + height) }
+    }
+    return CGRect(x: minX, y: minY, width: max(minimum, maxX - minX), height: max(minimum, maxY - minY))
+  }
+
+  /// Centers the largest crop rect with pixel aspect `targetRatio` inside `imageSize`.
+  static func centeredCrop(aspect targetRatio: CGFloat, in imageSize: CGSize) -> CGRect {
+    guard imageSize.width > 0, imageSize.height > 0, targetRatio > 0 else { return whole }
+    let imageRatio = imageSize.width / imageSize.height
+    if targetRatio >= imageRatio {
+      let h = imageRatio / targetRatio
+      return CGRect(x: 0, y: (1 - h) / 2, width: 1, height: h)
+    } else {
+      let w = targetRatio / imageRatio
+      return CGRect(x: (1 - w) / 2, y: 0, width: w, height: 1)
+    }
   }
 
   /// `rect` on the picture turned clockwise by quarter turns.
@@ -194,25 +245,36 @@ enum MediaEdit {
     return copy
   }
 
-  /// Exports the trimmed and cropped movie next to `url`, or into `scratch`.
-  /// A trim alone copies the samples as they are; a crop re-encodes.
-  static func exportVideo(_ url: URL, trim: CMTimeRange?, crop: CGRect?, in scratch: URL? = nil,
+  /// Exports the trimmed, rotated, and cropped movie next to `url`, or into `scratch`.
+  /// A trim alone copies the samples as they are; a rotation or crop re-encodes.
+  static func exportVideo(_ url: URL, trim: CMTimeRange?, crop: CGRect?, rotation: Int = 0, in scratch: URL? = nil,
                           progress: @escaping (Float) -> Void) async throws -> URL {
     let asset = AVURLAsset(url: url)
+    let turns = (rotation % 4 + 4) % 4
     var composition: AVVideoComposition?
-    if let crop {
+    if crop != nil || turns != 0 {
       guard let track = try await asset.loadTracks(withMediaType: .video).first
       else { throw Failure("\(url.lastPathComponent) has no video.") }
       let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
       let turned = natural.applying(transform)
-      let size = CGSize(width: abs(turned.width), height: abs(turned.height))
-      var area = pixels(crop, in: size)
+      let baseSize = CGSize(width: abs(turned.width), height: abs(turned.height))
+      let rotatedSize = turns % 2 == 0 ? baseSize : CGSize(width: baseSize.height, height: baseSize.width)
+      var area = crop.map { pixels($0, in: rotatedSize) } ?? CGRect(origin: .zero, size: rotatedSize)
       // Encoders want even dimensions.
       area.size = CGSize(width: max(2, floor(area.width / 2) * 2), height: max(2, floor(area.height / 2) * 2))
-      let flipped = CGRect(x: area.minX, y: size.height - area.maxY, width: area.width, height: area.height)
+      let flipped = CGRect(x: area.minX, y: rotatedSize.height - area.maxY, width: area.width, height: area.height)
+      let angle = -CGFloat(turns) * .pi / 2
       let video = try await AVMutableVideoComposition.videoComposition(with: asset) { request in
-        let image = request.sourceImage.cropped(to: flipped)
-          .transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))
+        var image = request.sourceImage
+        if turns != 0 {
+          image = image.transformed(by: CGAffineTransform(rotationAngle: angle))
+          let ext = image.extent
+          image = image.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
+        }
+        if crop != nil {
+          image = image.cropped(to: flipped)
+            .transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))
+        }
         request.finish(with: image, context: nil)
       }
       video.renderSize = area.size
@@ -270,8 +332,10 @@ struct ImageHeader: Equatable {
 
 /// How tiles share a window.
 enum TileLayout: String, CaseIterable, Identifiable {
-  /// Rows and columns, however many fit 4:3 pictures biggest.
+  /// Rows and columns, adapting to the actual pictures/videos' aspect ratio.
   case grid
+  /// Tightly packed rows that fill the full window width/height with minimal black bars.
+  case compact
   case row
   case column
   /// The active tile big, the others in a strip beside or below it.
@@ -284,6 +348,7 @@ enum TileLayout: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .grid: return "Grid"
+    case .compact: return "Tight Mosaic"
     case .row: return "Side by Side"
     case .column: return "Stacked"
     case .main: return "Main and Strip"
@@ -297,16 +362,24 @@ enum TileGrid {
   static let gap: CGFloat = 2
 
   /// `active` is the main tile's index; `aspects` are the pictures' widths
-  /// over their heights, for `shapes`.
+  /// over their heights, for adaptive grid & `shapes`.
   static func frames(count: Int, in size: CGSize, layout: TileLayout = .grid, active: Int = 0,
                      aspects: [CGFloat] = []) -> [CGRect] {
     guard count > 1 else { return count == 1 ? [CGRect(origin: .zero, size: size)] : [] }
+    let validAspects = aspects.filter { $0.isFinite && $0 > 0.1 && $0 < 10 }
+    let medianAspect: CGFloat = {
+      guard !validAspects.isEmpty else { return 16.0 / 9.0 }
+      let sorted = validAspects.sorted()
+      return sorted[sorted.count / 2]
+    }()
     switch layout {
     case .grid:
       return grid(count, in: size, columns: (1...count).max { a, b in
         let (one, other) = (cell(count, in: size, columns: a), cell(count, in: size, columns: b))
-        return min(one.width, one.height * 4 / 3) < min(other.width, other.height * 4 / 3)
+        return min(one.width, one.height * medianAspect) < min(other.width, other.height * medianAspect)
       } ?? 1)
+    case .compact:
+      return compact(count, in: size, targetAspect: medianAspect)
     case .row:
       return grid(count, in: size, columns: count)
     case .column:
@@ -314,8 +387,31 @@ enum TileGrid {
     case .main:
       return main(count, in: size, active: min(max(active, 0), count - 1))
     case .shapes:
-      return shapes((0..<count).map { $0 < aspects.count && aspects[$0] > 0 ? aspects[$0] : 4.0 / 3 }, in: size)
+      return shapes((0..<count).map { $0 < aspects.count && aspects[$0] > 0 ? aspects[$0] : medianAspect }, in: size)
     }
+  }
+
+  /// Stretches a short last row cleanly across the full window width so zero dead
+  /// black margins appear beside multi-video tiles.
+  private static func compact(_ count: Int, in size: CGSize, targetAspect: CGFloat) -> [CGRect] {
+    let columns = (1...count).max { a, b in
+      let (one, other) = (cell(count, in: size, columns: a), cell(count, in: size, columns: b))
+      return min(one.width, one.height * targetAspect) < min(other.width, other.height * targetAspect)
+    } ?? 1
+    let rows = (count + columns - 1) / columns
+    let rowHeight = max((size.height - gap * CGFloat(rows - 1)) / CGFloat(rows), 1)
+    var frames: [CGRect] = []
+    frames.reserveCapacity(count)
+    for row in 0..<rows {
+      let start = row * columns
+      let inRow = min(columns, count - start)
+      let tileWidth = max((size.width - gap * CGFloat(inRow - 1)) / CGFloat(inRow), 1)
+      let y = CGFloat(row) * (rowHeight + gap)
+      for col in 0..<inRow {
+        frames.append(CGRect(x: CGFloat(col) * (tileWidth + gap), y: y, width: tileWidth, height: rowHeight))
+      }
+    }
+    return frames
   }
 
   private static func cell(_ count: Int, in size: CGSize, columns: Int) -> CGSize {
@@ -398,37 +494,159 @@ enum TileGrid {
   }
 }
 
+/// Observable fleet-wide summary across all open Barista viewer windows so
+/// toolbars, menus, and Settings stay in sync with active video playback & mute.
+final class MediaFleetState: ObservableObject {
+  static let shared = MediaFleetState()
+
+  @Published private(set) var openVideoCount = 0
+  @Published private(set) var activePlayerCount = 0
+  @Published private(set) var playingCount = 0
+  @Published private(set) var allMuted = false
+  @Published private(set) var globalMuted = false
+  @Published private(set) var openMediaWindowCount = 0
+
+  private init() {}
+
+  func setGlobalMuted(_ muted: Bool) {
+    if globalMuted != muted { globalMuted = muted }
+  }
+
+  func refresh() {
+    let allVideos = MediaPlayerPool.shared.allRegisteredVideos()
+    let openCount = allVideos.count
+    let activeCount = allVideos.filter { $0.player != nil && !$0.suspended }.count
+    let playing = allVideos.filter(\.isPlaying).count
+    let muted = openCount > 0 ? allVideos.allSatisfy(\.isMuted) : globalMuted
+    let windowCount = ViewerController.shared.mediaWindows.count
+    if openVideoCount != openCount { openVideoCount = openCount }
+    if activePlayerCount != activeCount { activePlayerCount = activeCount }
+    if playingCount != playing { playingCount = playing }
+    if allMuted != muted { allMuted = muted }
+    if openMediaWindowCount != windowCount { openMediaWindowCount = windowCount }
+  }
+}
+
 /// Coordinates active `AVPlayer`s across viewer windows and tile batches so
-/// opening dozens of movies keeps decoder & memory overhead bounded.
+/// dozens of simultaneous videos play without interruption while scaling
+/// cleanly with the active `MemoryProfile`.
 final class MediaPlayerPool {
   static let shared = MediaPlayerPool()
 
+  private var registered: [ObjectIdentifier: WeakBox] = [:]
   private var active: [ObjectIdentifier: WeakBox] = [:]
   private var order: [ObjectIdentifier] = []
-  private let limit = 4
+  /// Active decoder slot cap; `0` means unlimited (no automatic eviction).
+  private(set) var limit: Int = MemoryProfile.high.defaultMaxActiveVideos
 
   private final class WeakBox {
     weak var media: MediaState?
     init(_ media: MediaState) { self.media = media }
   }
 
+  var isUnlimited: Bool { limit <= 0 }
+
+  var activeCount: Int {
+    pruneDead()
+    return order.count
+  }
+
+  func canAutoActivate() -> Bool {
+    pruneDead()
+    return limit <= 0 || order.count < limit
+  }
+
+  func setLimit(_ newLimit: Int) {
+    let normalized = newLimit <= 0 ? 0 : max(newLimit, 1)
+    limit = normalized
+    evictExcess(excluding: nil)
+    rebalanceBuffers()
+    MediaFleetState.shared.refresh()
+  }
+
+  func register(_ media: MediaState) {
+    guard media.isVideo else { return }
+    registered[ObjectIdentifier(media)] = WeakBox(media)
+    MediaFleetState.shared.refresh()
+  }
+
+  func unregister(_ media: MediaState) {
+    let id = ObjectIdentifier(media)
+    registered[id] = nil
+    active[id] = nil
+    order.removeAll { $0 == id }
+    MediaFleetState.shared.refresh()
+  }
+
+  func allRegisteredVideos() -> [MediaState] {
+    registered = registered.filter { $0.value.media != nil }
+    return registered.values.compactMap(\.media)
+  }
+
   func activate(_ media: MediaState) {
     let id = ObjectIdentifier(media)
+    registered[id] = WeakBox(media)
     active[id] = WeakBox(media)
     order.removeAll { $0 == id || active[$0]?.media == nil }
     order.append(id)
-    while order.count > limit {
-      let oldest = order.removeFirst()
-      if let victim = active.removeValue(forKey: oldest)?.media, victim !== media {
-        victim.releasePlayerForPool()
-      }
-    }
+    evictExcess(excluding: media)
+    rebalanceBuffers()
+    MediaFleetState.shared.refresh()
   }
 
   func deactivate(_ media: MediaState) {
     let id = ObjectIdentifier(media)
     active[id] = nil
     order.removeAll { $0 == id }
+    rebalanceBuffers()
+    MediaFleetState.shared.refresh()
+  }
+
+  private func pruneDead() {
+    order.removeAll { active[$0]?.media == nil }
+    active = active.filter { $0.value.media != nil }
+  }
+
+  /// Evicts lowest-priority slots first (occluded/paused -> visible/paused ->
+  /// occluded/playing -> oldest visible/playing) so active viewing is never interrupted.
+  private func evictExcess(excluding protected: MediaState?) {
+    pruneDead()
+    guard limit > 0 else { return }
+    while order.count > limit {
+      guard let victimID = pickVictim(excluding: protected) else { break }
+      order.removeAll { $0 == victimID }
+      if let victim = active.removeValue(forKey: victimID)?.media, victim !== protected {
+        victim.releasePlayerForPool()
+      }
+    }
+  }
+
+  private func pickVictim(excluding protected: MediaState?) -> ObjectIdentifier? {
+    var best: (id: ObjectIdentifier, rank: Int)?
+    for id in order {
+      guard let media = active[id]?.media, media !== protected else { continue }
+      let rank: Int
+      if media.isOutOfSight && !media.isPlaying { rank = 0 }
+      else if !media.isPlaying { rank = 1 }
+      else if media.isOutOfSight { rank = 2 }
+      else { rank = 3 }
+      if best == nil || rank < best!.rank {
+        best = (id, rank)
+        if rank == 0 { break }
+      }
+    }
+    return best?.id
+  }
+
+  /// Scales each active `AVPlayerItem`'s forward buffer smoothly with the
+  /// current simultaneous video count and memory profile.
+  private func rebalanceBuffers() {
+    let duration = ViewerPreferences.shared.memoryProfile.forwardBufferDuration(activeVideos: max(order.count, 1))
+    for id in order {
+      if let item = active[id]?.media?.player?.currentItem {
+        item.preferredForwardBufferDuration = duration
+      }
+    }
   }
 }
 
@@ -449,10 +667,15 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   private static let decodeQueue: OperationQueue = {
     let queue = OperationQueue()
     queue.name = "dev.barista.media.decode"
-    queue.maxConcurrentOperationCount = 3
-    queue.qualityOfService = .userInitiated
+    queue.maxConcurrentOperationCount = MemoryProfile.high.decodeConcurrency
+    queue.qualityOfService = .userInteractive
     return queue
   }()
+
+  static func configureDecodeQueue(concurrency: Int, highPriority: Bool) {
+    decodeQueue.maxConcurrentOperationCount = max(2, concurrency)
+    decodeQueue.qualityOfService = highPriority ? .userInteractive : .userInitiated
+  }
   enum Zoom: Equatable {
     /// This part of the picture, in fractions with the origin top left, as big as fits.
     case region(CGRect)
@@ -526,6 +749,9 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   @Published fileprivate(set) var trimming = false
   @Published private(set) var trim: CMTimeRange?
   @Published private(set) var status: String?
+  @Published private(set) var isMuted: Bool = MediaFleetState.shared.globalMuted
+  @Published private(set) var isPlaying: Bool = false
+  @Published private(set) var isBridgingVideo: Bool = false
   /// Nominal video frame rate used to step single frames when scrubbing.
   private(set) var frameRate: Double = 30
 
@@ -559,21 +785,26 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   private var sized = false
   private var saving = false
   @Published private(set) var suspended = false
-  private var stopped = false
+  private(set) var stopped = false
   private var started = false
   private var playerDeferred = false
   private var resumeAt: CMTime?
   /// Its window is out of sight or minimized; a loop starting over waits.
-  private var outOfSight = false
+  private(set) var isOutOfSight = false
   /// The movie was playing when its window went out of sight, so it plays
   /// again when the window shows.
   private var playsWhenShown = false
   private var beforeCrop: Zoom?
   private var watcher: FileWatcher?
   private var endObserver: NSObjectProtocol?
+  private var timeControlObservation: NSKeyValueObservation?
   private var posterGenerator: AVAssetImageGenerator?
+  /// Local playable MP4 URL produced by `VideoFormatBridge` for non-AVFoundation containers.
+  private var bridgedPlayableURL: URL?
+  private var bridgeTask: Task<Void, Never>?
 
   var isVideo: Bool { kind == .video }
+  var isFavorite: Bool { CollectionStore.shared.contains(url, in: CollectionStore.favorites) }
   var hasEdits: Bool { rotation != 0 || trim != nil || applied != nil }
   var isFitted: Bool {
     if case .region = zoom { return true }
@@ -588,12 +819,16 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     self.order = order
     self.tileCount = max(tiles, 1)
     let raw = Self.screenPixels / Double(max(tiles, 1)).squareRoot().rounded(.up)
-    baseLimit = tiles > 4 ? min(raw, 1280) : raw
+    let multiCap = ViewerPreferences.shared.memoryProfile.multiTileBasePixels(screenPixels: Self.screenPixels)
+    baseLimit = tiles > 4 ? min(raw, multiCap) : raw
+    if kind == .video { MediaPlayerPool.shared.register(self) }
     if deferred { suspended = true } else { load(fresh: true) }
   }
 
   deinit {
-    MediaPlayerPool.shared.deactivate(self)
+    bridgeTask?.cancel()
+    timeControlObservation?.invalidate()
+    MediaPlayerPool.shared.unregister(self)
     endObserver.map(NotificationCenter.default.removeObserver)
   }
 
@@ -642,21 +877,40 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       decoded = 0
       requested = 0
       suspended = false
-      outOfSight = false
+      isOutOfSight = false
       playsWhenShown = false
+      isPlaying = false
+      isBridgingVideo = false
+      bridgedPlayableURL = nil
+      bridgeTask?.cancel()
+      bridgeTask = nil
       resumeAt = nil
       beforeCrop = nil
       status = nil
       frameRate = 30
+      isMuted = MediaFleetState.shared.globalMuted
       watch()
       updatePosition()
     }
-    if isVideo { loadMovie(fresh: fresh) } else { loadPicture(fresh: fresh) }
+    if isVideo {
+      MediaPlayerPool.shared.register(self)
+      loadMovie(fresh: fresh)
+    } else {
+      MediaPlayerPool.shared.unregister(self)
+      loadPicture(fresh: fresh)
+    }
     if showsInfo { loadInfo() }
   }
 
+  private var loadingOpeners = false
+  private var cachedSiblings: [URL]?
+
   private func stepOrder() -> [URL] {
-    order?() ?? ViewerKind.siblings(of: url)
+    if let explicit = order?() { return explicit }
+    if let cached = cachedSiblings { return cached }
+    let computed = ViewerKind.siblings(of: url)
+    cachedSiblings = computed
+    return computed
   }
 
   func setTilePosition(index: Int, count: Int, step: @escaping (Int) -> Void) {
@@ -671,13 +925,64 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   private func updatePosition() {
     guard stepInTiles == nil else { return }
-    let siblings = stepOrder()
-    position = siblings.firstIndex(of: url).map { ($0 + 1, siblings.count) }
+    cachedSiblings = nil
+    if let explicit = order?() {
+      position = explicit.firstIndex(of: url).map { ($0 + 1, explicit.count) }
+      return
+    }
+    let targetURL = url
+    let gen = generation
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let siblings = ViewerKind.siblings(of: targetURL)
+      let pos = siblings.firstIndex(of: targetURL).map { ($0 + 1, siblings.count) }
+      DispatchQueue.main.async {
+        guard let self, self.generation == gen, self.stepInTiles == nil else { return }
+        self.cachedSiblings = siblings
+        self.position = pos
+      }
+    }
+  }
+
+  private func makeOptimizedPlayer(for mediaURL: URL) -> AVPlayer {
+    let asset = AVURLAsset(url: mediaURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+    let item = AVPlayerItem(asset: asset)
+    item.preferredForwardBufferDuration = ViewerPreferences.shared.memoryProfile.forwardBufferDuration(
+      activeVideos: MediaPlayerPool.shared.activeCount + 1
+    )
+    if let trim {
+      item.reversePlaybackEndTime = trim.start
+      item.forwardPlaybackEndTime = trim.end
+    }
+    let player = AVPlayer(playerItem: item)
+    player.actionAtItemEnd = .pause
+    player.automaticallyWaitsToMinimizeStalling = false
+    player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+    player.isMuted = isMuted || MediaFleetState.shared.globalMuted
+    return player
+  }
+
+  private func attachPlayer(_ player: AVPlayer) {
+    timeControlObservation?.invalidate()
+    self.player = player
+    watchEnd(of: player.currentItem)
+    timeControlObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+      let playing = player.timeControlStatus == .playing || player.rate != 0
+      DispatchQueue.main.async {
+        guard let self, self.player === player else { return }
+        if self.isPlaying != playing {
+          self.isPlaying = playing
+          MediaFleetState.shared.refresh()
+          PerformanceController.shared.refreshActivity()
+        }
+      }
+    }
   }
 
   private func loadMovie(fresh: Bool) {
     // A recording still being written changes on every write.
     guard fresh || (player == nil && !playerDeferred) else { return }
+    bridgeTask?.cancel()
+    bridgeTask = nil
     header = nil
     original = nil
     image = nil
@@ -685,54 +990,137 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     if fresh {
       size = nil
       pixelSize = nil
+      bridgedPlayableURL = nil
     }
     MediaPlayerPool.shared.deactivate(self)
+    timeControlObservation?.invalidate()
+    timeControlObservation = nil
     player?.pause()
     player?.replaceCurrentItem(with: nil)
+    player = nil
+    isPlaying = false
     watchEnd(of: nil)
-    if tileCount > 4 {
+
+    if VideoFormatBridge.needsBridge(url) {
+      loadBridgedMovie(url, generation: generation, fresh: fresh, autoPlay: false)
+      return
+    }
+
+    if !MediaPlayerPool.shared.canAutoActivate() {
       player = nil
       playerDeferred = true
       loadVideoPoster(url, generation: generation)
     } else {
       playerDeferred = false
-      let player = AVPlayer(url: url)
-      player.actionAtItemEnd = .pause
-      self.player = player
-      watchEnd(of: player.currentItem)
+      let player = makeOptimizedPlayer(for: url)
+      attachPlayer(player)
       MediaPlayerPool.shared.activate(self)
     }
     loadVideo(url, generation: generation, fresh: fresh)
   }
 
+  private func loadBridgedMovie(_ source: URL, generation: Int, fresh: Bool, autoPlay: Bool) {
+    isBridgingVideo = true
+    playerDeferred = false
+    // Extract quick poster + probe metadata immediately so the window sizes and shows a frame fast.
+    Task.detached(priority: ViewerPreferences.shared.priorityBoost ? .high : .userInitiated) { [weak self] in
+      let poster = VideoFormatBridge.shared.posterImage(for: source, maxPixels: 960)
+      let probe = VideoFormatBridge.shared.probe(source)
+      DispatchQueue.main.async {
+        guard let self, self.generation == generation, self.url == source, !self.stopped else { return }
+        if let poster, self.image == nil { self.image = poster }
+        if let probe {
+          var rows: [InfoRow] = []
+          if let sz = probe.size {
+            rows.append(InfoRow("Size", "\(Int(sz.width)) × \(Int(sz.height)) px"))
+            self.size = sz
+            self.pixelSize = sz
+            if fresh { self.place(sz) }
+          }
+          if probe.fps > 0 {
+            self.frameRate = probe.fps
+            rows.append(InfoRow("Frame Rate", String(format: "%.3g fps", probe.fps)))
+          }
+          if !probe.videoCodec.isEmpty { rows.append(InfoRow("Video", probe.videoCodec.uppercased())) }
+          if probe.duration > 0 { rows.append(InfoRow("Duration", Self.clock(probe.duration))) }
+          if !probe.audioCodec.isEmpty { rows.append(InfoRow("Audio", probe.audioCodec.uppercased())) }
+          rows.append(InfoRow("Bridge", "Hardware Remux / VideoToolbox"))
+          self.info = rows + Self.fileRows(source)
+        }
+      }
+    }
+
+    bridgeTask?.cancel()
+    bridgeTask = Task { [weak self] in
+      do {
+        let converted = try await VideoFormatBridge.shared.playableURL(for: source) { [weak self] msg in
+          DispatchQueue.main.async {
+            guard let self, self.generation == generation, self.url == source else { return }
+            self.show(status: msg, clears: false)
+          }
+        }
+        DispatchQueue.main.async {
+          guard let self, self.generation == generation, self.url == source, !self.stopped else { return }
+          self.bridgedPlayableURL = converted
+          self.isBridgingVideo = false
+          self.status = nil
+          if !self.suspended {
+            let player = self.makeOptimizedPlayer(for: converted)
+            self.attachPlayer(player)
+            MediaPlayerPool.shared.activate(self)
+            if let resumeAt = self.resumeAt {
+              player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            if autoPlay || self.playsWhenShown {
+              self.playsWhenShown = false
+              player.play()
+            }
+            if self.size == nil {
+              self.loadVideo(converted, generation: generation, fresh: fresh)
+            }
+          }
+        }
+      } catch {
+        DispatchQueue.main.async {
+          guard let self, self.generation == generation, self.url == source, !self.stopped else { return }
+          self.isBridgingVideo = false
+          self.status = nil
+          self.error = error.localizedDescription
+        }
+      }
+    }
+  }
+
   /// Lazily activates an `AVPlayer` inside `MediaPlayerPool` for a deferred tile video.
   func ensurePlayer() {
     guard isVideo, player == nil else { return }
+    if VideoFormatBridge.needsBridge(url), bridgedPlayableURL == nil {
+      if !isBridgingVideo { loadBridgedMovie(url, generation: generation, fresh: false, autoPlay: true) }
+      return
+    }
+    let mediaURL = bridgedPlayableURL ?? url
     playerDeferred = false
     suspended = false
+    let player = makeOptimizedPlayer(for: mediaURL)
+    attachPlayer(player)
     MediaPlayerPool.shared.activate(self)
-    let player = AVPlayer(url: url)
-    player.actionAtItemEnd = .pause
-    if let trim, let item = player.currentItem {
-      item.reversePlaybackEndTime = trim.start
-      item.forwardPlaybackEndTime = trim.end
-    }
-    self.player = player
-    watchEnd(of: player.currentItem)
     if let resumeAt { player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) }
   }
 
-  /// All viewer windows share four decoder slots; evicted movies keep a poster.
+  /// When the configurable active decoder limit is hit, evicted movies keep a poster and resume timestamp.
   func releasePlayerForPool() {
     guard isVideo, let player else { return }
     resumeAt = player.currentTime()
     playsWhenShown = false
+    timeControlObservation?.invalidate()
+    timeControlObservation = nil
     player.pause()
     player.replaceCurrentItem(with: nil)
     watchEnd(of: nil)
     self.player = nil
+    isPlaying = false
     playerDeferred = true
-    if image == nil { loadVideoPoster(url, generation: generation) }
+    if image == nil { loadVideoPoster(bridgedPlayableURL ?? url, generation: generation) }
   }
 
   private func loadVideoPoster(_ url: URL, at time: CMTime = .zero, generation: Int, allowWhileSuspended: Bool = false) {
@@ -787,13 +1175,18 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   /// Pauses and releases the player, for a closed window or tile.
   func stop() {
     stopped = true
+    bridgeTask?.cancel()
+    bridgeTask = nil
+    timeControlObservation?.invalidate()
+    timeControlObservation = nil
     posterGenerator?.cancelAllCGImageGeneration()
     posterGenerator = nil
     generation += 1
-    MediaPlayerPool.shared.deactivate(self)
+    MediaPlayerPool.shared.unregister(self)
     player?.pause()
     player?.replaceCurrentItem(with: nil)
     player = nil
+    isPlaying = false
     watchEnd(of: nil)
     watcher = nil
     original = nil
@@ -802,10 +1195,12 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
 
   /// Pauses a movie whose window went out of sight; `resume` plays it again.
   func pause() {
-    outOfSight = true
+    isOutOfSight = true
     guard let player, player.rate != 0 else { return }
     playsWhenShown = true
     player.pause()
+    isPlaying = false
+    MediaFleetState.shared.refresh()
   }
 
   /// Lets go of the pixels and the movie's decoder until `resume`, for a
@@ -815,7 +1210,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     posterGenerator?.cancelAllCGImageGeneration()
     posterGenerator = nil
     suspended = true
-    outOfSight = true
+    isOutOfSight = true
     generation += 1
     let gen = generation
     MediaPlayerPool.shared.deactivate(self)
@@ -826,17 +1221,20 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
         if current.isValid && !current.isIndefinite { resumeAt = current }
       }
       if isVideo && keepingPoster {
-        loadVideoPoster(url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
+        loadVideoPoster(bridgedPlayableURL ?? url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
       }
       player.pause()
       player.replaceCurrentItem(with: nil)
+      isPlaying = false
       watchEnd(of: nil)
-      if tileCount > 4 {
+      if !MediaPlayerPool.shared.isUnlimited && tileCount > max(12, MediaPlayerPool.shared.limit) {
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
         self.player = nil
         playerDeferred = true
       }
     } else if isVideo && image == nil && keepingPoster {
-      loadVideoPoster(url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
+      loadVideoPoster(bridgedPlayableURL ?? url, at: resumeAt ?? .zero, generation: gen, allowWhileSuspended: true)
     }
     if !isVideo || !keepingPoster {
       original = nil
@@ -844,13 +1242,14 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       decoded = 0
       requested = 0
     }
+    MediaFleetState.shared.refresh()
   }
 
   /// The window shows again: back from `suspend`, and a movie `pause` or
   /// `suspend` stopped plays again.
   func resume() {
     guard !stopped else { return }
-    outOfSight = false
+    isOutOfSight = false
     let shouldPlay = playsWhenShown
     playsWhenShown = false
     if !started {
@@ -860,29 +1259,43 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     if suspended {
       suspended = false
       if isVideo {
-        if size == nil { loadVideo(url, generation: generation, fresh: false) }
+        if VideoFormatBridge.needsBridge(url), bridgedPlayableURL == nil {
+          if !isBridgingVideo { loadBridgedMovie(url, generation: generation, fresh: false, autoPlay: shouldPlay) }
+          return
+        }
+        let mediaURL = bridgedPlayableURL ?? url
+        if size == nil { loadVideo(mediaURL, generation: generation, fresh: false) }
         if let player {
           MediaPlayerPool.shared.activate(self)
-          let item = AVPlayerItem(url: url)
+          let asset = AVURLAsset(url: mediaURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+          let item = AVPlayerItem(asset: asset)
+          item.preferredForwardBufferDuration = ViewerPreferences.shared.memoryProfile.forwardBufferDuration(
+            activeVideos: max(MediaPlayerPool.shared.activeCount, 1)
+          )
           if let trim {
             item.reversePlaybackEndTime = trim.start
             item.forwardPlaybackEndTime = trim.end
           }
           player.replaceCurrentItem(with: item)
+          player.isMuted = isMuted || MediaFleetState.shared.globalMuted
           watchEnd(of: item)
           if let resumeAt, resumeAt.isValid, !resumeAt.isIndefinite, resumeAt.seconds > 0.01 {
             player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
               guard finished && shouldPlay else { return }
               DispatchQueue.main.async {
-                guard let self, !self.suspended, !self.outOfSight, !self.stopped,
+                guard let self, !self.suspended, !self.isOutOfSight, !self.stopped,
                       let player, self.player === player, player.currentItem === item else { return }
                 player.play()
               }
             }
             return
           }
-        } else if playerDeferred, image == nil {
-          loadVideoPoster(url, at: resumeAt ?? .zero, generation: generation)
+        } else if playerDeferred {
+          if MediaPlayerPool.shared.canAutoActivate() {
+            ensurePlayer()
+          } else if image == nil {
+            loadVideoPoster(mediaURL, at: resumeAt ?? .zero, generation: generation)
+          }
         }
       } else {
         decode(limit: baseLimit)
@@ -999,7 +1412,21 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
   // MARK: Edits
 
   func rotate(_ quarterTurns: Int) {
-    guard !isVideo, header != nil, !cropping else { return }
+    guard !cropping else { return }
+    if isVideo {
+      guard let currentSize = size else { return }
+      rotation = (rotation + quarterTurns + 4) % 4
+      applied = applied.map { MediaEdit.turn($0, quarterTurns: quarterTurns) }
+      if abs(quarterTurns) % 2 == 1 {
+        size = CGSize(width: currentSize.height, height: currentSize.width)
+        if let px = pixelSize {
+          pixelSize = CGSize(width: px.height, height: px.width)
+        }
+      }
+      show(status: rotation == 0 ? "Reset rotation" : "Rotated \(rotation * 90)° — Save keeps it")
+      return
+    }
+    guard header != nil else { return }
     rotation = (rotation + quarterTurns + 4) % 4
     applied = applied.map { MediaEdit.turn($0, quarterTurns: quarterTurns) }
     geometry()
@@ -1054,10 +1481,57 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     if let range { trim = range }
   }
 
+  func play() {
+    guard isVideo, !stopped else { return }
+    if suspended { resume() }
+    if player == nil { ensurePlayer() }
+    player?.isMuted = isMuted || MediaFleetState.shared.globalMuted
+    player?.play()
+    if player != nil { isPlaying = true }
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
+  }
+
+  func pausePlayback() {
+    guard isVideo else { return }
+    playsWhenShown = false
+    player?.pause()
+    isPlaying = false
+    MediaFleetState.shared.refresh()
+    PerformanceController.shared.refreshActivity()
+  }
+
   func togglePlayback() {
     if player == nil, isVideo { ensurePlayer() }
     guard let player else { return }
-    if player.timeControlStatus == .playing { player.pause() } else { player.play() }
+    if player.timeControlStatus == .playing || player.rate != 0 {
+      pausePlayback()
+    } else {
+      play()
+    }
+  }
+
+  func setMuted(_ muted: Bool) {
+    if isMuted != muted { isMuted = muted }
+    player?.isMuted = muted
+    MediaFleetState.shared.refresh()
+  }
+
+  func toggleMute() {
+    setMuted(!isMuted)
+    show(status: isMuted ? "Muted" : "Unmuted")
+  }
+
+  func toggleFavorite() {
+    let store = CollectionStore.shared
+    store.refresh()
+    if store.contains(url, in: CollectionStore.favorites) {
+      store.remove([url], from: CollectionStore.favorites)
+      show(status: "Removed from Favorites")
+    } else {
+      show(status: CollectionMenu.add([url], to: CollectionStore.favorites, store: store))
+    }
+    objectWillChange.send()
   }
 
   /// Writes the turn, crop, and trim over this file, puts the original in
@@ -1096,9 +1570,11 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     }
     if isVideo {
       let trim = trim
+      let rotation = rotation
+      let exportSource = bridgedPlayableURL ?? url
       Task { [weak self] in
         do {
-          done(.success(try await MediaEdit.exportVideo(url, trim: trim, crop: area, in: scratch) { fraction in
+          done(.success(try await MediaEdit.exportVideo(exportSource, trim: trim, crop: area, rotation: rotation, in: scratch) { fraction in
             self?.show(status: "Saving… \(Int(fraction * 100))%", clears: false)
           }))
         } catch {
@@ -1157,9 +1633,20 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
     }
   }
 
-  /// Apps for the Open With menu, looked up when the bar first shows.
+  /// Apps for the Open With menu, looked up off the main thread when the bar first shows.
   func loadOpeners() {
-    if openers.isEmpty { openers = DefaultApps.choices(for: url) }
+    guard openers.isEmpty, !loadingOpeners else { return }
+    loadingOpeners = true
+    let targetURL = url
+    let gen = generation
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let found = DefaultApps.choices(for: targetURL)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.loadingOpeners = false
+        if self.generation == gen { self.openers = found }
+      }
+    }
   }
 
   // MARK: Loading
@@ -1224,7 +1711,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       guard finished else { return }
       DispatchQueue.main.async {
         guard let self, let player, self.player === player, !self.suspended else { return }
-        if self.outOfSight { self.playsWhenShown = true } else { player.play() }
+        if self.isOutOfSight { self.playsWhenShown = true } else { player.play() }
       }
     }
   }
@@ -1256,7 +1743,7 @@ final class MediaState: ObservableObject, Identifiable, @unchecked Sendable {
       }
       let file = Self.fileRows(url)
       DispatchQueue.main.async {
-        guard let self, self.url == url else { return }
+        guard let self, self.url == url || self.bridgedPlayableURL == url else { return }
         self.info = rows + file
         self.frameRate = fps
         guard let shown, self.generation == generation else { return }
@@ -1357,90 +1844,220 @@ enum MediaMenu {
       return menu
     }
     let preferences = ViewerPreferences.shared
+    let fleet = MediaFleetState.shared
+
+    // 1. Primary Quick Actions
     if media.isVideo {
-      add(media.player?.timeControlStatus == .playing ? "Pause" : "Play", " ") { media.togglePlayback() }
-      add("Loop Movies", on: preferences.loopsMovies) { preferences.set(loopsMovies: !preferences.loopsMovies) }
+      add(media.isPlaying ? "Pause" : "Play", " ") { media.togglePlayback() }
+      add(media.isMuted ? "Unmute" : "Mute", "m", .shift, on: media.isMuted) { media.toggleMute() }
       menu.addItem(.separator())
-      add("Trim…", "t") { media.beginTrimming() }
     }
-    add("Zoom to Fit", "0") { media.fit() }
-    add("Actual Size", "1") { media.magnify(to: 1) }
-    add("Zoom In", "+") { media.magnify(by: 1) }
-    add("Zoom Out", "-") { media.magnify(by: -1) }
+    add("AI Enhance & Generate Studio…", "e", on: model.showsEnhanceStudio) {
+      model.showsEnhanceStudio.toggle()
+    }
+    add("Open in Kino…") {
+      KinoHandoff.open([media.url])
+    }
+    add("Add to AI Media Lab Queue") {
+      AIMediaStudioQueue.shared.stage([media.url])
+      media.show(status: "Added to AI Media Lab Queue")
+    }
+    add(media.isFavorite ? "Remove from Favorites" : "Add to Favorites", "f", .shift, on: media.isFavorite) {
+      media.toggleFavorite()
+    }
+    if media.hasEdits {
+      menu.addItem(.separator())
+      add("Save Edits", "s", .command) { media.save() }
+      add("Save Copy…", "s", [.command, .shift]) { media.saveCopy() }
+    }
+    menu.addItem(.separator())
+
+    // 2. Edit & Transform
+    let editSub = submenu("Edit & Transform")
+    add("Crop…", "c", to: editSub) { media.beginCrop() }
+    if !media.isVideo, media.viewIsPartial {
+      add("Crop to Visible View", "c", .shift, to: editSub) { media.cropToView() }
+    }
+    if media.applied != nil {
+      add("Remove Crop", to: editSub) { media.clearCrop() }
+    }
+    if media.isVideo {
+      add("Trim Video…", "t", to: editSub) { media.beginTrimming() }
+    }
+    editSub.addItem(.separator())
+    add("Rotate Left", "r", .shift, to: editSub) { media.rotate(-1) }
+    add("Rotate Right", "r", to: editSub) { media.rotate(1) }
+
+    // 3. Zoom & View
+    let viewSub = submenu("Zoom & View")
+    add("Zoom to Fit", "0", to: viewSub) { media.fit() }
+    add("Actual Size (100%)", "1", to: viewSub) { media.magnify(to: 1) }
+    add("Zoom In", "+", to: viewSub) { media.magnify(by: 1) }
+    add("Zoom Out", "-", to: viewSub) { media.magnify(by: -1) }
+    viewSub.addItem(.separator())
     if !media.isVideo {
-      add("Sharp Pixels", "p", on: media.pixelated) { media.pixelated.toggle() }
+      add("Sharp Pixels (Nearest Neighbor)", "p", on: media.pixelated, to: viewSub) { media.pixelated.toggle() }
     }
-    let scroll = submenu("Scroll to Zoom")
+    if model.tiles.count == 1 {
+      add("Fit Window to Media", "f", .option, to: viewSub) { model.fitWindowToMedia() }
+      if media.isVideo {
+        add(model.soloFills ? "Fit Whole Video" : "Fill Window (No Black Bars)", "f", on: model.soloFills, to: viewSub) {
+          model.soloFills.toggle()
+        }
+      }
+    }
+    add("Resize Window on Zoom", on: preferences.resizeWindowOnZoom, to: viewSub) {
+      preferences.set(resizeWindowOnZoom: !preferences.resizeWindowOnZoom)
+    }
+    viewSub.addItem(.separator())
+    let scrollHolder = NSMenuItem(title: "Scroll to Zoom", action: nil, keyEquivalent: "")
+    let scroll = NSMenu(title: "Scroll to Zoom")
     for choice in ViewerPreferences.ScrollZoom.allCases {
       let title = media.isVideo && choice == .off ? "Off (Scrub)" : choice.title
       add(title, on: preferences.scrollZoom == choice, to: scroll) { preferences.set(scrollZoom: choice) }
     }
-    let zoomOut = submenu("Zoom-out Mode")
+    scrollHolder.submenu = scroll
+    viewSub.addItem(scrollHolder)
+
+    let zoomOutHolder = NSMenuItem(title: "Zoom-out Mode", action: nil, keyEquivalent: "")
+    let zoomOut = NSMenu(title: "Zoom-out Mode")
     for choice in ViewerPreferences.ZoomOutMode.allCases {
       add(choice.title, on: preferences.zoomOutMode == choice, to: zoomOut) { preferences.set(zoomOutMode: choice) }
     }
-    let zoomStep = submenu("Zoom Step")
+    zoomOutHolder.submenu = zoomOut
+    viewSub.addItem(zoomOutHolder)
+
+    let zoomStepHolder = NSMenuItem(title: "Zoom Step", action: nil, keyEquivalent: "")
+    let zoomStep = NSMenu(title: "Zoom Step")
     for choice in ViewerPreferences.ZoomStep.allCases {
       add(choice.title, on: preferences.zoomStep == choice, to: zoomStep) { preferences.set(zoomStep: choice) }
     }
-    add("Resize Window on Zoom", on: preferences.resizeWindowOnZoom) {
-      preferences.set(resizeWindowOnZoom: !preferences.resizeWindowOnZoom)
+    zoomStepHolder.submenu = zoomStep
+    viewSub.addItem(zoomStepHolder)
+
+    // 4. Playback & Fleet (for videos)
+    if media.isVideo {
+      let playSub = submenu("Playback & Fleet")
+      add("Loop Movies", on: preferences.loopsMovies, to: playSub) {
+        preferences.set(loopsMovies: !preferences.loopsMovies)
+      }
+      if fleet.openVideoCount > 1 || model.tiles.filter(\.isVideo).count > 1 {
+        playSub.addItem(.separator())
+        add("Play All Open Videos", " ", .shift, to: playSub) { ViewerController.shared.playAllOpen() }
+        add("Pause All Open Videos", to: playSub) { ViewerController.shared.pauseAllOpen() }
+        add("Mute All Open Videos", "m", [.command, .option], on: fleet.allMuted, to: playSub) {
+          ViewerController.shared.muteAllOpen()
+        }
+        add("Unmute All Open Videos", to: playSub) { ViewerController.shared.unmuteAllOpen() }
+        if model.tiles.filter(\.isVideo).count > 1 {
+          playSub.addItem(.separator())
+          add("Play All in This Window", to: playSub) { model.playAllInWindow() }
+          add("Pause All in This Window", to: playSub) { model.pauseAllInWindow() }
+          add("Mute All in This Window", to: playSub) { model.muteAllInWindow(true) }
+          add("Unmute All in This Window", to: playSub) { model.muteAllInWindow(false) }
+        }
+      }
+      playSub.addItem(.separator())
+      for policy in ViewerPreferences.BackgroundPolicy.allCases {
+        add("Background: \(policy.title)", on: preferences.backgroundPolicy == policy, to: playSub) {
+          preferences.set(backgroundPolicy: policy)
+        }
+      }
     }
-    if !media.isVideo {
-      menu.addItem(.separator())
-      add("Rotate Left", "r", .shift) { media.rotate(-1) }
-      add("Rotate Right", "r") { media.rotate(1) }
+
+    // 5. Window, Tiles & Performance
+    let winSub = submenu("Window & Docking")
+    add("Toggle Full Display Height", "f", [.command, .shift], to: winSub) {
+      ViewerController.toggleFullHeight(model.ownerWindow)
     }
-    add("Crop…", "c") { media.beginCrop() }
-    if !media.isVideo, media.viewIsPartial { add("Crop to View", "c", .shift) { media.cropToView() } }
-    if media.applied != nil { add("Remove Crop") { media.clearCrop() } }
-    if media.hasEdits {
-      add("Save", "s", .command) { media.save() }
-      add("Save Copy", "s", [.command, .shift]) { media.saveCopy() }
+    add("Allow Full Display Height", on: preferences.allowFullHeight, to: winSub) {
+      preferences.set(allowFullHeight: !preferences.allowFullHeight)
     }
+    add("Free Resize Video Windows", on: preferences.freeResizeVideos, to: winSub) {
+      preferences.set(freeResizeVideos: !preferences.freeResizeVideos)
+    }
+    add("Prioritize Over Other Apps", on: preferences.priorityBoost, to: winSub) {
+      preferences.set(priorityBoost: !preferences.priorityBoost)
+    }
+    winSub.addItem(.separator())
+    add("Combine All Open as Live Tiles", "l", [.command, .option], to: winSub) {
+      _ = ViewerController.shared.combineOpenWindows(mode: .tiles)
+    }
+    add("Combine All Open as Gallery", "g", [.command, .option], to: winSub) {
+      _ = ViewerController.shared.combineOpenWindows(mode: .gallery)
+    }
+    let others = ViewerController.shared.otherMediaWindows(excluding: model.ownerWindow)
+    if let owner = model.ownerWindow, !others.isEmpty {
+      add("Pull All Other Windows Here (\(others.count))", to: winSub) {
+        _ = ViewerController.shared.pullOtherWindows(into: owner)
+      }
+      let intoSub = NSMenu(title: "Dock This Window Into")
+      for target in others {
+        add("\(target.title) (\(target.itemCount))", to: intoSub) {
+          _ = ViewerController.shared.dockWindow(owner, into: target.window)
+        }
+      }
+      let intoHolder = NSMenuItem(title: "Dock This Window Into", action: nil, keyEquivalent: "")
+      intoHolder.submenu = intoSub
+      winSub.addItem(intoHolder)
+    }
+    if model.tiles.count > 1 {
+      winSub.addItem(.separator())
+      for choice in TileLayout.allCases {
+        add("Layout: \(choice.title)", on: model.layout == choice, to: winSub) { model.layout = choice }
+      }
+      add("Fill the Tiles (No Black Bars)", "f", on: model.fills, to: winSub) { model.fills.toggle() }
+      add("Show Dock & Favorites Strip", on: model.showsDockStrip, to: winSub) { model.showsDockStrip.toggle() }
+      add("Undock This Tile to New Window", to: winSub) { ViewerController.shared.undockTile(media, from: model) }
+      if model.layout == .main { add("Make Main Tile", to: winSub) { model.promoteToMain(media) } }
+      let index = model.tiles.firstIndex { $0 === media } ?? 0
+      if index > 0 { add("Move Tile Earlier", "[", to: winSub) { model.move(media, by: -1) } }
+      if index < model.tiles.count - 1 { add("Move Tile Later", "]", to: winSub) { model.move(media, by: 1) } }
+      add("Remove Tile", "\u{8}", to: winSub) { model.remove(media) }
+      winSub.addItem(.separator())
+      add("Keep Only Favorited Tiles", to: winSub) { model.keepOnlyFavorites() }
+      add("Add All Tiles to Favorites", to: winSub) { _ = model.addAllTilesToFavorites() }
+      add("Save Favorited Tiles as Collection…", to: winSub) {
+        if let name = CollectionPrompt.name("Save Favorites as Collection", value: CollectionStore.shared.uniqueName("Favorites Selection")) {
+          _ = model.saveFavoritesAsCollection(name)
+        }
+      }
+    }
+    winSub.addItem(.separator())
+    for profile in MemoryProfile.allCases {
+      add("Memory: \(profile.title)", on: preferences.memoryProfile == profile, to: winSub) {
+        preferences.set(memoryProfile: profile)
+      }
+    }
+
+    // 6. Organize & File Actions
     menu.addItem(.separator())
     add(media.isVideo ? "Copy File" : "Copy Image", "c", .command) { media.copy() }
     add("Show Info", "i", on: media.showsInfo) { media.showsInfo.toggle() }
-    add("Show in Files") { BrowserController.shared.open(media.url) }
-    add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([media.url]) }
-    media.loadOpeners()
+    let openers = media.openers.isEmpty ? DefaultApps.choices(for: media.url) : media.openers
     let openWith = submenu("Open With")
-    for app in media.openers {
+    for app in openers {
       add(DefaultApps.name(app), to: openWith) {
+        LastUsedApps.record(app: app, for: media.url)
         NSWorkspace.shared.open([media.url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-      }
-    }
-    menu.addItem(.separator())
-    add("Move to Trash", "\u{8}", .command) { model.trash(media) }
-    menu.addItem(.separator())
-    if model.gallery != nil {
-      add("Back to Gallery", "\u{1b}") { model.show(.gallery) }
-    } else {
-      add("Show Folder as Gallery") {
-        ViewerController.shared.openGallery(media.url.deletingLastPathComponent(), focus: media.url)
       }
     }
     let collections = NSMenuItem(title: "Add to Collection", action: nil, keyEquivalent: "")
     collections.submenu = CollectionMenu.add({ [media.url] }, done: { media.show(status: $0) })
     menu.addItem(collections)
-    add("Add Pictures or Movies…") { model.add(chooseFiles(near: media.url)) }
-    guard model.tiles.count > 1 else { return menu }
-    let layout = submenu("Layout")
-    for choice in TileLayout.allCases {
-      add(choice.title, on: model.layout == choice, to: layout) { model.layout = choice }
+    let orgSub = submenu("Reveal & Gallery")
+    add("Show in Barista Files", to: orgSub) { BrowserController.shared.open(media.url) }
+    add("Show in Finder", to: orgSub) { NSWorkspace.shared.activateFileViewerSelecting([media.url]) }
+    if model.gallery != nil {
+      add("Back to Gallery", "\u{1b}", to: orgSub) { model.show(.gallery) }
+    } else {
+      add("Show Folder as Gallery", to: orgSub) {
+        ViewerController.shared.openGallery(media.url.deletingLastPathComponent(), focus: media.url)
+      }
     }
-    layout.addItem(.separator())
-    add("Next Layout", "l", to: layout) { model.cycleLayout() }
-    let fit = submenu("Fit")
-    add("Whole Pictures", on: !model.fills, to: fit) { model.fills = false }
-    add("Fill the Tiles", "f", on: model.fills, to: fit) { model.fills = true }
-    let index = model.tiles.firstIndex { $0 === media } ?? 0
-    if index > 0 {
-      add("Move Earlier", "[") { model.move(media, by: -1) }
-      add("Move to Start") { model.move(media, by: -index) }
-    }
-    if index < model.tiles.count - 1 { add("Move Later", "]") { model.move(media, by: 1) } }
-    add("Remove Tile", "\u{8}") { model.remove(media) }
+    add("Add Pictures or Movies…", to: orgSub) { model.add(chooseFiles(near: media.url)) }
+    menu.addItem(.separator())
+    add("Move to Trash", "\u{8}", .command) { model.trash(media) }
     return menu
   }
 
@@ -1448,7 +2065,11 @@ enum MediaMenu {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = true
     panel.canChooseDirectories = false
-    panel.allowedContentTypes = [.image, .movie]
+    var types: [UTType] = [.image, .movie]
+    for ext in VideoFormatBridge.bridgedOnlyExtensions {
+      if let ut = UTType(filenameExtension: ext) { types.append(ut) }
+    }
+    panel.allowedContentTypes = types
     panel.directoryURL = url.deletingLastPathComponent()
     return panel.runModal() == .OK ? panel.urls : []
   }
@@ -1461,32 +2082,54 @@ enum MediaMenu {
 /// movies on it adds tiles.
 struct MediaView: View {
   @ObservedObject var model: ViewerModel
+  @StateObject private var enhance = MediaEnhanceModel()
 
   var body: some View {
-    GeometryReader { geometry in
-      if model.tiles.count > 12 {
-        largeTileGrid(in: geometry.size)
-      } else {
-        let frames = model.frames(in: geometry.size)
-        let tiled = model.tiles.count > 1
-        // A gallery's window keeps its size whatever it shows.
-        let shared = tiled || model.gallery != nil
-        ZStack(alignment: .topLeading) {
-          Color.black
-          ForEach(Array(model.tiles.enumerated()), id: \.element.id) { index, tile in
-            if index < frames.count {
-              MediaTileView(media: tile, tiled: shared, active: tiled && tile === model.media,
-                            fills: tiled && model.fills)
-                .frame(width: frames[index].width, height: frames[index].height)
-                .offset(x: frames[index].minX, y: frames[index].minY)
-                .onAppear { model.tileAppeared(tile) }
+    HStack(spacing: 0) {
+      ZStack {
+        GeometryReader { geometry in
+          if model.tiles.count > 12 {
+            largeTileGrid(in: geometry.size)
+          } else {
+            let frames = model.frames(in: geometry.size)
+            let tiled = model.tiles.count > 1
+            // A gallery's window keeps its size whatever it shows.
+            let shared = tiled || model.gallery != nil
+            ZStack(alignment: .topLeading) {
+              Color.black
+              ForEach(Array(model.tiles.enumerated()), id: \.element.id) { index, tile in
+                if index < frames.count {
+                  MediaTileView(model: model, media: tile, tiled: shared, active: tiled && tile === model.media,
+                                fills: tiled ? model.fills : (tile.isVideo && model.soloFills))
+                    .frame(width: frames[index].width, height: frames[index].height)
+                    .offset(x: frames[index].minX, y: frames[index].minY)
+                    .onAppear { model.tileAppeared(tile) }
+                }
+              }
             }
           }
         }
+        if let before = enhance.previewBefore, let after = enhance.previewAfter {
+          BeforeAfterSplitView(before: before, after: after, split: $enhance.splitFraction,
+                               engineLabel: enhance.lastEngine) {
+            enhance.clearPreview()
+          }
+        }
+      }
+      .overlay {
+        if let media = model.media { MediaChrome(model: model, media: media) }
+      }
+      .overlay(alignment: .bottom) {
+        if model.showsDockStrip && model.tiles.count > 1 && model.media?.cropping != true {
+          DockedMediaStrip(model: model)
+        }
+      }
+      if model.showsEnhanceStudio, let media = model.media {
+        MediaEnhanceStudioDrawer(viewerModel: model, media: media, enhance: enhance)
       }
     }
-    .overlay {
-      if let media = model.media { MediaChrome(model: model, media: media) }
+    .onChange(of: model.media?.url) { _, _ in
+      enhance.clearPreview()
     }
     .onDrop(of: [.fileURL], isTargeted: nil) { providers in
       let dropped = DroppedURLs()
@@ -1506,15 +2149,21 @@ struct MediaView: View {
 
   @ViewBuilder
   private func largeTileGrid(in size: CGSize) -> some View {
-    let minWidth: CGFloat = 220
+    let aspects = model.tiles.compactMap { t -> CGFloat? in
+      guard let s = t.size, s.width > 0, s.height > 0 else { return nil }
+      return s.width / s.height
+    }.sorted()
+    let medianAspect: CGFloat = aspects.isEmpty ? (16.0 / 9.0) : min(max(aspects[aspects.count / 2], 0.65), 1.95)
+    let minWidth: CGFloat = medianAspect >= 1.3 ? 250 : 210
+    let gap: CGFloat = 3
     let columns = max(1, Int((size.width / minWidth).rounded(.down)))
-    let cellWidth = max(120, (size.width - CGFloat(columns + 1) * 4) / CGFloat(columns))
-    let cellHeight = (cellWidth * 0.75).rounded()
+    let cellWidth = max(120, (size.width - CGFloat(columns + 1) * gap) / CGFloat(columns))
+    let cellHeight = (cellWidth / medianAspect).rounded()
     ScrollViewReader { proxy in
       ScrollView(.vertical) {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 4), count: columns), spacing: 4) {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: gap), count: columns), spacing: gap) {
           ForEach(model.tiles) { tile in
-            MediaTileView(media: tile, tiled: true, active: tile === model.media, fills: model.fills)
+            MediaTileView(model: model, media: tile, tiled: true, active: tile === model.media, fills: model.fills)
               .frame(width: cellWidth, height: cellHeight)
               .clipped()
               .background(MediaTileTarget(media: tile))
@@ -1523,7 +2172,7 @@ struct MediaView: View {
               .onDisappear { model.tileDisappeared(tile) }
           }
         }
-        .padding(4)
+        .padding(gap)
         .padding(.top, 38)
       }
       .background(Color.black)
@@ -1600,45 +2249,71 @@ private struct MediaChrome: View {
 }
 
 private struct MediaTileView: View {
+  @ObservedObject var model: ViewerModel
   @ObservedObject var media: MediaState
+  @ObservedObject private var collections = CollectionStore.shared
   let tiled: Bool
   let active: Bool
   let fills: Bool
+  @State private var hovered = false
 
   var body: some View {
+    let favorited = collections.contains(media.url, in: CollectionStore.favorites)
     ZStack {
       Color.black
       if let error = media.error {
         Text(error).foregroundStyle(.secondary).padding()
       } else if let player = media.player, !media.suspended {
-        ZStack {
-          if let poster = media.image {
-            Image(nsImage: poster).resizable()
-              .aspectRatio(contentMode: fills ? .fill : .fit)
+        let turns = (media.rotation % 4 + 4) % 4
+        let sideways = turns % 2 == 1
+        GeometryReader { geo in
+          ZStack {
+            if let poster = media.image {
+              Image(nsImage: poster).resizable()
+                .aspectRatio(contentMode: fills ? .fill : .fit)
+            }
+            VideoView(player: player, media: media, zoom: media.zoom, ownsWindow: !tiled,
+                      fills: fills && !media.cropping, interactionMode: media.interactionMode)
           }
-          VideoView(player: player, media: media, zoom: media.zoom, ownsWindow: !tiled,
-                    fills: fills && !media.cropping, interactionMode: media.interactionMode)
+          .frame(width: sideways ? geo.size.height : geo.size.width,
+                 height: sideways ? geo.size.width : geo.size.height)
+          .rotationEffect(.degrees(Double(turns * 90)))
+          .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
       } else if media.isVideo {
+        let turns = (media.rotation % 4 + 4) % 4
         Group {
           if let poster = media.image {
             Image(nsImage: poster).resizable()
               .aspectRatio(contentMode: fills ? .fill : .fit)
+              .rotationEffect(.degrees(Double(turns * 90)))
           } else {
             Color.white.opacity(0.06)
           }
         }
         .overlay {
-          Button {
-            if media.suspended { media.resume() } else { media.ensurePlayer() }
-            media.togglePlayback()
-          } label: {
-            Image(systemName: "play.circle.fill")
-              .font(.system(size: 36))
-              .foregroundStyle(.white.opacity(0.9))
-              .shadow(radius: 4)
+          if media.isBridgingVideo {
+            VStack(spacing: 6) {
+              ProgressView().controlSize(.regular)
+              if let status = media.status {
+                Text(status).font(.caption).foregroundStyle(.white.opacity(0.9))
+              }
+            }
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .environment(\.colorScheme, .dark)
+          } else {
+            Button {
+              if media.suspended { media.resume() } else { media.ensurePlayer() }
+              media.togglePlayback()
+            } label: {
+              Image(systemName: "play.circle.fill")
+                .font(.system(size: 36))
+                .foregroundStyle(.white.opacity(0.9))
+                .shadow(radius: 4)
+            }
+            .buttonStyle(.borderless)
           }
-          .buttonStyle(.borderless)
         }
       } else if let image = media.image {
         ZoomableImage(image: image, zoom: media.zoom, pixelated: media.pixelated, ownsWindow: !tiled,
@@ -1648,13 +2323,211 @@ private struct MediaTileView: View {
         ProgressView().controlSize(.small)
       }
       if media.cropping, let size = media.size {
-        CropOverlay(rect: $media.crop, size: size, pixels: media.pixelSize ?? size)
+        CropOverlay(rect: $media.crop, size: size, pixels: media.pixelSize ?? size,
+                    onApply: { media.applyCrop() }, onCancel: { media.cancelCrop() })
+      }
+    }
+    .overlay(alignment: .topTrailing) {
+      if tiled && (hovered || favorited || media.isMuted) && !media.cropping {
+        HStack(spacing: 4) {
+          if hovered && model.layout == .main && model.tiles.count > 1 {
+            Button { model.promoteToMain(media) } label: {
+              Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Promote to Main Stage")
+          }
+          if media.isVideo && (hovered || media.isMuted) {
+            Button { media.toggleMute() } label: {
+              Image(systemName: media.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(media.isMuted ? .orange : .white)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(media.isMuted ? "Unmute" : "Mute")
+          }
+          if hovered || favorited {
+            Button { media.toggleFavorite() } label: {
+              Image(systemName: favorited ? "star.fill" : "star")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(favorited ? .yellow : .white.opacity(0.92))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(favorited ? "Remove from Favorites" : "Add to Favorites")
+          }
+          if hovered && model.tiles.count > 1 {
+            Button { ViewerController.shared.undockTile(media, from: model) } label: {
+              Image(systemName: "arrow.up.right.square")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Undock to Separate Window")
+          }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(Color.black.opacity(0.65), in: Capsule())
+        .padding(.top, model.showsChrome ? 42 : 6)
+        .padding(.trailing, 6)
       }
     }
     .overlay {
       if active { Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false) }
     }
+    .onHover { hovered = $0 }
     .clipped()
+  }
+}
+
+/// Compact docking strip for combined/multi-tile windows so you can curate
+/// favorites, pull open windows together, control fleet playback, and save collections.
+private struct DockedMediaStrip: View {
+  @ObservedObject var model: ViewerModel
+  @ObservedObject private var collections = CollectionStore.shared
+  @ObservedObject private var fleet = MediaFleetState.shared
+
+  var body: some View {
+    let favCount = model.tiles.filter { collections.contains($0.url, in: CollectionStore.favorites) }.count
+    let videoCount = model.tiles.filter(\.isVideo).count
+    VStack(spacing: 4) {
+      HStack(spacing: 6) {
+        Label("Docked (\(model.tiles.count))", systemImage: "rectangle.dock")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.white)
+        if favCount > 0 {
+          Text("★ \(favCount)")
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.yellow)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.yellow.opacity(0.18), in: Capsule())
+        }
+        Spacer(minLength: 4)
+        if videoCount > 0 {
+          Button {
+            if model.tiles.contains(where: { $0.isVideo && $0.isPlaying }) {
+              model.pauseAllInWindow()
+            } else {
+              model.playAllInWindow()
+            }
+          } label: {
+            Label(model.tiles.contains(where: { $0.isVideo && $0.isPlaying }) ? "Pause All" : "Play All",
+                  systemImage: model.tiles.contains(where: { $0.isVideo && $0.isPlaying }) ? "pause.fill" : "play.fill")
+          }
+          .help("Play / Pause all videos in this docked window")
+
+          Button {
+            let anyUnmuted = model.tiles.contains { $0.isVideo && !$0.isMuted }
+            model.muteAllInWindow(anyUnmuted)
+          } label: {
+            let allMuted = model.tiles.filter(\.isVideo).allSatisfy(\.isMuted)
+            Label(allMuted ? "Unmute" : "Mute All",
+                  systemImage: allMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+          }
+          .help("Mute / Unmute all videos in this docked window")
+        }
+        if fleet.openMediaWindowCount > 1, let owner = model.ownerWindow {
+          Button { _ = ViewerController.shared.pullOtherWindows(into: owner) } label: {
+            Label("Pull Windows", systemImage: "rectangle.stack.badge.plus")
+          }
+          .help("Dock all other open viewer windows into this window")
+        }
+        if favCount > 0 && favCount < model.tiles.count {
+          Button("Keep ★") { model.keepOnlyFavorites() }
+            .help("Keep only favorited items in this docked view")
+        }
+        Button {
+          let defaultName = CollectionStore.shared.uniqueName(favCount > 0 ? "Favorites Curated" : "Docked Gallery")
+          if let name = CollectionPrompt.name(favCount > 0 ? "Save Favorites as Collection" : "Save Docked Items as Collection",
+                                              value: defaultName) {
+            if favCount > 0 { _ = model.saveFavoritesAsCollection(name) }
+            else { _ = model.saveAllTilesAsCollection(name) }
+          }
+        } label: {
+          Label(favCount > 0 ? "Save ★…" : "Save…", systemImage: "folder.badge.plus")
+        }
+        .help(favCount > 0 ? "Create a collection from favorited tiles" : "Create a collection from all docked tiles")
+        if model.gallery != nil {
+          Button { model.show(.gallery) } label: { Image(systemName: "square.grid.2x2") }
+            .help("Switch to Gallery Grid (⌘1)")
+        }
+        Button { model.showsDockStrip = false } label: { Image(systemName: "chevron.down") }
+          .help("Hide Dock Strip")
+      }
+      .font(.caption)
+      .controlSize(.small)
+      .buttonStyle(.bordered)
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          ForEach(model.tiles) { tile in
+            let active = tile === model.media
+            let fav = collections.contains(tile.url, in: CollectionStore.favorites)
+            HStack(spacing: 4) {
+              Image(systemName: tile.isVideo ? (tile.isPlaying ? "play.fill" : "film") : "photo")
+                .font(.system(size: 10))
+                .foregroundStyle(tile.isVideo ? .cyan : .secondary)
+              Text(tile.url.lastPathComponent)
+                .font(.caption2)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 110, alignment: .leading)
+              Button { tile.toggleFavorite() } label: {
+                Image(systemName: fav ? "star.fill" : "star")
+                  .font(.system(size: 10))
+                  .foregroundStyle(fav ? .yellow : .white.opacity(0.6))
+              }
+              .buttonStyle(.borderless)
+              Button { ViewerController.shared.undockTile(tile, from: model) } label: {
+                Image(systemName: "arrow.up.right.square")
+                  .font(.system(size: 12, weight: .medium))
+                  .foregroundStyle(.white.opacity(0.8))
+                  .frame(width: 26, height: 26)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .help("Undock to window")
+              Button { model.remove(tile) } label: {
+                Image(systemName: "xmark")
+                  .font(.system(size: 11, weight: .bold))
+                  .foregroundStyle(.white.opacity(0.75))
+                  .frame(width: 26, height: 26)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .help("Remove tile")
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(active ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(active ? Color.accentColor : Color.white.opacity(0.12), lineWidth: active ? 1.5 : 0.75)
+            )
+            .onTapGesture { model.focus(tile) }
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 7)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+    .padding(.horizontal, 10)
+    .padding(.bottom, 8)
+    .environment(\.colorScheme, .dark)
   }
 }
 
@@ -1662,6 +2535,18 @@ private struct MediaBar: View {
   @ObservedObject var model: ViewerModel
   @ObservedObject var media: MediaState
   @ObservedObject private var preferences = ViewerPreferences.shared
+  @ObservedObject private var fleet = MediaFleetState.shared
+  @ObservedObject private var collections = CollectionStore.shared
+  @ObservedObject private var uiPrefs = SidebarPreferences.shared
+
+  private var barScale: CGFloat {
+    // Scale viewer chrome smoothly with whole-app UI zoom (capped gently so video canvas stays generous).
+    min(1.8, max(0.95, CGFloat(uiPrefs.uiScale)))
+  }
+
+  private var hit: CGFloat {
+    max(32, (34 * barScale).rounded())
+  }
 
   var body: some View {
     HStack(spacing: 4) {
@@ -1700,67 +2585,132 @@ private struct MediaBar: View {
   }
 
   @ViewBuilder private var controls: some View {
+    let favorited = collections.contains(media.url, in: CollectionStore.favorites)
+
+    // 1. Interaction Mode & Video Audio / Fleet
     if !media.cropping {
       HStack(spacing: 1) {
-        modeButton(.drag, help: "Move Window Mode (M) — drag media to move window")
-        modeButton(.pan, help: "Zoom & Pan Mode (H) — drag zoomed media to pan")
+        modeButton(.drag, help: "Move Window Mode (M)")
+        modeButton(.pan, help: "Zoom & Pan Mode (H)")
       }
       .padding(2)
       .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
     }
     if media.isVideo {
-      icon("scissors", "Trim (T)") { media.beginTrimming() }
+      icon(media.isMuted ? "speaker.slash.fill" : "speaker.wave.2",
+           media.isMuted ? "Unmute (⇧M)" : "Mute (⇧M)", on: media.isMuted) {
+        media.toggleMute()
+      }
     }
-    icon("minus.magnifyingglass", "Zoom Out (−)") { media.magnify(by: -1) }
-    Button { media.toggleActualSize() } label: {
-      Text("\(Int((media.scale * 100).rounded()))%").monospacedDigit().frame(minWidth: 40)
+    if fleet.openVideoCount > 1 || model.tiles.filter(\.isVideo).count > 1 {
+      HStack(spacing: 3) {
+        Button { ViewerController.shared.togglePlayPauseAll() } label: {
+          Image(systemName: fleet.playingCount > 0 ? "pause.fill" : "play.fill")
+            .font(.system(size: (13 * barScale).rounded(), weight: .semibold))
+            .frame(width: max(28, (30 * barScale).rounded()), height: max(28, (30 * barScale).rounded()))
+            .contentShape(Rectangle())
+        }
+        .help(fleet.playingCount > 0 ? "Pause All Open Videos (⇧Space)" : "Play All Open Videos (⇧Space)")
+
+        Button { ViewerController.shared.toggleMuteAll() } label: {
+          Image(systemName: fleet.allMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            .font(.system(size: (13 * barScale).rounded(), weight: .semibold))
+            .foregroundStyle(fleet.allMuted ? .orange : .white)
+            .frame(width: max(28, (30 * barScale).rounded()), height: max(28, (30 * barScale).rounded()))
+            .contentShape(Rectangle())
+        }
+        .help(fleet.allMuted ? "Unmute All Open Videos (⌥⌘M)" : "Mute All Open Videos (⌥⌘M)")
+
+        Text("\(fleet.openVideoCount)")
+          .font(.system(size: (12 * barScale).rounded(), weight: .semibold).monospacedDigit())
+          .foregroundStyle(.white.opacity(0.82))
+          .padding(.trailing, 6)
+      }
+      .padding(.horizontal, 4)
+      .background(Color.white.opacity(0.14), in: Capsule())
     }
-    .help(media.isFitted ? (abs(media.scale - 1) < 0.02 ? "Zoom to 200%" : "Actual Size (1)") : "Fit to Window (0)")
-    icon("plus.magnifyingglass", "Zoom In (+)") { media.magnify(by: 1) }
-    zoomMenu
-    if !media.isVideo {
-      icon("square.grid.3x3", "Sharp Pixels (P)", on: media.pixelated) { media.pixelated.toggle() }
-      icon("rotate.left", "Rotate Left (⇧R)") { media.rotate(-1) }
-      icon("rotate.right", "Rotate Right (R)") { media.rotate(1) }
+
+    // 2. Unified Zoom Capsule (- | 100% ▾ | +)
+    HStack(spacing: 0) {
+      icon("minus", "Zoom Out (−)") { media.magnify(by: -1) }
+      zoomMenu
+      icon("plus", "Zoom In (+)") { media.magnify(by: 1) }
     }
-    icon("crop", "Crop (C)") { media.beginCrop() }
-    if !media.isVideo, media.viewIsPartial, media.applied != media.view {
-      Button("Crop to View") { media.cropToView() }.buttonStyle(.bordered)
-        .help("Keep the part in the window as the crop (⇧C)")
-    }
+    .padding(.horizontal, 2)
+    .background(Color.white.opacity(0.12), in: Capsule())
+
+    // 3. Edit & Transform Menu (Crop, Trim, Rotate — clean single button instead of 5 loose icons)
+    editMenu
+
+    // Conditional Crop badge & Save pills (only shown when actively edited)
     if let applied = media.applied {
       let area = MediaEdit.pixels(applied, in: media.pixelSize ?? .zero)
       HStack(spacing: 2) {
-        Text("\(Int(area.width)) × \(Int(area.height))").font(.caption.monospacedDigit())
-        Button { media.clearCrop() } label: { Image(systemName: "xmark.circle.fill") }.help("Remove the crop")
+        Text("\(Int(area.width))×\(Int(area.height))").font(.caption2.monospacedDigit())
+        Button { media.clearCrop() } label: { Image(systemName: "xmark.circle.fill") }.help("Remove Crop")
       }
-      .padding(.horizontal, 6)
-      .padding(.vertical, 2)
+      .padding(.horizontal, 6).padding(.vertical, 2)
       .background(Color.white.opacity(0.18), in: Capsule())
       .fixedSize()
     }
     if media.hasEdits {
-      Button("Save Copy") { media.saveCopy() }.help("Save the edits as a new file (⇧⌘S)")
-      Button("Save") { media.save() }.buttonStyle(.borderedProminent)
-        .help("Save the edits over this file; the original goes to the Trash (⌘S)")
+      Button("Save Copy") { media.saveCopy() }.help("Save Copy (⇧⌘S)")
+      Button("Save") { media.save() }.buttonStyle(.borderedProminent).help("Save Over Original (⌘S)")
     }
-    icon("info.circle", "Info (I)", on: media.showsInfo) { media.showsInfo.toggle() }
-    Image(systemName: "arrow.up.forward.square")
-      .frame(width: 24, height: 24)
-      .contentShape(Rectangle())
-      .onDrag { NSItemProvider(object: media.url as NSURL) }
-      .help("Drag the file out")
+
+    // 4. Media Inspector & Favorite
+    icon("camera.aperture", "Media Inspector (E)", on: model.showsEnhanceStudio) {
+      model.showsEnhanceStudio.toggle()
+    }
+    BaristaIconButton(
+      symbol: favorited ? "star.fill" : "star",
+      active: favorited,
+      help: favorited ? "Remove from Favorites (⇧F)" : "Add to Favorites (⇧F)",
+      darkChrome: true,
+      uiScale: Double(barScale)
+    ) {
+      media.toggleFavorite()
+    }
+    .foregroundStyle(favorited ? .yellow : .white)
+
+    // 5. Categorized More Menu (Window, Layout, Info, Copy, Open With, Performance)
     more
+  }
+
+  private var editMenu: some View {
+    Menu {
+      Button { media.beginCrop() } label: { Label("Crop… (C)", systemImage: "crop") }
+      if !media.isVideo, media.viewIsPartial, media.applied != media.view {
+        Button { media.cropToView() } label: { Label("Crop to Visible View (⇧C)", systemImage: "crop.rotate") }
+      }
+      if media.applied != nil {
+        Button { media.clearCrop() } label: { Label("Remove Crop", systemImage: "xmark.circle") }
+      }
+      if media.isVideo {
+        Button { media.beginTrimming() } label: { Label("Trim Video… (T)", systemImage: "scissors") }
+      }
+      Divider()
+      Button { media.rotate(-1) } label: { Label("Rotate Left (⇧R)", systemImage: "rotate.left") }
+      Button { media.rotate(1) } label: { Label("Rotate Right (R)", systemImage: "rotate.right") }
+    } label: {
+      ScaledSymbol.image("crop", pointSize: (15 * barScale).rounded(), weight: .medium)
+        .frame(width: hit, height: hit)
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Edit & Transform (Crop, Trim, Rotate)")
   }
 
   private func modeButton(_ mode: MediaState.InteractionMode, help: String) -> some View {
     let active = media.interactionMode == mode
     return Button { media.setInteractionMode(mode) } label: {
       Image(systemName: mode.symbol)
-        .font(.system(size: 11, weight: active ? .semibold : .regular))
-        .frame(width: 22, height: 20)
-        .background(active ? Color.accentColor.opacity(0.85) : .clear, in: RoundedRectangle(cornerRadius: 4))
-        .contentShape(Rectangle())
+        .font(.system(size: (14 * barScale).rounded(), weight: active ? .semibold : .regular))
+        .frame(width: max(30, (30 * barScale).rounded()), height: max(28, (28 * barScale).rounded()))
+        .background(active ? Color.accentColor.opacity(0.85) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(RoundedRectangle(cornerRadius: 6))
     }
     .help(help)
   }
@@ -1768,7 +2718,18 @@ private struct MediaBar: View {
   private var zoomMenu: some View {
     Menu {
       Button("Zoom to Fit (0)") { media.fit() }
-      Button("Actual Size (1)") { media.magnify(to: 1) }
+      Button("Actual Size — 100% (1)") { media.magnify(to: 1) }
+      Button("Zoom to 200%") { media.magnify(to: 2) }
+      Divider()
+      if model.tiles.count == 1 {
+        Button("Fit Window Tightly to Media (⌥F)") { model.fitWindowToMedia() }
+        if media.isVideo {
+          Toggle("Fill Window — No Black Bars (F)", isOn: $model.soloFills)
+        }
+      }
+      if !media.isVideo {
+        Toggle("Sharp Pixels (P)", isOn: $media.pixelated)
+      }
       Divider()
       Picker("Zoom-out Mode", selection: Binding(get: { preferences.zoomOutMode },
                                                  set: { preferences.set(zoomOutMode: $0) })) {
@@ -1790,24 +2751,70 @@ private struct MediaBar: View {
       Toggle("Resize Window on Zoom", isOn: Binding(get: { preferences.resizeWindowOnZoom },
                                                     set: { preferences.set(resizeWindowOnZoom: $0) }))
     } label: {
-      Image(systemName: "chevron.down")
-        .font(.system(size: 10, weight: .semibold))
-        .frame(width: 18, height: 24)
-        .contentShape(Rectangle())
+      HStack(spacing: 4) {
+        Text("\(Int((media.scale * 100).rounded()))%")
+          .font(.system(size: (13 * barScale).rounded(), weight: .semibold).monospacedDigit())
+        ScaledSymbol.image("chevron.down", pointSize: (10 * barScale).rounded(), weight: .bold)
+          .opacity(0.8)
+      }
+      .frame(minWidth: max(56, (58 * barScale).rounded()), minHeight: hit)
+      .contentShape(Rectangle())
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .fixedSize()
-    .help("Zoom Options")
+    .help("Zoom & Fit Options")
   }
 
   private var more: some View {
     let url = media.url
     let preferred = NSWorkspace.shared.urlForApplication(toOpen: url)
     return Menu {
-      Button(media.isVideo ? "Copy File" : "Copy Image") { media.copy() }
-      Button("Show in Files") { BrowserController.shared.open(url) }
-      Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+      Button { media.showsInfo.toggle() } label: { Label(media.showsInfo ? "Hide Info (I)" : "Show Info (I)", systemImage: "info.circle") }
+      Button { media.copy() } label: { Label(media.isVideo ? "Copy File (⌘C)" : "Copy Image (⌘C)", systemImage: "doc.on.doc") }
+      Button {
+        AIMediaStudioQueue.shared.stage([url])
+        media.show(status: "Added to Media Lab Queue")
+      } label: { Label("Add to Media Lab Queue", systemImage: "camera.aperture") }
+      Divider()
+
+      Menu("Window & Layout") {
+        Button("Toggle Full Display Height (⇧⌘F)") { ViewerController.toggleFullHeight(model.ownerWindow) }
+        if fleet.openMediaWindowCount > 1 {
+          Button("Combine All Open Windows as Tiles (⌥⌘L)") { _ = ViewerController.shared.combineOpenWindows(mode: .tiles) }
+          Button("Combine All Open Windows as Gallery (⌥⌘G)") { _ = ViewerController.shared.combineOpenWindows(mode: .gallery) }
+        }
+        if model.tiles.count > 1 {
+          Divider()
+          Picker("Tile Layout", selection: $model.layout) {
+            ForEach(TileLayout.allCases) { Text($0.title).tag($0) }
+          }
+          .pickerStyle(.menu)
+          Toggle("Fill Tiles (Reduce Black Bars)", isOn: $model.fills)
+          Toggle("Show Dock & Favorites Strip", isOn: $model.showsDockStrip)
+          Button("Remove This Tile") { model.remove(media) }
+        }
+        Divider()
+        Toggle("Allow Full Display Height", isOn: Binding(get: { preferences.allowFullHeight },
+                                                          set: { preferences.set(allowFullHeight: $0) }))
+        Toggle("Free Resize Video Windows", isOn: Binding(get: { preferences.freeResizeVideos },
+                                                          set: { preferences.set(freeResizeVideos: $0) }))
+      }
+
+      Menu("Organize & Reveal") {
+        Button("Show in Barista Files") { BrowserController.shared.open(url) }
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        if model.gallery != nil {
+          Button("Back to Gallery") { model.show(.gallery) }
+        } else {
+          Button("Show Folder as Gallery") {
+            ViewerController.shared.openGallery(url.deletingLastPathComponent(), focus: url)
+          }
+        }
+        AddToCollectionMenu(urls: { [url] }, done: { media.show(status: $0) })
+        Button("Add Pictures or Movies…") { model.add(MediaMenu.chooseFiles(near: media.url)) }
+      }
+
       Menu("Open With") {
         if let preferred {
           Button("\(DefaultApps.name(preferred)) (default)") { open(url, with: preferred) }
@@ -1817,72 +2824,44 @@ private struct MediaBar: View {
           Button(DefaultApps.name(app)) { open(url, with: app) }
         }
       }
-      Divider()
-      if model.gallery != nil {
-        Button("Back to Gallery") { model.show(.gallery) }
-      } else {
-        Button("Show Folder as Gallery") {
-          ViewerController.shared.openGallery(url.deletingLastPathComponent(), focus: url)
-        }
-      }
-      AddToCollectionMenu(urls: { [url] }, done: { media.show(status: $0) })
-      Button("Add Pictures or Movies…") { model.add(MediaMenu.chooseFiles(near: media.url)) }
-      if model.tiles.count > 1 {
-        Picker("Layout", selection: $model.layout) {
-          ForEach(TileLayout.allCases) { Text($0.title).tag($0) }
+
+      Menu("Playback & Performance") {
+        Toggle("Loop Movies", isOn: Binding(get: { preferences.loopsMovies },
+                                            set: { preferences.set(loopsMovies: $0) }))
+        Toggle("Prioritize Over Other Apps", isOn: Binding(get: { preferences.priorityBoost },
+                                                           set: { preferences.set(priorityBoost: $0) }))
+        Picker("Background Playback", selection: Binding(get: { preferences.backgroundPolicy },
+                                                         set: { preferences.set(backgroundPolicy: $0) })) {
+          ForEach(ViewerPreferences.BackgroundPolicy.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.menu)
-        Picker("Fit", selection: $model.fills) {
-          Text("Whole Pictures").tag(false)
-          Text("Fill the Tiles").tag(true)
+        Picker("Memory Profile", selection: Binding(get: { preferences.memoryProfile },
+                                                    set: { preferences.set(memoryProfile: $0) })) {
+          ForEach(MemoryProfile.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.menu)
-        Button("Remove This Tile") { model.remove(media) }
       }
-      Button("Move to Trash") { model.trash(media) }
+
       Divider()
-      Picker("Scroll to Zoom", selection: Binding(get: { preferences.scrollZoom },
-                                                  set: { preferences.set(scrollZoom: $0) })) {
-        ForEach(ViewerPreferences.ScrollZoom.allCases) { choice in
-          Text(media.isVideo && choice == .off ? "Off (Scrub)" : choice.title).tag(choice)
-        }
-      }
-      .pickerStyle(.menu)
-      Picker("Zoom-out Mode", selection: Binding(get: { preferences.zoomOutMode },
-                                                 set: { preferences.set(zoomOutMode: $0) })) {
-        ForEach(ViewerPreferences.ZoomOutMode.allCases) { Text($0.title).tag($0) }
-      }
-      .pickerStyle(.menu)
-      Picker("Zoom Step", selection: Binding(get: { preferences.zoomStep },
-                                             set: { preferences.set(zoomStep: $0) })) {
-        ForEach(ViewerPreferences.ZoomStep.allCases) { Text($0.title).tag($0) }
-      }
-      .pickerStyle(.menu)
-      Toggle("Resize Window on Zoom", isOn: Binding(get: { preferences.resizeWindowOnZoom },
-                                                    set: { preferences.set(resizeWindowOnZoom: $0) }))
-      Toggle("Loop Movies", isOn: Binding(get: { preferences.loopsMovies },
-                                          set: { preferences.set(loopsMovies: $0) }))
+      Button("Move to Trash", role: .destructive) { model.trash(media) }
     } label: {
-      Image(systemName: "ellipsis.circle")
+      ScaledSymbol.image("ellipsis.circle", pointSize: (15 * barScale).rounded(), weight: .medium)
+        .frame(width: hit, height: hit)
+        .contentShape(RoundedRectangle(cornerRadius: 8))
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .fixedSize()
-    .help("More")
+    .help("Window, Organize & Performance")
   }
 
   private func open(_ url: URL, with app: URL) {
+    LastUsedApps.record(app: app, for: url)
     NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
   }
 
   private func icon(_ symbol: String, _ help: String, on: Bool = false, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .frame(width: 24, height: 24)
-        .background(on ? Color.white.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .contentShape(Rectangle())
-    }
-    .help(help)
+    BaristaIconButton(symbol: symbol, active: on, help: help, darkChrome: true, uiScale: Double(barScale), action: action)
   }
 }
 
@@ -1921,12 +2900,45 @@ private struct InfoPanel: View {
   }
 }
 
-/// A crop rect with eight handles over the fitted picture; outside it dims.
+/// Pro crop overlay with generous edge grab bars, crisp corner L-brackets,
+/// rule-of-thirds guides, aspect presets, and a quick-action floating HUD.
 private struct CropOverlay: View {
+  enum AspectPreset: String, CaseIterable, Identifiable {
+    case free, original, square, wide16x9, tall9x16, photo4x3, classic3x2
+
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .free: return "Free"
+      case .original: return "Original"
+      case .square: return "1:1"
+      case .wide16x9: return "16:9"
+      case .tall9x16: return "9:16"
+      case .photo4x3: return "4:3"
+      case .classic3x2: return "3:2"
+      }
+    }
+
+    func pixelRatio(for imageSize: CGSize) -> CGFloat? {
+      switch self {
+      case .free: return nil
+      case .original: return imageSize.height > 0 ? imageSize.width / imageSize.height : nil
+      case .square: return 1.0
+      case .wide16x9: return 16.0 / 9.0
+      case .tall9x16: return 9.0 / 16.0
+      case .photo4x3: return 4.0 / 3.0
+      case .classic3x2: return 3.0 / 2.0
+      }
+    }
+  }
+
   @Binding var rect: CGRect
   let size: CGSize
   let pixels: CGSize
+  var onApply: () -> Void = {}
+  var onCancel: () -> Void = {}
   @State private var start: CGRect?
+  @State private var preset: AspectPreset = .free
 
   private struct Handle: Identifiable {
     let x: Int
@@ -1934,8 +2946,16 @@ private struct CropOverlay: View {
     var id: Int { (x + 1) * 3 + y + 1 }
   }
 
-  private static let handles = (-1...1).flatMap { x in (-1...1).map { Handle(x: x, y: $0) } }
-    .filter { $0.x != 0 || $0.y != 0 }
+  private static let corners: [Handle] = [
+    Handle(x: -1, y: -1), Handle(x: 1, y: -1),
+    Handle(x: -1, y: 1), Handle(x: 1, y: 1),
+  ]
+
+  private var normalizedAspect: CGFloat? {
+    guard let pixelRatio = preset.pixelRatio(for: pixels), pixels.width > 0, pixels.height > 0 else { return nil }
+    // Convert pixel ratio (pw/ph) into normalized rect space (w/h) where rectW*W / (rectH*H) = pixelRatio.
+    return pixelRatio / (pixels.width / pixels.height)
+  }
 
   var body: some View {
     GeometryReader { geometry in
@@ -1948,36 +2968,121 @@ private struct CropOverlay: View {
           path.addRect(CGRect(origin: .zero, size: geometry.size))
           path.addRect(shown)
         }
-        .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+        .fill(Color.black.opacity(0.6), style: FillStyle(eoFill: true))
         .allowsHitTesting(false)
+
+        // Move whole crop region
         Rectangle()
           .fill(Color.white.opacity(0.001))
           .overlay(thirds)
-          .border(Color.white, width: 1)
-          .frame(width: shown.width, height: shown.height)
+          .border(Color.white.opacity(0.95), width: 1.5)
+          .frame(width: max(shown.width, 4), height: max(shown.height, 4))
           .offset(x: shown.minX, y: shown.minY)
           .gesture(drag(x: 0, y: 0, in: frame))
-        ForEach(Self.handles) { handle in
-          RoundedRectangle(cornerRadius: 2)
-            .fill(Color.white)
-            .frame(width: handle.x == 0 || handle.y == 0 ? 14 : 10, height: handle.x == 0 || handle.y == 0 ? 14 : 10)
-            .shadow(radius: 1)
-            .frame(width: 24, height: 24)
+
+        // Generous 4-side edge grab strips (22pt hit targets + sleek centered pill bars)
+        edgeGrab(width: max(shown.width - 28, 20), height: 22, barW: min(36, max(16, shown.width * 0.25)), barH: 4,
+                 x: shown.midX, y: shown.minY, hx: 0, hy: -1, in: frame)
+        edgeGrab(width: max(shown.width - 28, 20), height: 22, barW: min(36, max(16, shown.width * 0.25)), barH: 4,
+                 x: shown.midX, y: shown.maxY, hx: 0, hy: 1, in: frame)
+        edgeGrab(width: 22, height: max(shown.height - 28, 20), barW: 4, barH: min(36, max(16, shown.height * 0.25)),
+                 x: shown.minX, y: shown.midY, hx: -1, hy: 0, in: frame)
+        edgeGrab(width: 22, height: max(shown.height - 28, 20), barW: 4, barH: min(36, max(16, shown.height * 0.25)),
+                 x: shown.maxX, y: shown.midY, hx: 1, hy: 0, in: frame)
+
+        // Crisp L-bracket corner handles with generous 32x32 hit targets
+        ForEach(Self.corners) { corner in
+          cornerBracket(x: corner.x, y: corner.y)
+            .frame(width: 32, height: 32)
             .contentShape(Rectangle())
-            .position(x: shown.minX + CGFloat(handle.x + 1) / 2 * shown.width,
-                      y: shown.minY + CGFloat(handle.y + 1) / 2 * shown.height)
-            .gesture(drag(x: handle.x, y: handle.y, in: frame))
+            .position(x: shown.minX + CGFloat(corner.x + 1) / 2 * shown.width,
+                      y: shown.minY + CGFloat(corner.y + 1) / 2 * shown.height)
+            .gesture(drag(x: corner.x, y: corner.y, in: frame))
         }
-        Text("\(Int(area.width)) × \(Int(area.height))")
-          .font(.caption.monospacedDigit())
+
+        // Live dimensions badge
+        Text("\(Int(area.width)) × \(Int(area.height)) px")
+          .font(.caption.weight(.medium).monospacedDigit())
           .foregroundStyle(.white)
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(Color.black.opacity(0.6), in: Capsule())
-          .position(x: shown.midX, y: min(shown.maxY + 14, geometry.size.height - 12))
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.black.opacity(0.72), in: Capsule())
+          .position(x: shown.midX, y: max(54, shown.minY - 14))
           .allowsHitTesting(false)
+
+        // Floating Crop Presets & Quick Actions HUD
+        VStack {
+          Spacer()
+          HStack(spacing: 6) {
+            ForEach(AspectPreset.allCases) { option in
+              Button {
+                preset = option
+                if let ratio = option.pixelRatio(for: pixels) {
+                  rect = MediaEdit.centeredCrop(aspect: ratio, in: pixels)
+                }
+              } label: {
+                Text(option.title)
+                  .font(.caption.weight(preset == option ? .semibold : .regular))
+                  .padding(.horizontal, 7)
+                  .padding(.vertical, 4)
+                  .background(preset == option ? Color.accentColor : Color.white.opacity(0.1),
+                              in: RoundedRectangle(cornerRadius: 5))
+                  .foregroundStyle(.white)
+              }
+              .buttonStyle(.plain)
+            }
+            Divider().frame(height: 16).background(Color.white.opacity(0.25))
+            Button("Reset") {
+              preset = .free
+              rect = MediaEdit.whole
+            }
+            .buttonStyle(.bordered)
+            Button("Cancel") { onCancel() }
+              .buttonStyle(.bordered)
+            Button("Apply") { onApply() }
+              .buttonStyle(.borderedProminent)
+          }
+          .controlSize(.small)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+          .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+          .padding(.bottom, 14)
+        }
+        .frame(width: geometry.size.width, height: geometry.size.height)
+        .environment(\.colorScheme, .dark)
       }
     }
+  }
+
+  private func edgeGrab(width: CGFloat, height: CGFloat, barW: CGFloat, barH: CGFloat,
+                        x: CGFloat, y: CGFloat, hx: Int, hy: Int, in frame: CGRect) -> some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 2)
+        .fill(Color.white)
+        .frame(width: barW, height: barH)
+        .shadow(color: .black.opacity(0.6), radius: 2)
+    }
+    .frame(width: width, height: height)
+    .contentShape(Rectangle())
+    .position(x: x, y: y)
+    .gesture(drag(x: hx, y: hy, in: frame))
+  }
+
+  private func cornerBracket(x: Int, y: Int) -> some View {
+    Path { p in
+      let cx: CGFloat = 16
+      let cy: CGFloat = 16
+      let len: CGFloat = 12
+      let dx: CGFloat = x < 0 ? len : -len
+      let dy: CGFloat = y < 0 ? len : -len
+      p.move(to: CGPoint(x: cx + dx, y: cy))
+      p.addLine(to: CGPoint(x: cx, y: cy))
+      p.addLine(to: CGPoint(x: cx, y: cy + dy))
+    }
+    .stroke(Color.white, style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round))
+    .shadow(color: .black.opacity(0.65), radius: 2)
   }
 
   private var thirds: some View {
@@ -2002,7 +3107,8 @@ private struct CropOverlay: View {
         if start == nil { start = rect }
         rect = MediaEdit.adjust(from, handle: (x, y),
                                 by: CGSize(width: value.translation.width / max(frame.width, 1),
-                                           height: value.translation.height / max(frame.height, 1)))
+                                           height: value.translation.height / max(frame.height, 1)),
+                                aspect: normalizedAspect)
       }
       .onEnded { _ in start = nil }
   }
@@ -2278,6 +3384,8 @@ final class MoviePlayerView: AVPlayerView {
     }
 
     var appliedScale = targetScale
+    // Only shrink the window when zooming out past 100% (or below fit when already < 100%).
+    let shrinkThreshold = min(oldDrawnScale, 1.0)
     if targetScale > currentScale {
       if shouldResize && targetScale > oldDrawnScale + 0.0005 {
         media.resize?(.exact(CGSize(width: size.width * min(targetScale, fits),
@@ -2292,7 +3400,7 @@ final class MoviePlayerView: AVPlayerView {
       case .canvas:
         break
       case .shrink:
-        if targetScale < oldDrawnScale - 0.0005 {
+        if targetScale < shrinkThreshold - 0.0005 {
           let minSize = window?.minSize ?? .zero
           let aspect = size.width / size.height
           let minFitW = max(minSize.width, minSize.height * aspect)
@@ -2309,7 +3417,7 @@ final class MoviePlayerView: AVPlayerView {
     guard drawnScale > 0 else { return false }
     let minInner = max(scroll.minMagnification, MediaState.steps[0] / drawnScale)
     var inner = min(max(appliedScale / drawnScale, minInner), scroll.maxMagnification)
-    if effectiveMode != .canvas {
+    if effectiveMode == .fit || (effectiveMode == .shrink && targetScale < shrinkThreshold - 0.0005) {
       inner = max(inner, 1.0)
     }
     appliedScale = drawnScale * inner
@@ -2448,6 +3556,7 @@ private struct VideoView: NSViewRepresentable {
     // can't take clicks on a frame that drags its window.
     view.allowsMagnification = true
     view.allowsVideoFrameAnalysis = false
+    view.updatesNowPlayingInfoCenter = false
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
     view.setContentHuggingPriority(.defaultLow, for: .vertical)
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -2823,7 +3932,10 @@ final class ImageScrollView: NSScrollView {
     }
 
     // Zooming out:
-    if effectiveMode != .shrink || scale >= coverScale - 0.0005 {
+    // Never shrink the window while staying at or above 100% (e.g. zooming 150% -> 125% -> 100%).
+    // Only shrink once scrolling out past 100% (and below the window's cover scale).
+    let shrinkThreshold = min(coverScale, 1.0)
+    if effectiveMode != .shrink || scale >= shrinkThreshold - 0.0005 {
       let targetScale: CGFloat
       if effectiveMode == .fit {
         if old <= coverScale + 0.0005 { return true }
@@ -2842,16 +3954,20 @@ final class ImageScrollView: NSScrollView {
       return true
     }
 
-    // `.shrink` below `coverScale`: shrink step-by-step preserving current crop aspect.
-    let factor = old >= coverScale ? (scale / coverScale) : (scale / old)
-    let desiredW = min(view.width * factor, size.width * scale)
-    let desiredH = min(view.height * factor, size.height * scale)
+    // `.shrink` past 100% (smaller than `shrinkThreshold`): shrink step-by-step preserving current crop aspect.
+    let anchorScale = min(old, shrinkThreshold)
+    let factor = scale / max(anchorScale, minMagnification)
+    let tightToImage = coverScale <= 1.0 + 0.0005
+    let desiredW = tightToImage ? min(view.width * factor, size.width * scale) : view.width * factor
+    let desiredH = tightToImage ? min(view.height * factor, size.height * scale) : view.height * factor
     let minW = max(window.minSize.width - left - right, 16)
     let minH = max(window.minSize.height - bottom - top, 16)
     let upScale = max(1, minW / max(desiredW, 1), minH / max(desiredH, 1))
     let targetW = min(desiredW * upScale, view.width)
     let targetH = min(desiredH * upScale, view.height)
-    let clampedScale = max(scale, targetW / size.width, targetH / size.height)
+    let clampedScale = (tightToImage || upScale > 1.0005)
+      ? max(scale, targetW / size.width, targetH / size.height)
+      : scale
     let fracX = (pointer.x - view.minX) / view.width
     let fracY = (pointer.y - view.minY) / view.height
     let frame = NSRect(x: pointer.x - fracX * targetW,

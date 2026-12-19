@@ -150,6 +150,22 @@ struct DockSettings: Equatable {
   var viewerResizeWindowOnZoom = true
   /// Step size for `+` / `−` keys and buttons: `subtle` (10%), `medium` (20%), `large` (35%).
   var viewerZoomStep = "subtle"
+  /// Memory & cache scaling tier: `low`, `balanced`, `high`, or `maximum`.
+  var viewerMemoryProfile = "high"
+  /// Active video decoder slot override: `0` = auto from memory profile, `-1` = unlimited, else `4...256`.
+  var viewerMaxActiveVideos = 0
+  /// Boost process QoS, App Nap suppression, and disk I/O priority while actively viewing/browsing.
+  var viewerPriorityBoost = true
+  /// Allow viewer & file windows to span the full display height (not forced under SketchyBar / above Dock).
+  var viewerAllowFullHeight = true
+  /// Background video pausing policy: `smart`, `keep_playing`, or `pause_unfocused`.
+  var viewerBackgroundPolicy = "smart"
+  /// Allow video windows to resize freely in any width/height instead of locking aspect ratio.
+  var viewerFreeResizeVideos = true
+  /// Fill multi-tile cells edge-to-edge by default to minimize black letterbox/pillarbox bars.
+  var viewerFillMultiTiles = true
+  /// Double-click open behavior in Barista Files: `default` or `last_used`.
+  var filesDoubleClickMode = "default"
   /// Show a floating card above the dock when an agent session waits on input.
   var showQuestionPopup = false
   /// The size an app's new windows take when they float, by the name yabai
@@ -175,6 +191,20 @@ struct DockSettings: Equatable {
     if !["subtle", "medium", "large"].contains(viewerZoomStep) {
       settings.viewerZoomStep = defaults.viewerZoomStep
     }
+    if !["low", "balanced", "high", "maximum"].contains(viewerMemoryProfile) {
+      settings.viewerMemoryProfile = defaults.viewerMemoryProfile
+    }
+    if !["smart", "keep_playing", "pause_unfocused"].contains(viewerBackgroundPolicy) {
+      settings.viewerBackgroundPolicy = defaults.viewerBackgroundPolicy
+    }
+    if !["default", "last_used"].contains(filesDoubleClickMode) {
+      settings.filesDoubleClickMode = defaults.filesDoubleClickMode
+    }
+    if viewerMaxActiveVideos < -1 {
+      settings.viewerMaxActiveVideos = -1
+    } else if viewerMaxActiveVideos > 0 {
+      settings.viewerMaxActiveVideos = min(max(viewerMaxActiveVideos, 4), 256)
+    }
     settings.windowSizes = windowSizes.filter { WindowSize(rawValue: $0.value) != nil }
     return settings
   }
@@ -199,6 +229,14 @@ extension DockSettings: Codable {
     case viewerZoomOutMode = "viewer_zoom_out_mode"
     case viewerResizeWindowOnZoom = "viewer_resize_window_on_zoom"
     case viewerZoomStep = "viewer_zoom_step"
+    case viewerMemoryProfile = "viewer_memory_profile"
+    case viewerMaxActiveVideos = "viewer_max_active_videos"
+    case viewerPriorityBoost = "viewer_priority_boost"
+    case viewerAllowFullHeight = "viewer_allow_full_height"
+    case viewerBackgroundPolicy = "viewer_background_policy"
+    case viewerFreeResizeVideos = "viewer_free_resize_videos"
+    case viewerFillMultiTiles = "viewer_fill_multi_tiles"
+    case filesDoubleClickMode = "files_double_click_mode"
     case showQuestionPopup = "show_question_popup"
     case windowSizes = "window_sizes"
   }
@@ -229,6 +267,22 @@ extension DockSettings: Codable {
     viewerResizeWindowOnZoom = try container.decodeIfPresent(Bool.self, forKey: .viewerResizeWindowOnZoom)
       ?? defaults.viewerResizeWindowOnZoom
     viewerZoomStep = try container.decodeIfPresent(String.self, forKey: .viewerZoomStep) ?? defaults.viewerZoomStep
+    viewerMemoryProfile = try container.decodeIfPresent(String.self, forKey: .viewerMemoryProfile)
+      ?? defaults.viewerMemoryProfile
+    viewerMaxActiveVideos = try container.decodeIfPresent(Int.self, forKey: .viewerMaxActiveVideos)
+      ?? defaults.viewerMaxActiveVideos
+    viewerPriorityBoost = try container.decodeIfPresent(Bool.self, forKey: .viewerPriorityBoost)
+      ?? defaults.viewerPriorityBoost
+    viewerAllowFullHeight = try container.decodeIfPresent(Bool.self, forKey: .viewerAllowFullHeight)
+      ?? defaults.viewerAllowFullHeight
+    viewerBackgroundPolicy = try container.decodeIfPresent(String.self, forKey: .viewerBackgroundPolicy)
+      ?? defaults.viewerBackgroundPolicy
+    viewerFreeResizeVideos = try container.decodeIfPresent(Bool.self, forKey: .viewerFreeResizeVideos)
+      ?? defaults.viewerFreeResizeVideos
+    viewerFillMultiTiles = try container.decodeIfPresent(Bool.self, forKey: .viewerFillMultiTiles)
+      ?? defaults.viewerFillMultiTiles
+    filesDoubleClickMode = try container.decodeIfPresent(String.self, forKey: .filesDoubleClickMode)
+      ?? defaults.filesDoubleClickMode
     showQuestionPopup = try container.decodeIfPresent(Bool.self, forKey: .showQuestionPopup)
       ?? defaults.showQuestionPopup
     windowSizes = try container.decodeIfPresent([String: String].self, forKey: .windowSizes) ?? defaults.windowSizes

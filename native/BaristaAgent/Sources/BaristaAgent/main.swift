@@ -52,6 +52,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     NSWindow.allowsAutomaticWindowTabbing = false
     AgentWindows.installEditMenu()
     ViewerPreferences.shared.bind(to: store)
+    PerformanceController.shared.start()
     WindowMenu.sizes = { [weak self] in self?.store.settings.windowSizes ?? [:] }
     WindowMenu.setSize = { [weak self] app, size in self?.store.setWindowSize(app: app, size: size) }
     NotificationCenter.default.addObserver(
@@ -105,6 +106,20 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     DistributedNotificationCenter.default().addObserver(forName: menusRequest, object: nil, queue: .main) { [weak self] _ in
       self?.menus.toggle()
     }
+    DistributedNotificationCenter.default().addObserver(forName: mediaFleetRequest, object: nil, queue: .main) { note in
+      guard let action = note.object as? String else { return }
+      switch action {
+      case "play-all": ViewerController.shared.playAllOpen()
+      case "pause-all": ViewerController.shared.pauseAllOpen()
+      case "toggle-play-all": ViewerController.shared.togglePlayPauseAll()
+      case "mute-all": ViewerController.shared.muteAllOpen()
+      case "unmute-all": ViewerController.shared.unmuteAllOpen()
+      case "toggle-mute-all": ViewerController.shared.toggleMuteAll()
+      case "combine", "combine-tiles": _ = ViewerController.shared.combineOpenWindows(mode: .tiles)
+      case "combine-gallery": _ = ViewerController.shared.combineOpenWindows(mode: .gallery)
+      default: break
+      }
+    }
     BrowserController.shared.dockPlaces = { [weak self] in
       guard let self else { return [] }
       return (self.store.pinned + self.store.others).flatMap { [$0] + $0.descendants }
@@ -130,6 +145,8 @@ let newWindowRequest = Notification.Name("dev.barista.agent.new-window")
 /// `barista-agent menus` starts moving through the bar's menus with the
 /// arrow keys, or ends it; it carries no object.
 let menusRequest = Notification.Name("dev.barista.agent.menus")
+/// `barista-agent media {play-all|pause-all|toggle-play-all|mute-all|unmute-all|toggle-mute-all|combine|combine-gallery}`
+let mediaFleetRequest = Notification.Name("dev.barista.agent.media")
 
 /// Hands a request to the running agent.
 func post(_ name: Notification.Name, _ object: String) {
@@ -185,6 +202,15 @@ if FilesApp.isStandalone {
   app.setActivationPolicy(.regular)
   app.run()
 }
+if ViewApp.isStandalone {
+  // Barista View.app: standalone media/image/video/AI-enhance viewer with its own ⌘Q & Dock icon.
+  OverlayScrollers.install()
+  let app = NSApplication.shared
+  let delegate = ViewAppDelegate()
+  app.delegate = delegate
+  app.setActivationPolicy(.regular)
+  app.run()
+}
 switch arguments.first {
 case nil, "run":
   OverlayScrollers.install()
@@ -196,19 +222,54 @@ case nil, "run":
 case let command? where OpenRequest(rawValue: command) != nil && arguments.count == 2
   || command == OpenRequest.view.rawValue && arguments.count > 2:
   let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-  let paths = arguments.dropFirst().map { URL(fileURLWithPath: $0, relativeTo: here).standardizedFileURL.path }
-  post(OpenRequest(rawValue: command)!.notification, paths.joined(separator: "\n"))
+  let urls = arguments.dropFirst().map { URL(fileURLWithPath: $0, relativeTo: here).standardizedFileURL }
+  if command == OpenRequest.view.rawValue, ViewApp.installedURL != nil {
+    let readable = urls.filter { ViewerKind.readable($0) != nil }
+    if !readable.isEmpty, ViewApp.forwardOpen(readable) {
+      // Wait briefly so LaunchServices delivers the open event cleanly before exit.
+      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+      exit(0)
+    }
+  }
+  post(OpenRequest(rawValue: command)!.notification, urls.map(\.path).joined(separator: "\n"))
 case "group" where arguments.count == 2:
   post(groupRequest, arguments[1])
 case "gallery" where arguments.count == 2:
   let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-  post(galleryRequest, URL(fileURLWithPath: arguments[1], relativeTo: here).standardizedFileURL.path)
+  let target = URL(fileURLWithPath: arguments[1], relativeTo: here).standardizedFileURL
+  if ViewApp.installedURL != nil {
+    var isDir: ObjCBool = false
+    let ok = FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) && isDir.boolValue
+      ? ViewApp.forwardGallery(target)
+      : ViewApp.forwardGallery(target.deletingLastPathComponent(), focus: target)
+    if ok {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+      exit(0)
+    }
+  }
+  post(galleryRequest, target.path)
 case "collection" where arguments.count == 2:
+  if ViewApp.installedURL != nil, ViewApp.forwardCollection(arguments[1]) {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    exit(0)
+  }
   post(collectionRequest, arguments[1])
+case "enhance" where arguments.count == 2:
+  let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+  let target = URL(fileURLWithPath: arguments[1], relativeTo: here).standardizedFileURL
+  if ViewApp.installedURL != nil, ViewApp.forwardEnhance(target) {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    exit(0)
+  }
+  post(OpenRequest.view.notification, target.path)
 case "new-window" where arguments.count == 2:
   post(newWindowRequest, arguments[1])
 case "menus" where arguments.count == 1:
   post(menusRequest, "")
+case "media" where arguments.count == 2:
+  DistributedNotificationCenter.default().postNotificationName(
+    mediaFleetRequest, object: arguments[1], userInfo: nil, deliverImmediately: true)
+  RunLoop.main.run(until: Date().addingTimeInterval(0.15))
 case "show" where showRequest(Array(arguments.dropFirst())) != nil:
   openFilesRequest(showRequest(Array(arguments.dropFirst()))!)
 case "hub" where arguments.count == 1:

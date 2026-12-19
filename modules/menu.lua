@@ -525,6 +525,18 @@ function menu.render_all_menus(ctx)
       shortcut = "⌘⌥E",
     })
   end
+  if profile_module.personal_apple_item_enabled(ctx.state, "kino") then
+    local kino_app = (os.getenv("HOME") or "") .. "/Applications/Kino.app"
+    if path_exists(kino_app, true) then
+      table.insert(apple_menu_items, {
+        type = "item",
+        name = "menu.tools.kino",
+        icon = "󰿎",
+        label = "Kino",
+        action = string.format("open -a %q", kino_app),
+      })
+    end
+  end
   table.insert(apple_menu_items, {
     type = "item",
     name = "menu.tools.barista.hub",

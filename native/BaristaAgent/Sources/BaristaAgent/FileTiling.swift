@@ -76,6 +76,7 @@ extension BrowserController {
       .sorted { $0.frame.minX < $1.frame.minX }
       .map(\.windowNumber)
     let (frame, visible, isMain) = (screen.frame, screen.visibleFrame, screen == NSScreen.screens.first)
+    let allowFullHeight = ViewerPreferences.shared.allowFullHeight
     DispatchQueue.global(qos: .userInitiated).async {
       let spacing = ColumnTiler.Spacing.ask()
       if spacing.tiled {
@@ -83,8 +84,12 @@ extension BrowserController {
         Yabai.run(["space", "--balance"])
         return
       }
-      let area = ColumnTiler.area(frame: frame, visible: visible, bar: ColumnTiler.bar(spacing.bar, isMain: isMain),
-                                  padding: spacing.padding)
+      let area = ColumnTiler.area(
+        frame: frame,
+        visible: allowFullHeight ? frame : visible,
+        bar: allowFullHeight ? (0, 0) : ColumnTiler.bar(spacing.bar, isMain: isMain),
+        padding: spacing.padding
+      )
       let frames = ColumnTiler.columns(tiles.count, in: area, gap: spacing.gap)
       DispatchQueue.main.async {
         for (number, frame) in zip(tiles, frames) {

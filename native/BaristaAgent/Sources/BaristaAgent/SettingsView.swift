@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Preference tabs in the Barista Settings window.
 enum SettingsTab: String, CaseIterable, Identifiable {
@@ -38,7 +39,12 @@ struct SettingsView: View {
   @ObservedObject var store: DockStore
   @ObservedObject var selection: SettingsSelection
   @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
+  @ObservedObject private var performance = PerformanceController.shared
+  @ObservedObject private var fleet = MediaFleetState.shared
+  @ObservedObject private var vault = FolderVaultStore.shared
   @State private var confirmingReset = false
+  @State private var vaultSheetAction: FolderVaultSheet.Action?
+  @State private var backupStatus: String?
   @AppStorage(AgentChatKeys.idleDays, store: BaristaDefaults.shared) private var agentIdleDays = AgentChatKeys.defaultIdleDays
   @AppStorage(AgentChatKeys.preferDirect, store: BaristaDefaults.shared) private var agentPreferDirect = true
   @AppStorage(AgentChatKeys.showNotes, store: BaristaDefaults.shared) private var agentShowNotes = false
@@ -90,9 +96,15 @@ struct SettingsView: View {
         .font(.callout).padding(10)
       }
     }
-    .frame(width: 560, height: 540)
+    .frame(minWidth: 620, idealWidth: 680, minHeight: 540, idealHeight: 650)
     .tint(sidebarPrefs.resolvedTheme.accent)
     .preferredColorScheme(sidebarPrefs.resolvedTheme.colorScheme)
+    .baristaScaledUI(sidebarPrefs.uiScale)
+    .sheet(isPresented: Binding(get: { vaultSheetAction != nil }, set: { if !$0 { vaultSheetAction = nil } })) {
+      if let action = vaultSheetAction {
+        FolderVaultSheet(action: action) {}
+      }
+    }
   }
 
   // MARK: - Dock Tab
@@ -195,6 +207,128 @@ struct SettingsView: View {
 
   private var filesTab: some View {
     Form {
+      Section("Startup & Default Folder") {
+        Picker("On Launch", selection: $sidebarPrefs.startupMode) {
+          ForEach(BaristaStartupMode.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("New Window (⌘N)", selection: $sidebarPrefs.newWindowMode) {
+          ForEach(BaristaNewWindowMode.allCases) { Text($0.title).tag($0) }
+        }
+        HStack(spacing: 8) {
+          Text("Startup Folder")
+          Spacer()
+          Text(sidebarPrefs.startupFolderPath)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Button("Choose…") {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.directoryURL = sidebarPrefs.startupFolderURL
+            if panel.runModal() == .OK, let url = panel.url {
+              sidebarPrefs.setStartupFolder(url)
+            }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        HStack(spacing: 6) {
+          Text("Quick Set:").font(.caption).foregroundStyle(.secondary)
+          ForEach([("Home", "~"), ("Desktop", "~/Desktop"), ("Documents", "~/Documents"), ("Downloads", "~/Downloads")], id: \.0) { label, path in
+            Button(label) { sidebarPrefs.startupFolderPath = path }
+              .buttonStyle(.bordered).controlSize(.small)
+          }
+          Spacer()
+        }
+      }
+
+      Section("Browsing Defaults & Finder .DS_Store") {
+        Toggle("Inherit Finder .DS_Store folder layouts & sorting (read-only)", isOn: $sidebarPrefs.inheritDSStore)
+          .help("Uses Finder's saved view/sort/icon size when Barista has no per-folder override; never writes to .DS_Store")
+        Toggle("Keep folders grouped at top across all sort modes", isOn: $sidebarPrefs.foldersFirst)
+        Picker("Default Layout", selection: Binding(
+          get: { FolderViews.shared.defaults.layout ?? .list },
+          set: { newLayout in
+            var d = FolderViews.shared.defaults
+            d.layout = newLayout
+            FolderViews.shared.defaults = d
+          }
+        )) {
+          ForEach(BrowserLayout.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("Default Sort", selection: Binding(
+          get: { FolderViews.shared.defaults.sortKey ?? .name },
+          set: { newKey in
+            var d = FolderViews.shared.defaults
+            d.sortKey = newKey
+            d.ascending = newKey.ascendsByDefault
+            FolderViews.shared.defaults = d
+          }
+        )) {
+          ForEach(FileSortKey.allCases) { Text($0.title).tag($0) }
+        }
+        HStack {
+          Text("\(FolderViews.shared.overrideCount) custom per-folder view override\(FolderViews.shared.overrideCount == 1 ? "" : "s")")
+            .font(.caption).foregroundStyle(.secondary)
+          Spacer()
+          Button("Reset All Per-Folder Overrides") {
+            FolderViews.shared.resetAll()
+          }
+          .buttonStyle(.bordered).controlSize(.small)
+          .disabled(FolderViews.shared.overrideCount == 0)
+        }
+      }
+
+      Section("Password-Protected Folders (Users & AI Agents)") {
+        HStack {
+          Text("Lock sensitive folders with PBKDF2 password + Touch ID (Quick Lock) or native AES-256 APFS encryption.")
+            .font(.caption).foregroundStyle(.secondary)
+          Spacer()
+          Button("Protect Folder…") {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            if panel.runModal() == .OK, let url = panel.url {
+              vaultSheetAction = .protect(url)
+            }
+          }
+          .buttonStyle(.borderedProminent).controlSize(.small)
+        }
+
+        if vault.records.isEmpty {
+          Text("No protected folders yet. Right-click any folder in Barista Files or click “Protect Folder…” above.")
+            .font(.caption).foregroundStyle(.tertiary)
+        } else {
+          ForEach(vault.records) { rec in
+            let locked = vault.isLocked(rec)
+            HStack(spacing: 8) {
+              Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                .foregroundStyle(locked ? .orange : .mint)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(rec.displayName).font(.callout.weight(.medium))
+                Text("\((rec.folderPath as NSString).abbreviatingWithTildeInPath) · \(rec.mode.shortTitle)")
+                  .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+              }
+              Spacer()
+              if !locked {
+                Button("Lock") { vault.lock(rec) }
+                  .buttonStyle(.bordered).controlSize(.small)
+              }
+              Button("Remove…", role: .destructive) { vaultSheetAction = .remove(rec) }
+                .buttonStyle(.bordered).controlSize(.small)
+            }
+          }
+          if !vault.unlockedIDs.isEmpty {
+            Button("Lock All Unlocked Vaults Now") { vault.lockAll() }
+              .buttonStyle(.bordered).controlSize(.small)
+          }
+        }
+      }
+
       Section("Default File Manager") {
         Picker("Open Folders With", selection: binding(\.filesBrowser)) {
           Text("Barista Files").tag("barista")
@@ -247,7 +381,29 @@ struct SettingsView: View {
         .padding(.vertical, 2)
       }
 
-      Section("Per-Element Text Sizes") {
+      Section("Per-Element Text Sizes & Whole-UI Zoom") {
+        LabeledContent("Whole-UI Zoom (⌘+ / ⌘− / ⌘0)") {
+          HStack(spacing: 6) {
+            Button { sidebarPrefs.stepUIScale(-1) } label: { Image(systemName: "minus") }
+              .disabled(!sidebarPrefs.canZoomOutUI)
+            Text("\(sidebarPrefs.uiScalePercent)%").monospacedDigit().frame(width: 52)
+            Button { sidebarPrefs.stepUIScale(1) } label: { Image(systemName: "plus") }
+              .disabled(!sidebarPrefs.canZoomInUI)
+            Button("Reset") { sidebarPrefs.resetUIScale() }
+              .disabled(sidebarPrefs.uiScale == 1.0)
+          }
+          .buttonStyle(.bordered).controlSize(.regular)
+        }
+        HStack(spacing: 6) {
+          Text("Display Presets:").font(.caption).foregroundStyle(.secondary)
+          ForEach(SidebarPreferences.zoomPresets, id: \.label) { preset in
+            Button(preset.label) { sidebarPrefs.uiScale = preset.scale }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              .tint(abs(sidebarPrefs.uiScale - preset.scale) < 0.03 ? .accentColor : nil)
+          }
+          Spacer()
+        }
         HStack {
           Slider(value: $sidebarPrefs.fontSize, in: 9...22, step: 1) {
             Text("Sidebar")
@@ -314,6 +470,27 @@ struct SettingsView: View {
         Toggle("Git Branch, Star, Terminal & Editor Actions", isOn: $sidebarPrefs.viewBarShowGitActions)
         Toggle("Quick Toggles (Hidden, Sizes, Preview, Sort)", isOn: $sidebarPrefs.viewBarShowQuickToggles)
         Toggle("Icon Grid Sizing Controls", isOn: $sidebarPrefs.viewBarShowIconSizing)
+      }
+
+      Section("Double-Click & File Opening") {
+        Picker("Double-Click Behavior (⌥⌘D)", selection: binding(\.filesDoubleClickMode)) {
+          ForEach(ViewerPreferences.DoubleClickMode.allCases) { mode in
+            Text(mode.title).tag(mode.rawValue)
+          }
+        }
+        .help("Alternate between opening files with your default/Barista app or the last app used for that file extension")
+
+        HStack {
+          Text("Toggle quickly anytime with ⌥⌘D in Barista Files or from Open With.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("Clear Last-Used History") {
+            LastUsedApps.clear()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
       }
 
       Section("Window Management & Tiling") {
@@ -561,13 +738,76 @@ struct SettingsView: View {
 
       Section("Media Playback") {
         Toggle("Loop movies automatically", isOn: binding(\.viewerLoopsMovies))
+        Picker("Background Playback Policy", selection: binding(\.viewerBackgroundPolicy)) {
+          ForEach(ViewerPreferences.BackgroundPolicy.allCases) { policy in
+            Text(policy.title).tag(policy.rawValue)
+          }
+        }
+        .help("Smart pauses off-space/minimized videos; Keep Playing keeps background videos running; Pause Unfocused pauses whenever Barista View loses focus")
+        LabeledContent("Video Format Support") {
+          Text(VideoFormatBridge.isAvailable
+               ? "All Formats (AVFoundation + FFmpeg VideoToolbox)"
+               : "Native AVFoundation (install ffmpeg for MKV/WebM/AVI)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
 
-      Section("Window Gestures") {
+      Section("Performance, Memory & Priority") {
+        Picker("Memory Scaling Profile", selection: binding(\.viewerMemoryProfile)) {
+          ForEach(MemoryProfile.allCases) { profile in
+            Text(profile.title).tag(profile.rawValue)
+          }
+        }
+        .help("Scales active video decoders, image decode threads, and thumbnail caches dynamically with system RAM")
+
+        Picker("Max Simultaneous Videos", selection: binding(\.viewerMaxActiveVideos)) {
+          Text("Auto (from Memory Profile)").tag(0)
+          Text("8 Videos").tag(8)
+          Text("16 Videos").tag(16)
+          Text("24 Videos").tag(24)
+          Text("32 Videos").tag(32)
+          Text("64 Videos").tag(64)
+          Text("Unlimited (No Eviction)").tag(-1)
+        }
+        .help("Controls how many videos stay loaded and playing simultaneously without interruption")
+
+        Toggle("Prioritize over other apps while viewing & browsing", isOn: binding(\.viewerPriorityBoost))
+          .help("Uses macOS latency-critical QoS, App Nap suppression, and elevated disk I/O priority while active")
+
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(performance.formattedMemoryUsage)
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+            Text("\(fleet.activePlayerCount) active decoders · \(fleet.openVideoCount) open videos")
+              .font(.caption2.monospacedDigit())
+              .foregroundStyle(.tertiary)
+          }
+          Spacer()
+          Button("Refresh") { performance.refreshTelemetry() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          Button("Flush Caches") {
+            performance.flushCaches()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+
+      Section("Window Height, Resizing & Multi-Tile") {
+        Toggle("Allow full display height (unconstrained by SketchyBar & Dock)", isOn: binding(\.viewerAllowFullHeight))
+          .help("Viewer and Files windows can span full screen height instead of hiding under SketchyBar or reserving Dock space")
+        Toggle("Free-resize video windows (no forced aspect ratio lock)", isOn: binding(\.viewerFreeResizeVideos))
+          .help("Resize video windows to any dimensions you want; use ⌥F to snap tightly to media or F to fill without black bars")
+        Toggle("Fill multi-video tiles by default (reduce black bars)", isOn: binding(\.viewerFillMultiTiles))
+          .help("Fills multi-video cells tightly with minimal gaps to eliminate black letterbox bars")
+
         VStack(alignment: .leading, spacing: 6) {
-          Label("Title Bar Double-Tap", systemImage: "arrow.up.left.and.arrow.down.right")
+          Label("Title Bar Double-Tap & Full Height (⇧⌘F)", systemImage: "arrow.up.left.and.arrow.down.right")
             .font(.subheadline.bold())
-            .help("Double-click a viewer window's top bar to fill the screen, again to restore its size")
+            .help("Double-click a viewer window's top bar to fill the screen, or press ⇧⌘F for full vertical height")
         }
         .padding(.vertical, 4)
       }
@@ -616,6 +856,23 @@ struct SettingsView: View {
               NSWorkspace.shared.activateFileViewerSelecting([DockConfigFile.url])
             }
 
+            Button("Export Files Prefs…") {
+              let panel = NSSavePanel()
+              panel.nameFieldStringValue = "barista-files-settings.json"
+              if panel.runModal() == .OK, let url = panel.url, let data = sidebarPrefs.exportSettingsBackup() {
+                try? data.write(to: url, options: .atomic)
+                backupStatus = "Exported to \(url.lastPathComponent)"
+              }
+            }
+
+            Button("Import Files Prefs…") {
+              let panel = NSOpenPanel()
+              panel.allowedContentTypes = [.json]
+              if panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) {
+                backupStatus = sidebarPrefs.importSettingsBackup(from: data) ? "Imported settings cleanly" : "Invalid settings JSON"
+              }
+            }
+
             Spacer()
 
             Button("Reset to Defaults", role: .destructive) { confirmingReset = true }
@@ -624,6 +881,9 @@ struct SettingsView: View {
               }
           }
           .padding(.top, 4)
+          if let backupStatus {
+            Text(backupStatus).font(.caption).foregroundStyle(.mint)
+          }
         }
         .padding(.vertical, 4)
       }
@@ -643,7 +903,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
   private var closeObserver: NSObjectProtocol?
 
   func show(tab: SettingsTab? = nil) {
-    Yabai.ensureSettingsRule()
+    Yabai.ensureSettingsRuleAsync()
     if let tab { selection.tab = tab }
 
     if let existingWindow = window {
@@ -651,7 +911,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
       return
     }
 
-    let store = AgentDelegate.shared?.store ?? FilesAppDelegate.shared?.dockSettingsStore ?? DockStore(passive: true)
+    let store = AgentDelegate.shared?.store
+      ?? FilesAppDelegate.shared?.dockSettingsStore
+      ?? ViewAppDelegate.shared?.dockSettingsStore
+      ?? DockStore(passive: true)
     let newWindow = Self.makeWindow(store: store, selection: selection)
     newWindow.delegate = self
     newWindow.center()
@@ -677,7 +940,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let view = SettingsView(store: store, selection: selection)
     let window = NSWindow(contentViewController: NSHostingController(rootView: view))
     window.title = title
-    window.styleMask = [.titled, .closable, .miniaturizable]
+    window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+    window.minSize = NSSize(width: 580, height: 500)
     window.tabbingMode = .disallowed
     window.isReleasedWhenClosed = false
     return window

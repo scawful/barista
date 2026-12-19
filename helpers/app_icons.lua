@@ -79,6 +79,7 @@ return {
   ["Barista Files"] = ":finder:",
   ["barista-agent"] = ":finder:",
   ["Barista View"] = ":pdf:",
+  ["Kino"] = ":final_cut_pro:",
   ["Xcode"] = ":xcode:",
   ["GoLand"] = ":goland:",
   ["Android Studio"] = ":android_studio:",

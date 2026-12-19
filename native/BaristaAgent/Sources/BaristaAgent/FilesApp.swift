@@ -56,6 +56,7 @@ enum FilesApp {
     case agents
     case infra
     case afs
+    case studio
 
     init?(_ url: URL) {
       guard url.scheme == FilesApp.scheme,
@@ -80,6 +81,8 @@ enum FilesApp {
         self = .infra
       case "afs":
         self = .afs
+      case "studio":
+        self = .studio
       default:
         return nil
       }
@@ -105,6 +108,8 @@ enum FilesApp {
       BrowserController.shared.showInfra()
     case .afs?:
       BrowserController.shared.showAFS()
+    case .studio?:
+      BrowserController.shared.showStudio()
     case nil:
       DockStore.log("Barista Files: ignored \(url.absoluteString)")
     }
@@ -147,6 +152,7 @@ final class FilesAppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     Self.shared = self
     ViewerPreferences.shared.bind(to: dockSettingsStore)
+    PerformanceController.shared.start()
     WindowMenu.sizes = { [weak self] in self?.dockSettingsStore.settings.windowSizes ?? [:] }
     WindowMenu.setSize = { [weak self] app, size in self?.dockSettingsStore.setWindowSize(app: app, size: size) }
     activeObserver = NotificationCenter.default.addObserver(
@@ -154,6 +160,7 @@ final class FilesAppDelegate: NSObject, NSApplicationDelegate {
     ) { [weak self] _ in
       guard let self else { return }
       self.dockSettingsStore.reloadConfigOnly()
+      PerformanceController.shared.refreshActivity()
     }
     BrowserController.shared.dockPlaces = { FilesApp.dockFolders() }
     // The shelf lives in the dock agent; Add to Shelf reaches it from here.
@@ -162,8 +169,23 @@ final class FilesAppDelegate: NSObject, NSApplicationDelegate {
       DistributedNotificationCenter.default().postNotificationName(
         shelfRequest, object: urls.map(\.path).joined(separator: "\n"), userInfo: nil, deliverImmediately: true)
     }
-    // Opened by a URL or a folder, the launch already showed a window.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+    DistributedNotificationCenter.default().addObserver(forName: mediaFleetRequest, object: nil, queue: .main) { note in
+      guard let action = note.object as? String else { return }
+      switch action {
+      case "play-all": ViewerController.shared.playAllOpen()
+      case "pause-all": ViewerController.shared.pauseAllOpen()
+      case "toggle-play-all": ViewerController.shared.togglePlayPauseAll()
+      case "mute-all": ViewerController.shared.muteAllOpen()
+      case "unmute-all": ViewerController.shared.unmuteAllOpen()
+      case "toggle-mute-all": ViewerController.shared.toggleMuteAll()
+      case "combine", "combine-tiles": _ = ViewerController.shared.combineOpenWindows(mode: .tiles)
+      case "combine-gallery": _ = ViewerController.shared.combineOpenWindows(mode: .gallery)
+      default: break
+      }
+    }
+    // Warm yabai rules & open initial window immediately if no URL opened us on launch.
+    Yabai.ensureSettingsRuleAsync()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
       guard let self, !self.openedOnLaunch, !NSApp.windows.contains(where: { $0.isVisible && $0.styleMask.contains(.titled) })
       else { return }
       BrowserController.shared.show()

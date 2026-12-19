@@ -149,7 +149,7 @@ private struct AgentChatToolbar: View {
         .help("Sidebar (⌥⌘S)")
       modePills(compact: compact)
       Spacer(minLength: 8)
-      searchField.frame(width: min(240, m.s(compact ? 130 : 190)))
+      searchField.frame(width: m.s(compact ? 140 : 200))
       providerMenu
       Button {
         Task { await model.refresh(force: true); await model.loadDetail(quiet: true) }
@@ -203,24 +203,24 @@ private struct AgentChatToolbar: View {
   private var searchField: some View {
     HStack(spacing: m.s(4)) {
       Image(systemName: "magnifyingglass")
-        .font(.system(size: max(10, min(15, m.small))))
+        .font(.system(size: max(11, m.small)))
         .foregroundStyle(.secondary)
       TextField("Search", text: $model.search)
         .textFieldStyle(.plain)
-        .font(.system(size: max(10, min(17, 12 * m.scale))))
+        .font(.system(size: max(11, 12.5 * m.scale)))
         .focused($searchFocused)
         .onExitCommand { model.search = "" }
       if !model.search.isEmpty {
         Button { model.search = "" } label: {
           Image(systemName: "xmark.circle.fill")
-            .font(.system(size: max(10, min(15, m.small))))
+            .font(.system(size: max(11, m.small)))
             .foregroundStyle(.secondary)
         }
         .buttonStyle(.borderless)
       }
     }
     .padding(.horizontal, m.s(8))
-    .padding(.vertical, max(3, min(7, m.s(5))))
+    .padding(.vertical, max(4, m.s(5)))
     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     .help("Search sessions (⌘F); Escape clears")
@@ -238,10 +238,11 @@ private struct AgentChatToolbar: View {
       Divider()
       Button("Choose Shown Providers…") { SettingsWindowController.shared.show(tab: .agents) }
     } label: {
-      Image(systemName: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-        .font(.system(size: style.symbol))
+      ScaledSymbol.image(filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
+                         pointSize: style.symbol, weight: .medium)
         .foregroundStyle(filtered ? Color.accentColor : Color.secondary)
         .frame(width: style.size.width, height: style.size.height)
+        .contentShape(Rectangle())
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
@@ -280,9 +281,9 @@ private struct AgentChatToolbar: View {
       Button("Open Barista Files") { model.showInFiles(NSHomeDirectory()) }
       Button("Agent Chat Settings…") { SettingsWindowController.shared.show(tab: .agents) }
     } label: {
-      Image(systemName: "ellipsis.circle")
-        .font(.system(size: style.symbol))
+      ScaledSymbol.image("ellipsis.circle", pointSize: style.symbol, weight: .medium)
         .frame(width: style.size.width, height: style.size.height)
+        .contentShape(Rectangle())
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
@@ -1268,10 +1269,10 @@ private struct Composer: View {
       }
       .pickerStyle(.inline)
     } label: {
-      Image(systemName: route.symbol)
-        .font(.system(size: style.symbol))
+      ScaledSymbol.image(route.symbol, pointSize: style.symbol, weight: .medium)
         .foregroundStyle(.secondary)
         .frame(width: style.size.width, height: m.s(30))
+        .contentShape(Rectangle())
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)

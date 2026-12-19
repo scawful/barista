@@ -16,15 +16,19 @@ NATIVE_SETTINGS="$STATE_DIR/native-dock.env"
 DOMAIN="gui/$(id -u)"
 # Long enough that the native Dock never reveals while the Barista dock runs.
 HIDDEN_DELAY=1000
-# Barista Files as an app of its own: the same binary, run from this bundle,
-# browses files under its own name and icon (see FilesApp.swift).
+# Barista Files & Barista View as standalone apps in the Barista Suite:
+# the same binary, bundled separately so ⌘Q, ⌘Tab, Dock icons, and OS file
+# associations stay independent (see FilesApp.swift & ViewApp.swift).
 FILES_APP="${BARISTA_FILES_APP:-$HOME/Applications/Barista Files.app}"
 FILES_ID="dev.barista.files"
+VIEW_APP="${BARISTA_VIEW_APP:-$HOME/Applications/Barista View.app}"
+VIEW_ID="dev.barista.view"
 
 build() {
   swift build -c release --package-path "$PACKAGE" --scratch-path "$BUILD_DIR"
   sign "$BINARY"
   bundle_files_app
+  bundle_view_app
 }
 
 # An ad-hoc signature changes with every build, and macOS keys an ad-hoc
@@ -131,6 +135,136 @@ restart_files_app() {
   pkill -x barista-files 2>/dev/null || return 0
   sleep 0.5
   open -b "$FILES_ID"
+}
+
+view_icon() {
+  local icns="$BUILD_DIR/BaristaView.icns" script="$ROOT/scripts/barista_view_icon.swift"
+  if [ ! -f "$icns" ] || [ "$script" -nt "$icns" ]; then
+    local work
+    work="$(mktemp -d)"
+    swift "$script" "$work/icon.png"
+    mkdir -p "$work/BaristaView.iconset"
+    local size
+    for size in 16 32 128 256 512; do
+      sips -z "$size" "$size" "$work/icon.png" --out "$work/BaristaView.iconset/icon_${size}x${size}.png" >/dev/null
+      sips -z $((size * 2)) $((size * 2)) "$work/icon.png" \
+        --out "$work/BaristaView.iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$work/BaristaView.iconset" -o "$icns"
+    rm -rf "$work"
+  fi
+  printf '%s' "$icns"
+}
+
+view_info_plist() {
+  local version
+  version="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)"
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$VIEW_ID</string>
+  <key>CFBundleName</key><string>Barista View</string>
+  <key>CFBundleDisplayName</key><string>Barista View</string>
+  <key>CFBundleExecutable</key><string>barista-view</string>
+  <key>CFBundleIconFile</key><string>BaristaView</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>$VIEW_ID</string>
+      <key>CFBundleURLSchemes</key><array><string>barista-view</string></array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Image</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.image</string>
+        <string>public.png</string>
+        <string>public.jpeg</string>
+        <string>com.compuserve.gif</string>
+        <string>org.webmproject.webp</string>
+        <string>public.heic</string>
+        <string>public.avif</string>
+        <string>public.tiff</string>
+        <string>com.microsoft.bmp</string>
+        <string>public.svg-image</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Movie</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.movie</string>
+        <string>public.mpeg-4</string>
+        <string>com.apple.quicktime-movie</string>
+        <string>com.apple.m4v-video</string>
+        <string>public.avi</string>
+        <string>public.mpeg</string>
+        <string>public.mpeg-2-transport-stream</string>
+        <string>org.matroska.mkv</string>
+        <string>org.webmproject.webm</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>mov</string><string>mp4</string><string>m4v</string>
+        <string>mkv</string><string>webm</string><string>avi</string>
+        <string>flv</string><string>wmv</string><string>ts</string>
+        <string>m2ts</string><string>mts</string><string>ogv</string>
+        <string>mpg</string><string>mpeg</string><string>mxf</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Markdown Document</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Media Folder Gallery</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.folder</string><string>public.directory</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>
+EOF
+}
+
+bundle_view_app() {
+  local contents="$VIEW_APP/Contents" icns identity
+  icns="$(view_icon)"
+  mkdir -p "$contents/MacOS" "$contents/Resources"
+  cp "$BINARY" "$contents/MacOS/.barista-view.new"
+  mv -f "$contents/MacOS/.barista-view.new" "$contents/MacOS/barista-view"
+  cp "$icns" "$contents/Resources/BaristaView.icns"
+  view_info_plist > "$contents/Info.plist"
+  identity="$(sign_identity)"
+  codesign --force --sign "${identity:--}" "$VIEW_APP"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+    -f "$VIEW_APP" >/dev/null 2>&1 || true
+  echo "view app: $VIEW_APP"
+}
+
+restart_view_app() {
+  # Stop any stale Barista View process cleanly; it launches on demand when opening media/AI Studio
+  # without popping open an unwanted empty/Favorites window beside Barista Files.
+  pkill -x barista-view 2>/dev/null || return 0
 }
 
 dock_value() {
@@ -367,11 +501,24 @@ case "${1:-}" in
     build
     [ "$(dock_mode)" = native ] || launchctl kickstart -k "$DOMAIN/$LABEL"
     restart_files_app
+    restart_view_app
     ;;
   files)
     # Barista Files.app at PATH, or its front window.
     [ -d "$FILES_APP" ] || { echo "Barista Files.app is not built; run: $0 build" >&2; exit 1; }
     if [ -n "${2:-}" ]; then open -a "$FILES_APP" "$2"; else open "$FILES_APP"; fi
+    ;;
+  view-app)
+    # Barista View.app at PATH(s), or Favorites gallery.
+    [ -d "$VIEW_APP" ] || { echo "Barista View.app is not built; run: $0 build" >&2; exit 1; }
+    shift
+    if [ $# -gt 0 ]; then open -a "$VIEW_APP" "$@"; else open "$VIEW_APP"; fi
+    ;;
+  enhance)
+    # Open PATH directly in Barista View's AI Enhance Studio.
+    [ -n "${2:-}" ] || { echo "Usage: $0 enhance PATH" >&2; exit 1; }
+    [ -x "$BINARY" ] || { echo "barista-agent is not built; run: $0 build" >&2; exit 1; }
+    "$BINARY" enhance "$2"
     ;;
   show)
     # Puts PATH in front of the user in Barista Files with an optional note.
@@ -422,6 +569,12 @@ case "${1:-}" in
     # The arrow keys move through the bar's popups until Esc; again ends it.
     [ -x "$BINARY" ] || { echo "barista-agent is not built; run: $0 build" >&2; exit 1; }
     "$BINARY" menus
+    ;;
+  media)
+    # Fleet media commands: play-all, pause-all, toggle-play-all, mute-all, unmute-all, toggle-mute-all, combine, combine-gallery.
+    [ -n "${2:-}" ] || { echo "Usage: $0 media {play-all|pause-all|toggle-play-all|mute-all|unmute-all|toggle-mute-all|combine|combine-gallery}" >&2; exit 1; }
+    [ -x "$BINARY" ] || { echo "barista-agent is not built; run: $0 build" >&2; exit 1; }
+    "$BINARY" media "$2"
     ;;
   *)
     echo "Usage: $0 {build|dock {barista|native|toggle|status}|pocket {start|stop|restart|status|url|pair-uri}|restart|files [PATH]|show PATH [--note TEXT] [--from NAME]|hub|chat|view PATH|browse PATH|open PATH|group TITLE|gallery PATH|collection NAME|new-window APP|menus}" >&2

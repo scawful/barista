@@ -88,22 +88,51 @@ enum AgentWindows {
 
     // 2. File Menu ("File")
     let fileMenu = NSMenu(title: "File")
-    let newWindow = NSMenuItem(title: "New Window", action: #selector(MenuHandler.newWindow), keyEquivalent: "n")
-    newWindow.target = MenuHandler.shared
-    fileMenu.addItem(newWindow)
-    let newTab = NSMenuItem(title: "New Tab", action: #selector(MenuHandler.newTab), keyEquivalent: "t")
-    newTab.target = MenuHandler.shared
-    fileMenu.addItem(newTab)
-    fileMenu.addItem(.separator())
-    // ⌘W closes a browser tab (the last one closes the window), as in Finder.
+    if ViewApp.isStandalone {
+      let openMedia = NSMenuItem(title: "Open Media…", action: #selector(MenuHandler.openMediaPanel), keyEquivalent: "o")
+      openMedia.target = MenuHandler.shared
+      fileMenu.addItem(openMedia)
+      let openFav = NSMenuItem(title: "Open Favorites Gallery", action: #selector(MenuHandler.openFavoritesGallery), keyEquivalent: "f")
+      openFav.keyEquivalentModifierMask = [.command, .option]
+      openFav.target = MenuHandler.shared
+      fileMenu.addItem(openFav)
+      fileMenu.addItem(.separator())
+    } else {
+      let newWindow = NSMenuItem(title: "New Window", action: #selector(MenuHandler.newWindow), keyEquivalent: "n")
+      newWindow.target = MenuHandler.shared
+      fileMenu.addItem(newWindow)
+      let newTab = NSMenuItem(title: "New Tab", action: #selector(MenuHandler.newTab), keyEquivalent: "t")
+      newTab.target = MenuHandler.shared
+      fileMenu.addItem(newTab)
+      fileMenu.addItem(.separator())
+    }
+    // Barista Local Suite launcher submenu
+    let suiteMenu = NSMenu(title: "Barista Suite")
+    let openFilesApp = NSMenuItem(title: "Barista Files", action: #selector(MenuHandler.launchBaristaFiles), keyEquivalent: "")
+    openFilesApp.target = MenuHandler.shared
+    suiteMenu.addItem(openFilesApp)
+    let openViewApp = NSMenuItem(title: "Barista View", action: #selector(MenuHandler.launchBaristaView), keyEquivalent: "")
+    openViewApp.target = MenuHandler.shared
+    suiteMenu.addItem(openViewApp)
+    let openStudio = NSMenuItem(title: "AI Media Studio", action: #selector(MenuHandler.openAIStudio), keyEquivalent: "m")
+    openStudio.keyEquivalentModifierMask = [.command, .shift]
+    openStudio.target = MenuHandler.shared
+    suiteMenu.addItem(openStudio)
+    let openPanelApp = NSMenuItem(title: "Barista Control Panel", action: #selector(MenuHandler.launchBaristaPanel), keyEquivalent: "")
+    openPanelApp.target = MenuHandler.shared
+    suiteMenu.addItem(openPanelApp)
+    suiteMenu.addItem(.separator())
     let hub = NSMenuItem(title: "Agent Hub", action: #selector(MenuHandler.openHub), keyEquivalent: "j")
     hub.keyEquivalentModifierMask = [.command, .shift]
     hub.target = MenuHandler.shared
-    fileMenu.addItem(hub)
+    suiteMenu.addItem(hub)
     let chat = NSMenuItem(title: "Agent Chat", action: #selector(MenuHandler.openAgentChat), keyEquivalent: "j")
     chat.keyEquivalentModifierMask = [.command, .option]
     chat.target = MenuHandler.shared
-    fileMenu.addItem(chat)
+    suiteMenu.addItem(chat)
+    let suiteItem = NSMenuItem(title: "Barista Suite", action: nil, keyEquivalent: "")
+    suiteItem.submenu = suiteMenu
+    fileMenu.addItem(suiteItem)
     fileMenu.addItem(.separator())
     let closeTab = NSMenuItem(title: "Close Tab", action: #selector(MenuHandler.closeTab), keyEquivalent: "w")
     closeTab.target = MenuHandler.shared
@@ -142,6 +171,58 @@ enum AgentWindows {
     let viewMenuItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
     viewMenuItem.submenu = viewMenu
     main.addItem(viewMenuItem)
+
+    // 4b. Media Menu ("Media")
+    let mediaMenu = NSMenu(title: "Media")
+    let aiEnhance = NSMenuItem(title: "AI Enhance & Upscale Studio…", action: #selector(MenuHandler.toggleEnhanceStudio), keyEquivalent: "e")
+    aiEnhance.keyEquivalentModifierMask = [.command, .shift]
+    aiEnhance.target = MenuHandler.shared
+    mediaMenu.addItem(aiEnhance)
+    mediaMenu.addItem(.separator())
+    let playAll = NSMenuItem(title: "Play All Open Videos", action: #selector(MenuHandler.playAllVideos), keyEquivalent: "p")
+    playAll.keyEquivalentModifierMask = [.command, .option]
+    playAll.target = MenuHandler.shared
+    mediaMenu.addItem(playAll)
+    let pauseAll = NSMenuItem(title: "Pause All Open Videos", action: #selector(MenuHandler.pauseAllVideos), keyEquivalent: "p")
+    pauseAll.keyEquivalentModifierMask = [.command, .option, .shift]
+    pauseAll.target = MenuHandler.shared
+    mediaMenu.addItem(pauseAll)
+    let toggleMuteAll = NSMenuItem(title: "Toggle Mute All Open Videos", action: #selector(MenuHandler.toggleMuteAllVideos), keyEquivalent: "m")
+    toggleMuteAll.keyEquivalentModifierMask = [.command, .option]
+    toggleMuteAll.target = MenuHandler.shared
+    mediaMenu.addItem(toggleMuteAll)
+    let muteAll = NSMenuItem(title: "Mute All Open Videos", action: #selector(MenuHandler.muteAllVideos), keyEquivalent: "")
+    muteAll.target = MenuHandler.shared
+    mediaMenu.addItem(muteAll)
+    let unmuteAll = NSMenuItem(title: "Unmute All Open Videos", action: #selector(MenuHandler.unmuteAllVideos), keyEquivalent: "")
+    unmuteAll.target = MenuHandler.shared
+    mediaMenu.addItem(unmuteAll)
+    mediaMenu.addItem(.separator())
+    let combineTiles = NSMenuItem(title: "Combine Open Windows as Live Tiles", action: #selector(MenuHandler.combineWindowsAsTiles), keyEquivalent: "l")
+    combineTiles.keyEquivalentModifierMask = [.command, .option]
+    combineTiles.target = MenuHandler.shared
+    mediaMenu.addItem(combineTiles)
+    let combineGallery = NSMenuItem(title: "Combine Open Windows as Gallery", action: #selector(MenuHandler.combineWindowsAsGallery), keyEquivalent: "g")
+    combineGallery.keyEquivalentModifierMask = [.command, .option]
+    combineGallery.target = MenuHandler.shared
+    mediaMenu.addItem(combineGallery)
+    let saveAllFav = NSMenuItem(title: "Add All Open Media to Favorites", action: #selector(MenuHandler.addAllOpenToFavorites), keyEquivalent: "")
+    saveAllFav.target = MenuHandler.shared
+    mediaMenu.addItem(saveAllFav)
+    mediaMenu.addItem(.separator())
+    let fullHeight = NSMenuItem(title: "Toggle Full Display Height", action: #selector(MenuHandler.toggleFullHeight), keyEquivalent: "f")
+    fullHeight.keyEquivalentModifierMask = [.command, .shift]
+    fullHeight.target = MenuHandler.shared
+    mediaMenu.addItem(fullHeight)
+    let priorityItem = NSMenuItem(title: "Prioritize Active Viewing & Browsing", action: #selector(MenuHandler.togglePriorityBoost), keyEquivalent: "")
+    priorityItem.target = MenuHandler.shared
+    mediaMenu.addItem(priorityItem)
+    let flushCaches = NSMenuItem(title: "Flush Media Caches", action: #selector(MenuHandler.flushMediaCaches), keyEquivalent: "")
+    flushCaches.target = MenuHandler.shared
+    mediaMenu.addItem(flushCaches)
+    let mediaMenuItem = NSMenuItem(title: "Media", action: nil, keyEquivalent: "")
+    mediaMenuItem.submenu = mediaMenu
+    main.addItem(mediaMenuItem)
 
     // 5. Window Menu ("Window")
     let windowMenu = NSMenu(title: "Window")
@@ -209,10 +290,17 @@ final class MenuHandler: NSObject {
 
   func updateAppMenu() {
     guard let main = NSApp.mainMenu, let appMenuItem = main.items.first, let appMenu = appMenuItem.submenu else { return }
-    let title = NSApp.keyWindow?.title ?? ""
-    let isViewer = title.hasSuffix(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))
-    let isBrowser = title.hasSuffix(BrowserController.titleSuffix.trimmingCharacters(in: .whitespaces))
-    let name = isViewer ? "Barista View" : (isBrowser || AgentWindows.standalone ? "Barista Files" : "Barista")
+    let name: String
+    if ViewApp.isStandalone {
+      name = "Barista View"
+    } else if FilesApp.isStandalone {
+      name = "Barista Files"
+    } else {
+      let title = NSApp.keyWindow?.title ?? ""
+      let isViewer = title.hasSuffix(ViewerController.titleSuffix.trimmingCharacters(in: .whitespaces))
+      let isBrowser = title.hasSuffix(BrowserController.titleSuffix.trimmingCharacters(in: .whitespaces))
+      name = isViewer ? "Barista View" : (isBrowser || AgentWindows.standalone ? "Barista Files" : "Barista")
+    }
     appMenuItem.title = name
     appMenu.title = name
     if let about = appMenu.items.first { about.title = "About \(name)" }
@@ -227,11 +315,19 @@ final class MenuHandler: NSObject {
   }
 
   @objc func newWindow() {
-    BrowserController.shared.open(FileManager.default.homeDirectoryForCurrentUser, newWindow: true)
+    BrowserController.shared.open(SidebarPreferences.shared.startupFolderURL, newWindow: true)
   }
 
   @objc func openHub() {
     BrowserController.shared.showHub()
+  }
+
+  @objc func openAIStudio() {
+    if ViewApp.isStandalone {
+      ViewerController.shared.openAIStudio()
+    } else {
+      BrowserController.shared.showStudio()
+    }
   }
 
   @MainActor @objc func openAgentChat() {
@@ -303,6 +399,87 @@ final class MenuHandler: NSObject {
   @objc func tileColumns() { BrowserController.shared.tileColumns() }
 
   @objc func openBeside() { BrowserController.shared.openBeside() }
+
+  @objc func playAllVideos() { ViewerController.shared.playAllOpen() }
+
+  @objc func pauseAllVideos() { ViewerController.shared.pauseAllOpen() }
+
+  @objc func toggleMuteAllVideos() { ViewerController.shared.toggleMuteAll() }
+
+  @objc func muteAllVideos() { ViewerController.shared.muteAllOpen() }
+
+  @objc func unmuteAllVideos() { ViewerController.shared.unmuteAllOpen() }
+
+  @objc func combineWindowsAsTiles() { _ = ViewerController.shared.combineOpenWindows(mode: .tiles) }
+
+  @objc func combineWindowsAsGallery() { _ = ViewerController.shared.combineOpenWindows(mode: .gallery) }
+
+  @objc func addAllOpenToFavorites() { _ = ViewerController.shared.saveAllOpenToFavorites() }
+
+  @objc func toggleFullHeight() { ViewerController.toggleFullHeight(NSApp.keyWindow) }
+
+  @objc func togglePriorityBoost() {
+    ViewerPreferences.shared.set(priorityBoost: !ViewerPreferences.shared.priorityBoost)
+  }
+
+  @objc func openMediaPanel() {
+    let urls = MediaMenu.chooseFiles(near: FileManager.default.homeDirectoryForCurrentUser)
+    if !urls.isEmpty { _ = ViewerController.shared.open(urls) }
+  }
+
+  @objc func openFavoritesGallery() {
+    _ = ViewerController.shared.openCollection(CollectionStore.favorites)
+  }
+
+  @objc func launchBaristaFiles() {
+    if FilesApp.isStandalone {
+      BrowserController.shared.show()
+    } else if let app = FilesApp.installedURL {
+      let config = NSWorkspace.OpenConfiguration()
+      config.activates = true
+      NSWorkspace.shared.openApplication(at: app, configuration: config)
+    } else {
+      BrowserController.shared.show()
+    }
+  }
+
+  @objc func launchBaristaView() {
+    if ViewApp.isStandalone {
+      if ViewerController.shared.mediaWindows.isEmpty {
+        _ = ViewerController.shared.openCollection(CollectionStore.favorites)
+      } else {
+        NSApp.activate(ignoringOtherApps: true)
+      }
+    } else if let app = ViewApp.installedURL {
+      let config = NSWorkspace.OpenConfiguration()
+      config.activates = true
+      NSWorkspace.shared.openApplication(at: app, configuration: config)
+    } else {
+      _ = ViewerController.shared.openCollection(CollectionStore.favorites)
+    }
+  }
+
+  @objc func launchBaristaPanel() {
+    let candidates = [
+      URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Barista Control Panel.app"),
+      URL(fileURLWithPath: "/Applications/Barista Control Panel.app"),
+    ]
+    if let app = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) })
+      ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.barista.panel") {
+      let config = NSWorkspace.OpenConfiguration()
+      config.activates = true
+      NSWorkspace.shared.openApplication(at: app, configuration: config)
+    } else {
+      SettingsWindowController.shared.show()
+    }
+  }
+
+  @objc func toggleEnhanceStudio() {
+    guard let window = NSApp.keyWindow, let model = ViewerController.shared.model(in: window), model.isMedia else { return }
+    model.showsEnhanceStudio.toggle()
+  }
+
+  @objc func flushMediaCaches() { PerformanceController.shared.flushCaches() }
 }
 
 extension MenuHandler: NSMenuItemValidation {
@@ -312,6 +489,16 @@ extension MenuHandler: NSMenuItemValidation {
     switch menuItem.action {
     case #selector(tileColumns)?, #selector(openBeside)?:
       return BrowserController.shared.browserWindows.contains { $0.isVisible }
+    case #selector(toggleEnhanceStudio)?:
+      return NSApp.keyWindow.flatMap { ViewerController.shared.model(in: $0)?.isMedia } == true
+    case #selector(playAllVideos)?, #selector(pauseAllVideos)?, #selector(toggleMuteAllVideos)?,
+         #selector(muteAllVideos)?, #selector(unmuteAllVideos)?:
+      return !ViewerController.shared.allVideoTiles.isEmpty
+    case #selector(combineWindowsAsTiles)?, #selector(combineWindowsAsGallery)?, #selector(addAllOpenToFavorites)?:
+      return !ViewerController.shared.mediaWindows.isEmpty
+    case #selector(togglePriorityBoost)?:
+      menuItem.state = ViewerPreferences.shared.priorityBoost ? .on : .off
+      return true
     default:
       return true
     }

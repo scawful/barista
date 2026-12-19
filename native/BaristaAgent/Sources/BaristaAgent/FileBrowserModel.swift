@@ -32,6 +32,7 @@ enum TabDestination: Equatable, Hashable {
   case hub
   case infra
   case afs
+  case studio
   case smart(BrowserSmartView)
 
   var folderURL: URL? {
@@ -45,6 +46,7 @@ enum TabDestination: Equatable, Hashable {
     case .hub: return "sparkles"
     case .infra: return "cpu"
     case .afs: return "square.stack.3d.up"
+    case .studio: return "camera.aperture"
     case .smart(let view): return view.symbol
     }
   }
@@ -55,6 +57,7 @@ enum TabDestination: Equatable, Hashable {
     case .hub: return "Agent Hub"
     case .infra: return "Infra & Trainings"
     case .afs: return "AFS Explorer"
+    case .studio: return "AI Media Studio"
     case .smart(let view): return view.title
     }
   }
@@ -62,14 +65,14 @@ enum TabDestination: Equatable, Hashable {
   var isVirtual: Bool {
     switch self {
     case .folder: return false
-    case .hub, .infra, .afs, .smart: return true
+    case .hub, .infra, .afs, .studio, .smart: return true
     }
   }
 
   fileprivate var normalized: TabDestination {
     switch self {
     case .folder(let url): return .folder(url.standardizedFileURL)
-    case .hub, .infra, .afs, .smart: return self
+    case .hub, .infra, .afs, .studio, .smart: return self
     }
   }
 
@@ -77,7 +80,7 @@ enum TabDestination: Equatable, Hashable {
     switch (lhs, rhs) {
     case (.folder(let a), .folder(let b)):
       return a.standardizedFileURL.path == b.standardizedFileURL.path
-    case (.hub, .hub), (.infra, .infra), (.afs, .afs):
+    case (.hub, .hub), (.infra, .infra), (.afs, .afs), (.studio, .studio):
       return true
     case (.smart(let a), .smart(let b)):
       return a == b
@@ -100,6 +103,8 @@ enum TabDestination: Equatable, Hashable {
       hasher.combine(view)
     case .afs:
       hasher.combine(4)
+    case .studio:
+      hasher.combine(5)
     }
   }
 }
@@ -414,7 +419,7 @@ struct BrowserTabs: Equatable {
       return custom
     }
     switch tab.destination {
-    case .hub, .infra, .afs, .smart:
+    case .hub, .infra, .afs, .studio, .smart:
       return tab.destination.defaultTitle
     case .folder(let url):
       let base = DisplayNames.name(of: url)
@@ -709,6 +714,7 @@ enum FileListing {
   /// Surface evicted `.icloud` placeholders inside iCloud folders even when
   /// hidden files are off so remote files remain discoverable & downloadable.
   static func load(_ folder: URL, hidden: Bool = false) -> [FileEntry]? {
+    if FolderVaultStore.shared.isPathLocked(folder) { return nil }
     let iCloud = ICloudSupport.isUbiquitous(folder)
     let options: FileManager.DirectoryEnumerationOptions = (hidden || iCloud) ? [] : [.skipsHiddenFiles]
     guard var urls = try? FileManager.default.contentsOfDirectory(
@@ -759,7 +765,7 @@ enum FileListing {
   /// Folders come first for a name sort, as in Finder; ties fall back to name.
   /// Sorts positions by plain numbers taken out first: rows are big structs
   /// that cost retains to move, and string keys cost a hash per comparison.
-  static func sorted(_ entries: [FileEntry], by key: FileSortKey, ascending: Bool = true) -> [FileEntry] {
+  static func sorted(_ entries: [FileEntry], by key: FileSortKey, ascending: Bool = true, foldersFirst: Bool = true) -> [FileEntry] {
     let names = (entries.allSatisfy { $0.nameOrder != nil } ? entries : ranked(entries)).map { $0.nameOrder ?? 0 }
     let value: [Double]
     switch key {
@@ -774,9 +780,10 @@ enum FileListing {
         .sorted { $0.localizedStandardCompare($1) == .orderedAscending }.enumerated().map { ($1, Double($0)) })
       value = entries.map { kinds[$0.kind] ?? 0 }
     }
-    let folders = key == .name ? entries.map(\.isFolder) : []
+    let groupFolders = foldersFirst || key == .name
+    let folders = groupFolders ? entries.map(\.isFolder) : []
     let order = entries.indices.sorted { a, b in
-      if key == .name, folders[a] != folders[b] { return folders[a] }
+      if groupFolders, folders[a] != folders[b] { return folders[a] }
       if value[a] != value[b] { return ascending ? value[a] < value[b] : value[a] > value[b] }
       return names[a] < names[b]
     }

@@ -7,6 +7,7 @@ struct ControlsPopover: View {
   static let width: CGFloat = 2 * ControlTile.size.width + 8
 
   @ObservedObject var model: ControlsModel
+  @ObservedObject var store: DockStore
   let theme: DockTheme
   let arrowX: CGFloat?
   /// A Shortcuts shortcut the Focus switch runs; empty opens Focus settings.
@@ -70,6 +71,11 @@ struct ControlsPopover: View {
       ControlTile(title: "Low Power", detail: state.lowPower ? "On" : "Off", symbol: battery.symbol,
                   on: state.lowPower, theme: theme, action: model.toggleLowPower)
         .help("Changing Low Power Mode asks for an administrator password.")
+    }
+    ControlTile(title: "Dock Auto-Hide", detail: store.settings.autoHide ? "On" : "Always Visible",
+                symbol: store.settings.autoHide ? "dock.arrow.down.rectangle" : "dock.rectangle",
+                on: store.settings.autoHide, theme: theme) {
+      store.updateSettings { $0.autoHide.toggle() }
     }
   }
 

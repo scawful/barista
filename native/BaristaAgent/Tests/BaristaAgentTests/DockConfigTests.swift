@@ -14,16 +14,15 @@ final class DockConfigTests: XCTestCase {
     try Data(json.utf8).write(to: file)
     let files = DockStore(passive: true, configURL: file)
     let dock = DockStore(passive: true, configURL: file)
-    let preferences = ViewerPreferences()
-    preferences.bind(to: files)
     dock.updateSettings { $0.viewerLoopsMovies = false }
-    preferences.set(zoomStep: .large)
-    XCTAssertFalse(preferences.loopsMovies)
-    files.updateSettings { $0.viewerResizeWindowOnZoom = false }
-    XCTAssertFalse(preferences.resizeWindowOnZoom)
+    files.updateSettings {
+      $0.viewerZoomStep = "large"
+      $0.viewerResizeWindowOnZoom = false
+    }
     dock.reloadConfigOnly()
     XCTAssertEqual(dock.settings.viewerZoomStep, "large")
     XCTAssertFalse(dock.settings.viewerLoopsMovies)
+    XCTAssertFalse(dock.settings.viewerResizeWindowOnZoom)
     let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
     XCTAssertEqual(object["future"] as? Int, 42)
     XCTAssertEqual((object["settings"] as? [String: Any])?["extra"] as? String, "keep")
@@ -37,8 +36,6 @@ final class DockConfigTests: XCTestCase {
     let original = Data("{}".utf8)
     try original.write(to: file)
     let store = DockStore(passive: true, configURL: file)
-    let preferences = ViewerPreferences()
-    preferences.bind(to: store)
     let winner = Data(#"{"settings":{"viewer_scroll_zoom":"fine"}}"#.utf8)
     store.updateSettings { settings in
       settings.viewerScrollZoom = "off"
@@ -50,25 +47,23 @@ final class DockConfigTests: XCTestCase {
     }
     XCTAssertEqual(try Data(contentsOf: file), winner)
     XCTAssertNotNil(store.configError)
-    XCTAssertNotNil(preferences.configError)
-    XCTAssertEqual(preferences.scrollZoom, .normal)
+    XCTAssertEqual(store.settings.viewerScrollZoom, "normal")
     store.reloadConfigOnly()
     XCTAssertNil(store.configError)
-    XCTAssertNil(preferences.configError)
-    XCTAssertEqual(preferences.scrollZoom, .fine)
+    XCTAssertEqual(store.settings.viewerScrollZoom, "fine")
     let invalid = Data("{...".utf8)
     try invalid.write(to: file)
-    preferences.set(scrollZoom: .off)
+    store.updateSettings { $0.viewerScrollZoom = "off" }
     XCTAssertEqual(try Data(contentsOf: file), invalid)
     XCTAssertNotNil(store.configError)
-    XCTAssertEqual(preferences.scrollZoom, .fine)
+    XCTAssertEqual(store.settings.viewerScrollZoom, "fine")
     try FileManager.default.removeItem(at: file)
     store.reloadConfigOnly()
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     try winner.write(to: file)
-    preferences.set(scrollZoom: .off)
+    store.updateSettings { $0.viewerScrollZoom = "off" }
     XCTAssertNil(store.configError)
-    XCTAssertEqual(preferences.scrollZoom, .off)
+    XCTAssertEqual(store.settings.viewerScrollZoom, "off")
     XCTAssertEqual(try DockConfigFile.decode(Data(contentsOf: file)).settings.viewerScrollZoom, "off")
   }
 

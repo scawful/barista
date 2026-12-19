@@ -544,19 +544,10 @@ final class AgentChatModel: ObservableObject {
       banner = "Not on this Mac: \(Self.shortPath(path))"
       return
     }
-    if FilesApp.isStandalone {
-      if isFolder.boolValue {
-        BrowserController.shared.open(url)
-      } else {
-        BrowserController.shared.show(url, note: note, from: "Agent Chat")
-      }
-      return
-    }
-    let request = isFolder.boolValue
-      ? FilesApp.request("browse", [("path", url.path)])
-      : FilesApp.request("show", [("path", url.path), ("note", note), ("from", "Agent Chat")])
-    if !FilesApp.forward(request) {
-      NSWorkspace.shared.activateFileViewerSelecting([url])
+    if isFolder.boolValue {
+      _ = SuiteHandoff.openInCrate(url)
+    } else {
+      _ = SuiteHandoff.openInCrate(url, reveal: true, note: note, from: "Agent Chat")
     }
   }
 
@@ -609,7 +600,7 @@ final class AgentChatController: NSObject, NSWindowDelegate {
   let model = AgentChatModel()
 
   func show() {
-    if !Self.inProcess, FilesApp.forward(FilesApp.request("agents")) { return }
+    if !Self.inProcess, HubApp.forward(HubApp.request("agents")) { return }
     if window == nil { window = makeWindow() }
     installKeys()
     model.start()

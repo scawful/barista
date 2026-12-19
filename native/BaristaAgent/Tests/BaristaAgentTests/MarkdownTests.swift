@@ -114,20 +114,11 @@ final class MarkdownTests: XCTestCase {
 }
 
 final class ViewerKindTests: XCTestCase {
-  func testKindsAndSiblings() throws {
+  func testKinds() {
     XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/README.MD")), .markdown)
     XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/shot.png")), .image)
     XCTAssertEqual(ViewerKind.of(URL(fileURLWithPath: "/a/photo.HEIC")), .image)
     XCTAssertNil(ViewerKind.of(URL(fileURLWithPath: "/a/main.swift")))
     XCTAssertNil(ViewerKind.of(URL(fileURLWithPath: "/a/doc.pdf")))
-
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("barista-viewer-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    for name in ["img10.png", "img2.jpg", "notes.md", ".hidden.png"] {
-      try Data().write(to: folder.appendingPathComponent(name))
-    }
-    let siblings = ViewerKind.siblings(of: folder.appendingPathComponent("img2.jpg"))
-    XCTAssertEqual(siblings.map(\.lastPathComponent), ["img2.jpg", "img10.png"])
   }
 }

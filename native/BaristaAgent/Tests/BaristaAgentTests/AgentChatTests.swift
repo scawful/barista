@@ -57,7 +57,9 @@ final class AgentChatTests: XCTestCase {
   }
 
   func testAgentsRequestParses() {
-    XCTAssertEqual(FilesApp.Request(FilesApp.request("agents")), .agents)
+    let url = HubApp.request("agents")
+    XCTAssertEqual(url.scheme, HubApp.scheme)
+    XCTAssertEqual(url.host, "agents")
   }
 
   func testSpeakerNameShowsOncePerRunAndNotesHideByDefault() {

@@ -44,8 +44,8 @@ enum LinkRoute: Equatable {
   func perform() {
     switch self {
     case .ignore: break
-    case .view(let url): ViewerController.shared.open(url)
-    case .browse(let url): BrowserController.shared.open(url)
+    case .view(let url): _ = SuiteHandoff.openInPrism([url])
+    case .browse(let url): _ = SuiteHandoff.openInCrate(url)
     case .external(let url): NSWorkspace.shared.open(url)
     case .reveal(let url): NSWorkspace.shared.activateFileViewerSelecting([url])
     }

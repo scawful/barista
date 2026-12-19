@@ -23,7 +23,7 @@ struct ChatMetrics: Equatable {
   var avatar: CGFloat { s(26) }
   var pad: CGFloat { s(14) }
   var gap: CGFloat { s(8) }
-  var toolbarHeight: CGFloat { BrowserView.toolbarHeight(uiScale: Double(scale)) }
+  var toolbarHeight: CGFloat { max(48, (48 * scale).rounded()) }
   var barHeight: CGFloat { s(32) }
   var statusHeight: CGFloat { s(26) }
   var headerHeight: CGFloat { s(44) }

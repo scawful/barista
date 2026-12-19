@@ -17,6 +17,7 @@ SKETCHYBAR_BIN="${BARISTA_SKETCHYBAR_BIN:-${SKETCHYBAR_BIN:-}}"
 [ -n "$SKETCHYBAR_BIN" ] || SKETCHYBAR_BIN="/opt/homebrew/bin/sketchybar"
 export BARISTA_SKETCHYBAR_BIN="$SKETCHYBAR_BIN"
 LMSTUDIO_SCRIPT="${BARISTA_LMSTUDIO_SCRIPT:-${_d}/lmstudio_model.sh}"
+MAGI_FLEET_SCRIPT="${BARISTA_MAGI_PLUGIN_SCRIPT:-${_d}/magi_fleet.sh}"
 
 case "${SENDER:-}" in
   mouse.entered)
@@ -57,6 +58,11 @@ elif [ -n "$BARISTA_BIN" ]; then
 else
   "${_d}/../scripts/agent_sessions.py" apply
 fi
-if [ "${1:-refresh}" = "popup" ] && [ -x "$LMSTUDIO_SCRIPT" ]; then
-  "$LMSTUDIO_SCRIPT" refresh
+if [ "${1:-refresh}" = "popup" ]; then
+  if [ -x "$LMSTUDIO_SCRIPT" ]; then
+    "$LMSTUDIO_SCRIPT" refresh
+  fi
+  if [ -x "$MAGI_FLEET_SCRIPT" ]; then
+    "$MAGI_FLEET_SCRIPT" refresh
+  fi
 fi

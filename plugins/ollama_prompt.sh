@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-MODEL="${OLLAMA_MODEL:-llama2}"
+MODEL="${OLLAMA_MODEL:-gemma4:e4b}"
 PROMPT=$(osascript <<'APPLESCRIPT'
 try
   set dlg to display dialog "Ask Ollama" default answer "" with title "Local LLM" buttons {"Cancel", "Ask"} default button "Ask"

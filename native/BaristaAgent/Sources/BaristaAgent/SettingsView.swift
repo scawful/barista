@@ -162,6 +162,26 @@ struct SettingsView: View {
           }
         }
 
+        HStack(spacing: 8) {
+          Button("Add Spacer") {
+            store.addSpacer(small: false)
+            dockSyncStatus = "Added a full-width spacer to Barista Dock."
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button("Add Small Spacer") {
+            store.addSpacer(small: true)
+            dockSyncStatus = "Added a small spacer to Barista Dock."
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button("Edit dock.json…") { store.editConfig() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+
         if let dockSyncStatus {
           Text(dockSyncStatus)
             .font(.caption)

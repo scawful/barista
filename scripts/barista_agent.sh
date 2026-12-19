@@ -438,6 +438,12 @@ case "${1:-}" in
     [ -x "$BINARY" ] || { echo "barista-agent is not built; run: $0 build" >&2; exit 1; }
     "$BINARY" "$@"
     ;;
+  pin|shelf)
+    # Pin apps/folders/files onto Barista Dock, or park files on the Dock Shelf.
+    [ -n "${2:-}" ] || { echo "Usage: $0 $1 PATH [PATH ...]" >&2; exit 1; }
+    [ -x "$BINARY" ] || { echo "barista-agent is not built; run: $0 build" >&2; exit 1; }
+    "$BINARY" "$@"
+    ;;
   group)
     # A dock group's callout, by title (subgroups too), e.g. from a hotkey.
     [ -n "${2:-}" ] || { echo "Usage: $0 group TITLE" >&2; exit 1; }
@@ -474,7 +480,7 @@ case "${1:-}" in
     "$BINARY" media "$2"
     ;;
   *)
-    echo "Usage: $0 {build|dock {barista|native|toggle|status}|pocket {start|stop|restart|status|url|pair-uri}|restart|files [PATH]|show PATH [--note TEXT] [--from NAME]|hub|chat|view PATH|browse PATH|open PATH|group TITLE|gallery PATH|collection NAME|new-window APP|menus}" >&2
+    echo "Usage: $0 {build|dock {barista|native|toggle|status|reveal|settings}|pocket {start|stop|restart|status|url|pair-uri}|restart|files [PATH]|show PATH [--note TEXT] [--from NAME]|pin PATH [PATH ...]|shelf PATH [PATH ...]|hub|chat|view PATH [PATH ...]|browse PATH|open PATH|group TITLE|gallery PATH|collection NAME|media ACTION|new-window APP|menus}" >&2
     exit 1
     ;;
 esac

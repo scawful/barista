@@ -338,6 +338,14 @@ private struct DockMenu: View {
           if current == .modified { Label("Date Modified", systemImage: "checkmark") } else { Text("Date Modified") }
         }
       }
+      Menu("View Content As") {
+        let currentMode = tile.item.viewMode ?? .automatic
+        ForEach(DockItem.ViewMode.allCases, id: \.self) { mode in
+          Button { store.setFolderViewMode(tile, mode: mode) } label: {
+            if currentMode == mode { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+          }
+        }
+      }
       Divider()
       Button("Remove from Dock") { store.remove(tile) }
     case (_, .file):
@@ -362,6 +370,10 @@ private struct DockMenu: View {
       Button("Remove from Dock") { store.remove(tile) }
     case (_, .shelf):
       Button("Open Shelf") { actions.activate(tile) }
+      let shelfMedia = store.shelf.urls.filter { ViewerKind.readable($0) != nil }
+      if !shelfMedia.isEmpty {
+        Button("Open Media in Prism (\(shelfMedia.count))") { _ = SuiteHandoff.openInPrism(shelfMedia) }
+      }
       if !store.shelf.entries.isEmpty { Button("Clear Shelf") { store.shelf.clear() } }
       Divider()
       Button("Remove from Dock") { store.remove(tile) }
@@ -424,10 +436,19 @@ struct AppMenu<Custom: View, Options: View>: View {
   var body: some View {
     let windows = store.windows(of: tile)
     ForEach(windows) { window in
-      Button(window.title.isEmpty ? window.app : window.title) { store.focus(window) }
+      let baseTitle = window.title.isEmpty ? window.app : window.title
+      let tags = [
+        window.space > 0 ? "Space \(window.space)" : nil,
+        window.isMinimized ? "Minimized" : nil,
+      ].compactMap { $0 }
+      let label = tags.isEmpty ? baseTitle : "\(baseTitle)  [\(tags.joined(separator: " · "))]"
+      Button(label) { store.focus(window) }
     }
     if !windows.isEmpty { Divider() }
-    if tile.pid != nil { Button("New Window") { store.newWindow(tile) } }
+    if tile.pid != nil {
+      Button("Show All Windows") { store.showAllWindows(of: tile) }
+      Button("New Window") { store.newWindow(tile) }
+    }
     custom
     windowControls(windows)
     Divider()

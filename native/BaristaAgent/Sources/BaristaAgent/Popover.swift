@@ -39,13 +39,24 @@ enum StackSort: String, CaseIterable, Identifiable {
 }
 
 /// How the open folder is listed. Moving to another folder keeps `hidden`,
-/// `compactList`, and `sort`, starting paging and filter over.
+/// `viewMode`, and `sort`, starting paging and filter over.
 struct FolderBrowsing {
   var hidden = false
   var compactList = BaristaDefaults.shared.bool(forKey: "BaristaDockBrowserCompactList")
+  var viewMode: DockItem.ViewMode = .automatic
   var sort: StackSort = .name
   var limit = StackContents.limit
   var query = ""
+
+  func resolvedViewMode(itemCount: Int) -> DockItem.ViewMode {
+    switch viewMode {
+    case .automatic:
+      if compactList { return .list }
+      return itemCount <= 10 ? .fan : .grid
+    case .fan, .grid, .list:
+      return viewMode
+    }
+  }
 }
 
 /// How the open group is listed. Moving to a subgroup keeps `showHidden`
@@ -205,12 +216,13 @@ final class PopoverController {
     return work()
   }
 
-  func openFolder(_ root: URL, title: String, icon: TileImage? = nil, sort: DockItem.Sort, store: DockStore,
+  func openFolder(_ root: URL, title: String, icon: TileImage? = nil, sort: DockItem.Sort,
+                  viewMode: DockItem.ViewMode = .automatic, store: DockStore,
                   anchor: NSPoint, on screen: NSScreen, onClose: @escaping () -> Void) {
     close()
     self.onClose = onClose
     placement = (anchor, screen)
-    browsing = FolderBrowsing(sort: StackSort(sort))
+    browsing = FolderBrowsing(viewMode: viewMode, sort: StackSort(sort))
     PlacesMonitor.shared.refresh()
     showFolder([root], rootTitle: title, rootIcon: icon, store: store, animated: true)
   }
@@ -347,6 +359,7 @@ final class PopoverController {
           guard let self else { return }
           self.browsing = FolderBrowsing(hidden: self.browsing.hidden,
                                          compactList: self.browsing.compactList,
+                                         viewMode: self.browsing.viewMode,
                                          sort: self.browsing.sort)
           self.showFolder(next, rootTitle: rootTitle, rootIcon: rootIcon, store: store, animated: false, up: up)
         }
@@ -354,6 +367,7 @@ final class PopoverController {
           guard let self else { return }
           self.browsing = FolderBrowsing(hidden: self.browsing.hidden,
                                          compactList: self.browsing.compactList,
+                                         viewMode: self.browsing.viewMode,
                                          sort: self.browsing.sort)
           self.showFolder([nextRoot], rootTitle: nextName,
                           rootIcon: .image(NSWorkspace.shared.icon(forFile: nextRoot.path)),
@@ -378,6 +392,14 @@ final class PopoverController {
           toggleCompactList: { [weak self] in
             guard let self else { return }
             self.browsing.compactList.toggle()
+            self.browsing.viewMode = self.browsing.compactList ? .list : .grid
+            BaristaDefaults.shared.set(self.browsing.compactList, forKey: "BaristaDockBrowserCompactList")
+            refresh()
+          },
+          setViewMode: { [weak self] mode in
+            guard let self else { return }
+            self.browsing.viewMode = mode
+            self.browsing.compactList = (mode == .list)
             BaristaDefaults.shared.set(self.browsing.compactList, forKey: "BaristaDockBrowserCompactList")
             refresh()
           },
@@ -609,6 +631,7 @@ final class PopoverController {
         Self.open(entry.url)
       }
     }
+    let mediaURLs = entries.map(\.url).filter { ViewerKind.readable($0) != nil }
     let days = store.settings.shelfDays
     let keep = days >= 1 ? "\(Int(days)) day\(Int(days) == 1 ? "" : "s")" : "\(Int(days * 24)) hours"
     present(animated: animated) { [weak self] arrowX in
@@ -624,35 +647,60 @@ final class PopoverController {
           shelf.clear()
           self?.close()
         }),
-        headerActions: entries.isEmpty ? [] : [
-          CellAction(title: "Copy All Paths") { copyText(entries.map(\.url.path).joined(separator: "\n")) },
-          CellAction(title: "Show All in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting(entries.map(\.url))
-            self?.close()
-          },
-          CellAction(title: "Clear Shelf") {
-            shelf.clear()
-            self?.close()
-          },
-        ],
+        headerActions: entries.isEmpty ? [] : (
+          (mediaURLs.isEmpty ? [] : [
+            CellAction(title: "Open \(mediaURLs.count) Media Item\(mediaURLs.count == 1 ? "" : "s") in Prism") {
+              _ = SuiteHandoff.openInPrism(mediaURLs)
+              self?.close()
+            },
+          ]) + [
+            CellAction(title: "Copy All Paths") { copyText(entries.map(\.url.path).joined(separator: "\n")) },
+            CellAction(title: "Show All in Finder") {
+              NSWorkspace.shared.activateFileViewerSelecting(entries.map(\.url))
+              self?.close()
+            },
+            CellAction(title: "Clear Shelf") {
+              shelf.clear()
+              self?.close()
+            },
+          ]
+        ),
         onOpen: { entry in
           open(entry)
           self?.close()
         },
         actions: { entry in
-          [CellAction(title: "Open") {
-             open(entry)
-             self?.close()
-           },
-           CellAction(title: "Show in Finder") {
-             NSWorkspace.shared.activateFileViewerSelecting([entry.url])
-             self?.close()
-           },
-           CellAction(title: "Copy Path") { Self.copy(entry.url) },
-           CellAction(title: "Remove from Shelf") {
-             shelf.remove(entry.url)
-             self?.showShelf(store: store, animated: false)
-           }]
+          var list: [CellAction] = [
+            CellAction(title: "Open") {
+              open(entry)
+              self?.close()
+            },
+            CellAction(title: "Quick Look") {
+              Self.quickLook(entry.url)
+            },
+          ]
+          if ViewerKind.readable(entry.url) != nil {
+            list.append(CellAction(title: "Open in Prism") {
+              _ = SuiteHandoff.openInPrism([entry.url])
+              self?.close()
+            })
+          }
+          list.append(CellAction(title: entry.isFolder ? "Open in Crate" : "Reveal in Crate") {
+            _ = SuiteHandoff.openInCrate(entry.url, reveal: !entry.isFolder)
+            self?.close()
+          })
+          list.append(contentsOf: [
+            CellAction(title: "Show in Finder") {
+              NSWorkspace.shared.activateFileViewerSelecting([entry.url])
+              self?.close()
+            },
+            CellAction(title: "Copy Path") { Self.copy(entry.url) },
+            CellAction(title: "Remove from Shelf") {
+              shelf.remove(entry.url)
+              self?.showShelf(store: store, animated: false)
+            },
+          ])
+          return list
         })
     }
   }
@@ -999,6 +1047,7 @@ struct StackPopover: View {
     let hasMedia: Bool
     let toggleHidden: () -> Void
     let toggleCompactList: () -> Void
+    let setViewMode: (DockItem.ViewMode) -> Void
     let setSort: (StackSort) -> Void
     let newFolder: () -> Void
     let openGallery: () -> Void
@@ -1047,9 +1096,17 @@ struct StackPopover: View {
       if let browse, let entries {
         let matches = query.isEmpty ? entries : entries.filter { $0.name.localizedCaseInsensitiveContains(query) }
         let shown = Array(matches.prefix(browse.options.limit))
+        let mode = browse.options.resolvedViewMode(itemCount: entries.count)
         let gridWidth = CellGrid<EmptyView>.width(count: min(max(entries.count, 3), 5), maxColumns: 5)
         let compactWidth = max(gridWidth, 380)
-        let panelWidth = browse.options.compactList ? compactWidth : gridWidth
+        let fanWidth = max(320, min(gridWidth, 360))
+        let panelWidth: CGFloat = {
+          switch mode {
+          case .list: return compactWidth
+          case .fan: return fanWidth
+          case .grid, .automatic: return gridWidth
+          }
+        }()
         VStack(alignment: .leading, spacing: 10) {
           HStack(spacing: 6) {
             FilterField(initial: browse.options.query,
@@ -1075,12 +1132,25 @@ struct StackPopover: View {
             .fixedSize()
             .help("Sort by \(browse.options.sort.title)")
 
-            Button(action: browse.toggleCompactList) {
-              Image(systemName: browse.options.compactList ? "square.grid.2x2" : "list.bullet")
+            Menu {
+              ForEach(DockItem.ViewMode.allCases, id: \.self) { choice in
+                Button {
+                  browse.setViewMode(choice)
+                } label: {
+                  if browse.options.viewMode == choice {
+                    Label(choice.title, systemImage: "checkmark")
+                  } else {
+                    Text(choice.title)
+                  }
+                }
+              }
+            } label: {
+              Image(systemName: mode == .list ? "list.bullet" : (mode == .fan ? "rectangle.stack" : "square.grid.2x2"))
                 .font(.system(size: 12))
             }
-            .buttonStyle(.borderless)
-            .help(browse.options.compactList ? "Grid View" : "Compact List View")
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("View Content As: \(browse.options.viewMode.title)")
 
             Button(action: browse.newFolder) {
               Image(systemName: "folder.badge.plus")
@@ -1095,7 +1165,7 @@ struct StackPopover: View {
                   .font(.system(size: 12))
               }
               .buttonStyle(.borderless)
-              .help("Open Folder Media in Gallery")
+              .help("Open Folder Media in Prism")
             }
 
             Button(action: browse.toggleHidden) {
@@ -1105,7 +1175,7 @@ struct StackPopover: View {
             .buttonStyle(.borderless)
             .help(browse.options.hidden ? "Hide Hidden Files" : "Show Hidden Files")
           }
-          if browse.options.compactList {
+          if mode == .list {
             let listHeight = entries.isEmpty || shown.isEmpty ? CGFloat(120) : min(CGFloat(shown.count) * 28, 360)
             ScrollView(.vertical) {
               LazyVStack(alignment: .leading, spacing: 2) {
@@ -1118,6 +1188,23 @@ struct StackPopover: View {
             .frame(width: panelWidth, height: listHeight)
             .overlay {
               if shown.isEmpty {
+                Text(entries.isEmpty ? emptyText : "No matches").font(.system(size: 12)).opacity(0.7)
+              }
+            }
+          } else if mode == .fan {
+            let fanEntries = Array(shown.prefix(12))
+            let fanHeight = fanEntries.isEmpty ? CGFloat(120) : min(CGFloat(fanEntries.count) * 38, 420)
+            ScrollView(.vertical) {
+              LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(fanEntries.enumerated()), id: \.element.id) { idx, entry in
+                  FanFolderRow(index: idx, total: fanEntries.count, entry: entry, theme: theme,
+                               width: panelWidth, onOpen: onOpen, actions: actions(entry))
+                }
+              }
+            }
+            .frame(width: panelWidth, height: fanHeight)
+            .overlay {
+              if fanEntries.isEmpty {
                 Text(entries.isEmpty ? emptyText : "No matches").font(.system(size: 12)).opacity(0.7)
               }
             }
@@ -1238,6 +1325,64 @@ private struct CompactFolderRow: View {
         .fill(hovered ? theme.hover : Color.clear))
     }
     .frame(width: width, height: 26)
+    .contentShape(Rectangle())
+    .onTapGesture { onOpen(entry) }
+    .onDrag { NSItemProvider(object: entry.url as NSURL) }
+    .contextMenu {
+      ForEach(actions) { action in Button(action.title, action: action.perform) }
+    }
+  }
+}
+
+/// Native macOS Dock Fan-style row: larger icon with subtle progressive fan tilt and capsule title.
+private struct FanFolderRow: View {
+  let index: Int
+  let total: Int
+  let entry: StackEntry
+  let theme: DockTheme
+  let width: CGFloat
+  let onOpen: (StackEntry) -> Void
+  let actions: [CellAction]
+
+  var body: some View {
+    let progress = total > 1 ? Double(total - 1 - index) / Double(total - 1) : 0
+    let arcOffset = CGFloat(progress * progress) * 14
+    let tilt = progress * -2.2
+    PointerHover { hovered in
+      HStack(spacing: 10) {
+        Image(nsImage: entry.icon)
+          .resizable()
+          .interpolation(.high)
+          .frame(width: 28, height: 28)
+          .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+          .opacity(entry.isEvictedICloud ? 0.65 : 1)
+        Text(entry.name)
+          .font(.system(size: 12.5, weight: .medium))
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(
+            Capsule(style: .continuous)
+              .fill(hovered ? theme.hover : theme.label.opacity(0.09))
+          )
+        Spacer(minLength: 4)
+        if entry.isFolder {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .opacity(0.5)
+        }
+      }
+      .padding(.leading, 6 + arcOffset)
+      .padding(.trailing, 8)
+      .frame(width: width, height: 34)
+      .rotationEffect(.degrees(hovered ? 0 : tilt), anchor: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(hovered ? theme.hover.opacity(0.6) : Color.clear)
+      )
+    }
+    .frame(width: width, height: 34)
     .contentShape(Rectangle())
     .onTapGesture { onOpen(entry) }
     .onDrag { NSItemProvider(object: entry.url as NSURL) }

@@ -215,6 +215,11 @@ struct SettingsView: View {
         Toggle("Automatically hide and show the Dock", isOn: binding(\.autoHide))
           .help("Turn off to keep Barista Dock permanently visible along the bottom edge, just like macOS Dock.")
 
+        if !store.settings.autoHide {
+          Toggle("Follow pointer across displays", isOn: binding(\.followActiveDisplay))
+            .help("Automatically moves the visible Barista Dock to whichever monitor your pointer is on.")
+        }
+
         HStack {
           Slider(value: binding(\.revealDelay), in: 0.0...2.0, step: 0.1) {
             Text("Reveal Delay")

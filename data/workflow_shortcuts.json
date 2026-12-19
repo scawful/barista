@@ -27,7 +27,8 @@
         {
           "keys": "⌘⌥⇧D",
           "description": "Toggle Barista / macOS Dock",
-          "action": "toggle_barista_dock"
+          "action": "toggle_barista_dock",
+          "requires": "barista_dock"
         },
         {
           "keys": "⌘⌥N",

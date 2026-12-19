@@ -251,12 +251,15 @@ def sanitize_work_task_shortcuts(dry_run: bool = False) -> bool:
         "# Open Task Focus - ",
         "# Capture Task - ",
         "# Open Barista Files - ",
+        "# Toggle Barista / macOS Dock - ",
         "# barista-action: open_task_focus",
         "# barista-action: capture_task",
         "# barista-action: open_barista_files",
+        "# barista-action: toggle_barista_dock",
         "cmd + alt - d :",
         "cmd + alt - n :",
         "cmd + alt - e :",
+        "cmd + alt + shift - d :",
     )
     retained = [line for line in lines if not line.strip().startswith(removed_prefixes)]
     while retained and not retained[-1].strip():

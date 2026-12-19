@@ -561,15 +561,21 @@ function control_center.create_popup_items(sbar, theme, font_string, settings, o
     }, settings_name)
   end
 
-  -- Top-level one-click toggle between Barista Dock and macOS Dock.
-  local dock_plist = io.open((os.getenv("HOME") or "") .. "/Library/LaunchAgents/dev.barista.agent.plist", "r")
-  if dock_plist then dock_plist:close() end
-  add_row("cc.dock", {
-    icon = "󱂩",
-    color = dock_plist and tc("GREEN") or tc("SAPPHIRE"),
-    label = dock_plist and "Dock: Barista" or "Dock: macOS",
-    click_script = close_after(shell_command(config_dir .. "/scripts/barista_agent.sh", "dock toggle")),
-  })
+  -- Top-level one-click toggle between Barista Dock and macOS Dock
+  -- (hidden on work / restricted-work profiles where native helpers stay off).
+  local ok_profile, profile_module = pcall(require, "profile")
+  local is_work_profile = ok_profile and type(profile_module.is_work_profile) == "function"
+    and profile_module.is_work_profile(opts.state) or false
+  if not is_work_profile then
+    local dock_plist = io.open((os.getenv("HOME") or "") .. "/Library/LaunchAgents/dev.barista.agent.plist", "r")
+    if dock_plist then dock_plist:close() end
+    add_row("cc.dock", {
+      icon = "󱂩",
+      color = dock_plist and tc("GREEN") or tc("SAPPHIRE"),
+      label = dock_plist and "Dock: Barista" or "Dock: macOS",
+      click_script = close_after(shell_command(config_dir .. "/scripts/barista_agent.sh", "dock toggle")),
+    })
+  end
 
   -- Barista's own controls (formerly the Apple menu's Controls section).
   add_row("cc.barista", {

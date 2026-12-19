@@ -368,3 +368,18 @@ run_test("create_popup_items: auto mode has an explicit selected choice", functi
   assert_equal(find_item(items, "cc.mode.auto").label.string, "● Auto Detect", "default mode remains visible")
   assert_equal(find_item(items, "cc.mode.required").label.string, "○ Always", "auto must not masquerade as explicit always")
 end)
+
+run_test("create_popup_items: hides Barista Dock toggle on work and restricted-work profiles", function()
+  local flags = enabled_window_manager_flags()
+  local work_items = control_center.create_popup_items(nil, test_theme(), test_font_string, test_settings(), {
+    state = { profile = "work" },
+    window_manager_flags = flags,
+  })
+  assert_nil(find_item(work_items, "cc.dock"), "work profile omits cc.dock row")
+
+  local restricted_items = control_center.create_popup_items(nil, test_theme(), test_font_string, test_settings(), {
+    state = { profile = "work", machine = { profile_variant = "restricted-work", restricted = true } },
+    window_manager_flags = flags,
+  })
+  assert_nil(find_item(restricted_items, "cc.dock"), "restricted-work profile omits cc.dock row")
+end)

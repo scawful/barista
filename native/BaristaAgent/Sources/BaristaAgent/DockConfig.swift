@@ -9,6 +9,20 @@ struct DockItem: Codable, Equatable {
     case added, name, modified
   }
 
+  /// How a folder stack presents its items (matches native macOS Dock "View content as").
+  enum ViewMode: String, Codable, CaseIterable {
+    case automatic, fan, grid, list
+
+    var title: String {
+      switch self {
+      case .automatic: return "Automatic"
+      case .fan: return "Fan"
+      case .grid: return "Grid"
+      case .list: return "List"
+      }
+    }
+  }
+
   var kind: Kind
   var path: String?
   var bundleID: String?
@@ -39,6 +53,8 @@ struct DockItem: Codable, Equatable {
   var infoCommand: String?
   /// A folder stack's order; Downloads-style `added` by default.
   var sort: Sort?
+  /// A folder stack's presentation (`automatic`, `fan`, `grid`, or `list`).
+  var viewMode: ViewMode?
   /// Extra right-click entries: titled actions, or groups of them as submenus.
   var menu: [DockItem]?
   /// Run with `zsh -lc` on reveal; prints `{"menu": [...]}`, entries shown
@@ -51,6 +67,7 @@ struct DockItem: Codable, Equatable {
   enum CodingKeys: String, CodingKey {
     case kind, path, title, icon, command, notify, terminal, lock, disabled, url, items, spaces, expand, sort, menu
     case hidden
+    case viewMode = "view_mode"
     case bundleID = "bundle_id"
     case badgeCommand = "badge_command"
     case infoCommand = "info_command"
@@ -129,6 +146,8 @@ struct DockSettings: Equatable {
   var showMinimized = true
   /// Automatically hide and show the dock like macOS's native Dock; false keeps it visible.
   var autoHide = true
+  /// When always visible (`autoHide == false`), migrate the dock to whichever display holds the pointer.
+  var followActiveDisplay = true
   /// Read macOS app notification badges (Messages, Mail, Discord, Slack, etc.) via LaunchServices.
   var showNativeBadges = true
   /// Draw a macOS-style floating label pill centered above the hovered tile.
@@ -229,6 +248,7 @@ extension DockSettings: Codable {
     case showTrash = "show_trash"
     case showMinimized = "show_minimized"
     case autoHide = "auto_hide"
+    case followActiveDisplay = "follow_active_display"
     case showNativeBadges = "show_native_badges"
     case showHoverLabels = "show_hover_labels"
     case expandActiveGroup = "expand_active_group"
@@ -266,6 +286,8 @@ extension DockSettings: Codable {
     showTrash = try container.decodeIfPresent(Bool.self, forKey: .showTrash) ?? defaults.showTrash
     showMinimized = try container.decodeIfPresent(Bool.self, forKey: .showMinimized) ?? defaults.showMinimized
     autoHide = try container.decodeIfPresent(Bool.self, forKey: .autoHide) ?? defaults.autoHide
+    followActiveDisplay = try container.decodeIfPresent(Bool.self, forKey: .followActiveDisplay)
+      ?? defaults.followActiveDisplay
     showNativeBadges = try container.decodeIfPresent(Bool.self, forKey: .showNativeBadges) ?? defaults.showNativeBadges
     showHoverLabels = try container.decodeIfPresent(Bool.self, forKey: .showHoverLabels) ?? defaults.showHoverLabels
     expandActiveGroup = try container.decodeIfPresent(Bool.self, forKey: .expandActiveGroup)
@@ -443,6 +465,14 @@ struct DockConfig: Equatable {
     editList(holding: key) { items, index in
       guard items[index].kind == .folder else { return }
       items[index].sort = sort
+    }
+  }
+
+  /// Sets a folder stack's display mode (`automatic`, `fan`, `grid`, or `list`).
+  mutating func setFolderViewMode(_ key: String, to mode: DockItem.ViewMode) {
+    editList(holding: key) { items, index in
+      guard items[index].kind == .folder else { return }
+      items[index].viewMode = mode
     }
   }
 

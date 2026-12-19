@@ -76,11 +76,14 @@ resolve_app_icon() {
 
     # Productivity
     "Finder"|"访达"|"Barista Files"|"barista-files"|"barista-agent") echo "󰀶" ;;
+    "Crate"|"crate") echo "󰉋" ;;
     "Notes"|"备忘录") echo "󰎚" ;;
     "Reminders"|"提醒事项") echo "󰃮" ;;
     "Calendar"|"日历"|"Fantastical") echo "" ;;
     "Mail"|"邮件") echo "󰇮" ;;
     "Preview"|"预览"|"Barista View"|"barista-view") echo "󰈙" ;;
+    "Prism"|"prism") echo "󰋩" ;;
+    "Kino"|"kino") echo "󰕼" ;;
     "System Settings"|"System Preferences"|"系统设置") echo "" ;;
     "App Store") echo "󰓇" ;;
 

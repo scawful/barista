@@ -879,6 +879,25 @@ final class DockStore: ObservableObject {
     edit { $0.setFolderSort(tile.id, to: sort) }
   }
 
+  func setFolderViewMode(_ tile: DockTile, mode: DockItem.ViewMode) {
+    edit { $0.setFolderViewMode(tile.id, to: mode) }
+  }
+
+  /// Activates the app and triggers macOS App Exposé ("Show All Windows").
+  func showAllWindows(of tile: DockTile) {
+    guard let app = runningApplication(tile) else { return }
+    app.unhide()
+    app.activate()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+      typealias CoreDockSendFn = @convention(c) (CFString, UnsafeMutableRawPointer?) -> Void
+      if let handle = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY),
+         let sym = dlsym(handle, "CoreDockSendNotification") {
+        let send = unsafeBitCast(sym, to: CoreDockSendFn.self)
+        send("com.apple.expose.front.awake" as CFString, nil)
+      }
+    }
+  }
+
   /// Non-destructively imports any new apps or folders pinned in macOS's native Dock.
   @discardableResult
   func syncFromNativeDock() -> Int {

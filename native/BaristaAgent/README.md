@@ -19,7 +19,8 @@ preferences are in [DESIGN.md](DESIGN.md).
 | Unit tests | `python3 -ISB scripts/check_barista_agent.py --all` |
 | Release build into `~/.cache/barista-agent` | `scripts/barista_agent.sh build` |
 | Rebuild and restart the LaunchAgent | `scripts/barista_agent.sh restart` |
-| Switch docks | `scripts/barista_agent.sh dock {barista\|native\|toggle\|status}` |
+| Switch docks / reveal / settings | `scripts/barista_agent.sh dock {barista\|native\|toggle\|status\|reveal\|settings}` |
+| Pin items or park on Shelf | `scripts/barista_agent.sh {pin\|shelf} PATH [PATH ...]` |
 | Everything, including these tests | `scripts/check_scripts.sh` |
 
 Use a fresh disposable macOS login named `baristatests` with home

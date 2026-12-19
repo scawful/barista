@@ -25,6 +25,11 @@
           "action": "open_task_focus"
         },
         {
+          "keys": "⌘⌥⇧D",
+          "description": "Toggle Barista / macOS Dock",
+          "action": "toggle_barista_dock"
+        },
+        {
           "keys": "⌘⌥N",
           "description": "Capture Task",
           "action": "capture_task",

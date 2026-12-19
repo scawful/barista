@@ -20,6 +20,9 @@ SKETCHYBAR_LOG="$TMP_DIR/sketchybar.log"
 mkdir -p \
   "$FAKE_HOME/.config/skhd" \
   "$FAKE_HOME/Applications/Barista Files.app" \
+  "$FAKE_HOME/Applications/Barista View.app" \
+  "$FAKE_HOME/Applications/Crate.app" \
+  "$FAKE_HOME/Applications/Prism.app" \
   "$RUNTIME/data" \
   "$RUNTIME/modules" \
   "$RUNTIME/scripts" \
@@ -78,7 +81,10 @@ cat >"$STATE_FILE" <<'JSON'
   "menus": {
     "apple": {
       "items": {
-        "barista_files": {"enabled": true}
+        "barista_files": {"enabled": true},
+        "barista_view": {"enabled": true},
+        "crate": {"enabled": true},
+        "prism": {"enabled": true}
       }
     },
     "calendar": {
@@ -97,6 +103,9 @@ cmd + alt - n : BARISTA_CALENDAR_TASK_SOURCES='~/private/tasks.md' '/tmp/task_ca
 # Open Barista Files - ⌘⌥E
 # barista-action: open_barista_files
 cmd + alt - e : '/tmp/barista_agent.sh' 'files'
+# Toggle Barista / macOS Dock - ⌘⌥⇧D
+# barista-action: toggle_barista_dock
+cmd + alt + shift - d : '/tmp/barista_agent.sh' 'dock' 'toggle'
 SKHD
 
 # 1. Run restricted-work onboarding (Python-only, no lua/yabai/skhd/reload).
@@ -143,7 +152,8 @@ assert state["menus"]["calendar"]["task_provider"] == "files"
 assert state["menus"]["calendar"]["task_sources"] == []
 assert state["menus"]["calendar"]["meeting_cache_file"] == ""
 assert state["menus"]["calendar"]["syshelp_path"] == ""
-assert state["menus"]["apple"]["items"]["barista_files"]["enabled"] is False
+for item_id in ("barista_files", "barista_view", "crate", "prism", "kino"):
+    assert state["menus"]["apple"]["items"][item_id]["enabled"] is False
 assert state["menus"]["work"]["workspace_domain"] == "example.com"
 
 apps = json.loads((state_path.parent / state["menus"]["work"]["apps_file"]).read_text(encoding="utf-8"))
@@ -162,8 +172,10 @@ grep -Fq '# barista-action: open_task_focus' "$SKHD_FILE"
 if grep -Fq 'private/tasks.md' "$SKHD_FILE" \
   || grep -Fq 'cmd + alt - n :' "$SKHD_FILE" \
   || grep -Fq 'barista-action: open_barista_files' "$SKHD_FILE" \
-  || grep -Fq 'cmd + alt - e :' "$SKHD_FILE"; then
-  echo "FAIL: restricted-work setup left personal task or Barista Files shortcuts" >&2
+  || grep -Fq 'cmd + alt - e :' "$SKHD_FILE" \
+  || grep -Fq 'barista-action: toggle_barista_dock' "$SKHD_FILE" \
+  || grep -Fq 'cmd + alt + shift - d :' "$SKHD_FILE"; then
+  echo "FAIL: restricted-work setup left personal task, Barista Files, or Dock shortcuts" >&2
   exit 1
 fi
 test ! -e "$FAKE_HOME/Library/LaunchAgents/dev.barista.agent.plist"

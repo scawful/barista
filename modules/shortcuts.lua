@@ -203,6 +203,10 @@ local function barista_files_enabled()
   return profile_module.personal_apple_item_enabled(runtime_state, "barista_files")
 end
 
+local function barista_dock_enabled()
+  return not profile_module.is_work_profile(runtime_state)
+end
+
 local function agent_launchers_enabled()
   local explicit = integration_flag("agent_launchers")
   if explicit ~= nil then
@@ -591,7 +595,8 @@ shortcuts.global = {
     key = "d",
     action = "toggle_barista_dock",
     desc = "Toggle Barista / macOS Dock",
-    symbol = "⌘⌥⇧D"
+    symbol = "⌘⌥⇧D",
+    requires = "barista_dock"
   },
   {
     mods = {"cmd", "alt"},
@@ -795,7 +800,6 @@ shortcuts.actions = setmetatable({
   -- The arrow keys move through the bar's popups until Esc (barista-agent).
   navigate_menus = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "menus"),
   open_agent_hub = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "hub"),
-  toggle_barista_dock = script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "dock", "toggle"),
 
   -- Yabai
   toggle_yabai_shortcuts = script_action(SCRIPTS_DIR .. "/toggle_shortcuts.sh", "toggle"),
@@ -896,6 +900,10 @@ shortcuts.actions = setmetatable({
       val = barista_files_enabled()
         and script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "files")
         or ""
+    elseif key == "toggle_barista_dock" then
+      val = barista_dock_enabled()
+        and script_action(CONFIG_DIR .. "/scripts/barista_agent.sh", "dock", "toggle")
+        or ""
     elseif key == "launch_barista_files" or key == "launch_afs_browser" then
       val = barista_files_action()
     elseif key == "launch_afs_studio" then
@@ -943,6 +951,7 @@ local function all_shortcuts()
   local task_source_configured = shortcuts.has_task_source(runtime_state)
   local agent_launchers_available = agent_launchers_enabled()
   local barista_files_available = barista_files_enabled()
+  local barista_dock_available = barista_dock_enabled()
   for _, shortcut in ipairs(shortcuts.global) do
     local requires = shortcut.requires
     if not requires then
@@ -958,6 +967,8 @@ local function all_shortcuts()
     elseif requires == "agent_launchers" and agent_launchers_available then
       table.insert(list, shortcut)
     elseif requires == "barista_files" and barista_files_available then
+      table.insert(list, shortcut)
+    elseif requires == "barista_dock" and barista_dock_available then
       table.insert(list, shortcut)
     end
   end

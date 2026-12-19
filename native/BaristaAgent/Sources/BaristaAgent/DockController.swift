@@ -267,6 +267,17 @@ final class DockController {
   /// Mouse deltas keep coming while the pointer is pinned at the screen edge,
   /// so pushing past the edge can be measured even though the pointer stays put.
   private func pointerMoved(_ event: NSEvent) {
+    if !store.settings.autoHide {
+      if store.settings.followActiveDisplay,
+         !menuOpen,
+         !scene.isDragging,
+         popover.frame == nil,
+         let hovered = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }),
+         hovered !== screen {
+        show(on: hovered)
+      }
+      return
+    }
     let edge = Self.bottomEdgeScreen(at: NSEvent.mouseLocation)
     if edge !== edgeScreen {
       edgeScreen = edge
@@ -393,6 +404,7 @@ final class DockController {
     default:
       guard let url = tile.url else { return }
       popover.openFolder(url, title: tile.name, icon: store.image(for: tile), sort: tile.item.sort ?? .added,
+                         viewMode: tile.item.viewMode ?? .automatic,
                          store: store,
                          anchor: point, on: screen, onClose: onClose)
     }

@@ -592,4 +592,23 @@ final class DockConfigTests: XCTestCase {
       "com.hnc.Discord": "3+",
     ])
   }
+
+  func testFolderViewModeAndFollowActiveDisplayRoundTrip() throws {
+    var config = DockConfig(others: [DockItem(kind: .folder, path: "~/Downloads")])
+    XCTAssertTrue(config.settings.followActiveDisplay)
+    config.settings.followActiveDisplay = false
+    config.setFolderViewMode(config.others[0].key, to: .fan)
+    XCTAssertEqual(config.others[0].viewMode, .fan)
+
+    let data = try JSONEncoder().encode(config)
+    let roundTripped = try JSONDecoder().decode(DockConfig.self, from: data)
+    XCTAssertFalse(roundTripped.settings.followActiveDisplay)
+    XCTAssertEqual(roundTripped.others[0].viewMode, .fan)
+
+    var browsing = FolderBrowsing(compactList: false, viewMode: .automatic)
+    XCTAssertEqual(browsing.resolvedViewMode(itemCount: 6), .fan)
+    XCTAssertEqual(browsing.resolvedViewMode(itemCount: 18), .grid)
+    browsing.viewMode = .list
+    XCTAssertEqual(browsing.resolvedViewMode(itemCount: 3), .list)
+  }
 }

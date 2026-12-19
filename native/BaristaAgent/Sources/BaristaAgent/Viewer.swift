@@ -776,6 +776,9 @@ final class ViewerController: NSObject, NSWindowDelegate {
         if !browsing { Self.pickTile(event, in: window, model: model) }
         return event
       }
+      if event.type == .keyDown, window.firstResponder is NSText {
+        return event
+      }
       if let gallery = model.gallery {
         if browsing {
           if Self.galleryKey(event, model: model, gallery: gallery) { return nil }

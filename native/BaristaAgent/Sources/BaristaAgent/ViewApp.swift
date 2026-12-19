@@ -25,14 +25,25 @@ enum ViewApp {
   /// launching the installed app bundle.
   static var isRunningTests: Bool { NSClassFromString("XCTestCase") != nil }
 
-  /// The installed `Barista View.app`, which Barista Files and the dock agent forward media to.
+  /// The installed `Prism.app` (preferred) or legacy `Barista View.app`, which Barista Files and the dock agent forward media to.
   static var installedURL: URL? {
     guard !isRunningTests else { return nil }
+    let fm = FileManager.default
+    let home = NSHomeDirectory()
+    for candidate in [
+      URL(fileURLWithPath: home + "/Applications/Prism.app"),
+      URL(fileURLWithPath: "/Applications/Prism.app"),
+    ] where fm.fileExists(atPath: candidate.path) {
+      return candidate
+    }
+    if let prism = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.scawful.prism") {
+      return prism
+    }
     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
       return url
     }
-    let homeApp = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Barista View.app")
-    return FileManager.default.fileExists(atPath: homeApp.path) ? homeApp : nil
+    let homeApp = URL(fileURLWithPath: home + "/Applications/Barista View.app")
+    return fm.fileExists(atPath: homeApp.path) ? homeApp : nil
   }
 
   /// Writes a temporary UTF-8 newline-delimited manifest for large file batches so

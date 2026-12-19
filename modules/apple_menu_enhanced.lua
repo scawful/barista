@@ -113,6 +113,8 @@ end
 local afs_app_names = {
   ["menu.tools.barista_files"] = true,
   ["menu.tools.barista_view"] = true,
+  ["menu.tools.crate"] = true,
+  ["menu.tools.prism"] = true,
   ["menu.tools.cortex"] = true,
 }
 
@@ -318,6 +320,32 @@ local function resolve_barista_view_app(ctx)
   }, true)
 end
 
+local function resolve_crate_app(ctx)
+  local use_global_apps = type(ctx) ~= "table" or ctx.use_global_apps ~= false
+  local paths = type(ctx) == "table" and type(ctx.paths) == "table" and ctx.paths or nil
+  local home = os.getenv("HOME") or ""
+  return locator.resolve_path({
+    paths and paths.crate_app or nil,
+    type(ctx) == "table" and ctx.crate_app or nil,
+    use_global_apps and os.getenv("CRATE_APP") or nil,
+    use_global_apps and (home ~= "" and (home .. "/Applications/Crate.app") or nil) or nil,
+    use_global_apps and "/Applications/Crate.app" or nil,
+  }, true)
+end
+
+local function resolve_prism_app(ctx)
+  local use_global_apps = type(ctx) ~= "table" or ctx.use_global_apps ~= false
+  local paths = type(ctx) == "table" and type(ctx.paths) == "table" and ctx.paths or nil
+  local home = os.getenv("HOME") or ""
+  return locator.resolve_path({
+    paths and paths.prism_app or nil,
+    type(ctx) == "table" and ctx.prism_app or nil,
+    use_global_apps and os.getenv("PRISM_APP") or nil,
+    use_global_apps and (home ~= "" and (home .. "/Applications/Prism.app") or nil) or nil,
+    use_global_apps and "/Applications/Prism.app" or nil,
+  }, true)
+end
+
 local function resolve_stemforge_app(ctx)
   return locator.resolve_stemforge_app(ctx)
 end
@@ -460,6 +488,8 @@ local function build_prepared(ctx)
   local work_profile = profile_module.is_work_profile(state)
   local barista_files_enabled = profile_module.personal_apple_item_enabled(state, "barista_files")
   local barista_view_enabled = profile_module.personal_apple_item_enabled(state, "barista_view")
+  local crate_enabled = profile_module.personal_apple_item_enabled(state, "crate")
+  local prism_enabled = profile_module.personal_apple_item_enabled(state, "prism")
   local barista_files_app, barista_files_app_ok = nil, false
   local barista_agent_script, barista_agent_ok = nil, false
   if barista_files_enabled then
@@ -472,6 +502,14 @@ local function build_prepared(ctx)
   local barista_view_app, barista_view_app_ok = nil, false
   if barista_view_enabled then
     barista_view_app, barista_view_app_ok = resolve_barista_view_app(ctx)
+  end
+  local crate_app, crate_app_ok = nil, false
+  if crate_enabled then
+    crate_app, crate_app_ok = resolve_crate_app(ctx)
+  end
+  local prism_app, prism_app_ok = nil, false
+  if prism_enabled then
+    prism_app, prism_app_ok = resolve_prism_app(ctx)
   end
   local ghostty_app, ghostty_ok = locator.resolve_ghostty_app(ctx)
   local lm_studio_app, lm_studio_ok = locator.resolve_lm_studio_app(ctx)
@@ -608,8 +646,42 @@ local function build_prepared(ctx)
     barista_view_available = true
   end
 
+  local crate_action = ""
+  local crate_available = false
+  if crate_enabled and crate_app and crate_app_ok then
+    crate_action = string.format("open %s", shell_quote(crate_app))
+    crate_available = true
+  end
+
+  local prism_action = ""
+  local prism_available = false
+  if prism_enabled and prism_app and prism_app_ok then
+    prism_action = string.format("open %s", shell_quote(prism_app))
+    prism_available = true
+  end
+
   local base_items = {}
   if not work_profile then
+    table.insert(base_items, {
+      id = "crate",
+      label = "Crate",
+      icon = "󰉋",
+      icon_color = tc("PEACH", "YELLOW"),
+      section = "apps",
+      action = crate_action,
+      available = crate_available,
+      default_enabled = true,
+    })
+    table.insert(base_items, {
+      id = "prism",
+      label = "Prism",
+      icon = "󰋩",
+      icon_color = tc("MAUVE", "LAVENDER"),
+      section = "apps",
+      action = prism_action,
+      available = prism_available,
+      default_enabled = true,
+    })
     table.insert(base_items, {
       id = "barista_files",
       label = "Barista Files",

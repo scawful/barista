@@ -424,7 +424,8 @@ print(table.concat({
     assert_equal(run_case('{}', "BARISTA_PROFILE=work"), "0|||0|0|0|0|0|barista_files", "BARISTA_PROFILE=work omits Barista Files shortcut")
     assert_equal(run_case('{"profile":"personal","menus":{"apple":{"items":{"barista_files":{"enabled":false}}}}}'), "0|||0|0|0|0|0|barista_files", "explicit disable omits Barista Files shortcut on personal")
     assert_equal(run_case('{"profile":"personal"}'), "1|⌘⌥E|⌘⌥E|1|1|1|1|1|barista_files", "personal keeps Barista Files shortcut")
-    assert_equal(run_case('{"profile":"work","menus":{"apple":{"items":{"barista_files":{"enabled":true}}}}}'), "1|⌘⌥E|⌘⌥E|1|1|1|1|1|barista_files", "explicit opt-in restores Barista Files shortcut on work")
+    assert_equal(run_case('{"profile":"work","menus":{"apple":{"items":{"barista_files":{"enabled":true}}}}}'), "0|||0|0|0|0|0|barista_files", "carried-over enabled=true stays disabled on work")
+    assert_equal(run_case('{"profile":"work","machine":{"profile_variant":"restricted-work","restricted":true},"menus":{"apple":{"items":{"barista_files":{"enabled":true}}}}}'), "0|||0|0|0|0|0|barista_files", "carried-over enabled=true stays disabled on restricted-work")
   end)
 
   os.execute("rm -rf " .. shell_utils.shell_quote(tmpdir))

@@ -109,9 +109,13 @@ function profile.is_work_profile(state, opts)
 end
 
 -- Return whether a personal-default Apple menu app item is enabled.
--- Explicit menus.apple.items.<id>.enabled overrides the profile default;
--- work and restricted profiles disable it by default.
+-- Work and restricted profiles always keep personal Apple menu items disabled,
+-- even if a carried-over personal state.json still sets enabled=true.
+-- Non-work profiles enable them by default and honor explicit enabled overrides.
 function profile.personal_apple_item_enabled(state, item_id, opts)
+  if profile.is_work_profile(state, opts) then
+    return false
+  end
   local menus = type(state) == "table" and type(state.menus) == "table" and state.menus or nil
   local apple = menus and type(menus.apple) == "table" and menus.apple or nil
   local items = apple and type(apple.items) == "table" and apple.items or nil
@@ -122,7 +126,7 @@ function profile.personal_apple_item_enabled(state, item_id, opts)
       return override
     end
   end
-  return not profile.is_work_profile(state, opts)
+  return true
 end
 
 -- Merge profile configuration with base config

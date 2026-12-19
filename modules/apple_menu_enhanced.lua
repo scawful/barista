@@ -582,8 +582,9 @@ local function build_prepared(ctx)
     afs_query_action = open_terminal(afs_cli(afs_root, "context query --interactive"))
   end
 
-  local base_items = {
-    {
+  local base_items = {}
+  if not work_profile then
+    table.insert(base_items, {
       id = "barista_files",
       label = "Barista Files",
       icon = "󰉋",
@@ -592,8 +593,10 @@ local function build_prepared(ctx)
       action = barista_files_action,
       shortcut_action = "launch_barista_files",
       available = barista_files_available,
-      default_enabled = not work_profile,
-    },
+      default_enabled = true,
+    })
+  end
+  for _, entry in ipairs({
     {
       id = "cortex",
       label = "Cortex",
@@ -774,7 +777,9 @@ local function build_prepared(ctx)
       available = true,
       default_enabled = true,
     },
-  }
+  }) do
+    table.insert(base_items, entry)
+  end
 
   local sections = {
     apps = { id = "apps", label = "Apps", icon = "󰀻", color = tc("MAUVE", "LAVENDER"), order = 0 },

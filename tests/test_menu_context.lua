@@ -126,11 +126,11 @@ run_test("menu: legacy fallback omits Barista Files on work profiles and when di
     local personal = render_for({ profile = "personal" })
     assert_true(personal["menu.tools.barista.files"] == true, "personal keeps legacy Barista Files row")
 
-    local opt_in = render_for({
+    local carried_over = render_for({
       profile = "work",
       menus = { apple = { items = { barista_files = { enabled = true } } } },
     })
-    assert_true(opt_in["menu.tools.barista.files"] == true, "explicit opt-in keeps legacy Barista Files row")
+    assert_nil(carried_over["menu.tools.barista.files"], "carried-over enabled=true keeps legacy Barista Files row hidden on work")
   end)
 
   package.loaded.apple_menu_enhanced = previous_loaded

@@ -605,10 +605,16 @@ run_test("apple_menu.prepare: Barista Files stays hidden on work and restricted-
     assert_true(not has_entry_id(prepared.agent_entries.workflows, "barista_files"), tc.label .. ": hidden from Agents workflows")
   end
 
-  local opt_in = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
-  opt_in.state.profile = "work"
-  opt_in.state.menus.apple.items = { barista_files = { enabled = true } }
-  assert_true(has_entry_id(apple_menu.prepare(opt_in).rendered, "barista_files"), "explicit opt-in restores Barista Files on work")
+  local carried_over_work = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  carried_over_work.state.profile = "work"
+  carried_over_work.state.menus.apple.items = { barista_files = { enabled = true } }
+  assert_true(not has_entry_id(apple_menu.prepare(carried_over_work).rendered, "barista_files"), "carried-over personal enable flag stays hidden on work")
+
+  local carried_over_restricted = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
+  carried_over_restricted.state.profile = "work"
+  carried_over_restricted.state.machine = { profile_variant = "restricted-work", restricted = true }
+  carried_over_restricted.state.menus.apple.items = { barista_files = { enabled = true } }
+  assert_true(not has_entry_id(apple_menu.prepare(carried_over_restricted).rendered, "barista_files"), "carried-over personal enable flag stays hidden on restricted-work")
 
   local personal_off = build_ctx(root, { paths = { barista_files_app = barista_files_app } })
   personal_off.state.profile = "personal"

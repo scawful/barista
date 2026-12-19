@@ -270,6 +270,123 @@ cat "$TASK_SNAPSHOT_SYSHELP_PAYLOAD"
             )
             self.assertEqual(json.loads(explicit_path.stdout)["focus"]["title"], "Provider focus")
 
+    def test_afs_pickup_provider_surfaces_warnings_runtime_handoffs_and_failed_jobs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fake_py = root / "fake_afs_python"
+            payload_file = root / "afs_payload.json"
+            fake_py.write_text(
+                f"""#!{sys.executable}
+import os, sys
+with open(os.environ["FAKE_AFS_PAYLOAD"], encoding="utf-8") as fh:
+    sys.stdout.write(fh.read())
+""",
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+            base_env = {
+                **os.environ,
+                "BARISTA_AFS_PYTHON": str(fake_py),
+                "FAKE_AFS_PAYLOAD": str(payload_file),
+            }
+
+            # 1. Genuine empty snapshot (zero warnings) renders Clear
+            payload_file.write_text(
+                json.dumps(
+                    {
+                        "inbox_path": str(root / "latest.md"),
+                        "inbox_present": False,
+                        "open_tasks": [],
+                        "open_handoffs": [],
+                        "queue_requests": [],
+                        "active_jobs": [],
+                        "warnings": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            empty_fields = self.run_snapshot(
+                "--provider", "afs-pickup", "--barista-fields", env=base_env
+            ).stdout.splitlines()
+            self.assertIn("bar\tClear", empty_fields)
+            self.assertIn("summary\t0 open · 0 active · 0 next", empty_fields)
+
+            # 2. Source warning with empty tasks MUST look distinct from genuine empty
+            payload_file.write_text(
+                json.dumps(
+                    {
+                        "inbox_path": str(root / "latest.md"),
+                        "inbox_present": False,
+                        "open_tasks": [],
+                        "open_handoffs": [],
+                        "queue_requests": [],
+                        "active_jobs": [],
+                        "warnings": ["handoffs[common]: permission denied"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            warn_json = json.loads(
+                self.run_snapshot("--provider", "afs-pickup", env=base_env).stdout
+            )
+            self.assertEqual(warn_json["sources"][0]["runtime"], str(fake_py))
+            self.assertEqual(
+                warn_json["sources"][0]["warnings"],
+                ["handoffs[common]: permission denied"],
+            )
+            self.assertIn("permission denied", warn_json["sources"][0]["error"])
+            warn_fields = self.run_snapshot(
+                "--provider", "afs-pickup", "--barista-fields", env=base_env
+            ).stdout.splitlines()
+            self.assertIn("bar\tTasks !", warn_fields)
+            self.assertTrue(
+                any(line.startswith("summary\tAFS warning: handoffs[common]:") for line in warn_fields),
+                warn_fields,
+            )
+
+            # 3. Populated common handoff + failed job + partial warning stays visible
+            payload_file.write_text(
+                json.dumps(
+                    {
+                        "inbox_path": str(root / "latest.md"),
+                        "inbox_present": True,
+                        "open_tasks": [],
+                        "open_handoffs": [
+                            {
+                                "stream_id": "common-handoff-1",
+                                "title": "Common Scope Handoff",
+                                "scope_id": "common",
+                                "revisions": 1,
+                                "updated_at": "2026-12-19T00:00:00Z",
+                                "unacked": True,
+                            }
+                        ],
+                        "queue_requests": [],
+                        "active_jobs": [
+                            {"id": "j1", "title": "Queued job", "state": "queue"},
+                            {"id": "j2", "title": "Broken nightly", "state": "failed"},
+                        ],
+                        "warnings": ["tasks: unreadable"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            pop_json = json.loads(
+                self.run_snapshot("--provider", "afs-pickup", env=base_env).stdout
+            )
+            self.assertEqual(pop_json["focus"]["title"], "[Handoff · unacked] Common Scope Handoff")
+            self.assertEqual(pop_json["blocked"]["title"], "[Job · failed] Broken nightly")
+            self.assertEqual(pop_json["sources"][0]["active_jobs_count"], 2)
+            self.assertEqual(pop_json["sources"][0]["failed_jobs_count"], 1)
+            pop_fields = self.run_snapshot(
+                "--provider", "afs-pickup", "--barista-fields", env=base_env
+            ).stdout.splitlines()
+            self.assertIn("bar\t2", pop_fields)
+            self.assertTrue(
+                any("1 warning" in line for line in pop_fields),
+                pop_fields,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

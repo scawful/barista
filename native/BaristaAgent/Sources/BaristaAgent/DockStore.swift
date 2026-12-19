@@ -4,7 +4,7 @@ import SwiftUI
 import notify
 
 struct DockTile: Identifiable, Equatable {
-  enum Section { case pinned, running, others, minimized, system, trash }
+  enum Section { case pinned, running, recent, others, minimized, system, trash }
 
   let id: String
   let item: DockItem
@@ -66,7 +66,7 @@ struct DockTile: Identifiable, Equatable {
     case .pinned: return .pinned
     case .others: return .others
     case .system: return .system
-    case .running, .minimized, .trash: return nil
+    case .running, .recent, .minimized, .trash: return nil
     }
   }
 
@@ -90,6 +90,8 @@ struct DockTile: Identifiable, Equatable {
 final class DockStore: ObservableObject {
   @Published private(set) var pinned: [DockTile] = []
   @Published private(set) var running: [DockTile] = []
+  /// Recently closed unpinned regular apps (up to 3, like macOS Dock's recents section).
+  @Published private(set) var recent: [DockTile] = []
   @Published private(set) var others: [DockTile] = []
   @Published private(set) var system: [DockTile] = []
   /// Minimized windows of running apps, oldest first.
@@ -104,6 +106,8 @@ final class DockStore: ObservableObject {
   /// Agent sessions, re-read whenever the bar's agents widget rewrites them.
   @Published private(set) var agents = AgentSnapshot()
   @Published private(set) var attention = AgentAttention()
+  /// Native macOS app notification badges read via LaunchServices (`lsappinfo`), by bundle ID.
+  @Published private(set) var nativeBadges: [String: String] = [:]
   /// Questions the attention card set aside, by session ID.
   @Published private var setAside: [String: String] = [:]
   /// Groups drawn open because one of their apps is frontmost or their space is.
@@ -138,6 +142,11 @@ final class DockStore: ObservableObject {
   private let windowQueue = DispatchQueue(label: "dev.barista.agent.windows", qos: .userInitiated)
   private var sizeRulesSyncedAt = Date.distantPast
   private var windowsToken: Int32 = 0
+  private var recentItems: [DockItem] = []
+  private var nativeBadgeQueue = DispatchQueue(label: "dev.barista.agent.native-badges", qos: .utility)
+  private var nativeBadgesRefreshing = false
+  private static let recentAppsKey = "BaristaDockRecentApps"
+  private static let maxRecentApps = 3
   private static let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
 
   init(passive: Bool = false, configURL: URL = DockConfigFile.url) {
@@ -148,9 +157,9 @@ final class DockStore: ObservableObject {
       return
     }
     let center = NSWorkspace.shared.notificationCenter
+    loadRecentItems()
     let names: [Notification.Name] = [
       NSWorkspace.didLaunchApplicationNotification,
-      NSWorkspace.didTerminateApplicationNotification,
       NSWorkspace.didHideApplicationNotification,
       NSWorkspace.didUnhideApplicationNotification,
     ]
@@ -159,6 +168,13 @@ final class DockStore: ObservableObject {
         self?.refresh()
       }
     }
+    observers.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
+                                        object: nil, queue: .main) { [weak self] note in
+      if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+        self?.recordRecentTermination(of: app)
+      }
+      self?.refresh()
+    })
     observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                         object: nil, queue: .main) { [weak self] note in
       let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -180,9 +196,10 @@ final class DockStore: ObservableObject {
       self.actions.refreshInfos(self.commands(\.infoCommand))
       self.actions.refreshMenus(self.commands(\.menuCommand))
     }
-    // Sessions finish while the dock is hidden; a stat every few seconds is all this costs.
+    // Sessions and native badges update while the dock runs; a stat + lightweight badge check every few seconds.
     agentTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
       self?.loadAgents()
+      self?.refreshNativeBadges()
     }
     agentTimer?.tolerance = 2
     // yabai's minimize signals post this; see `Yabai.ensureWindowSignals`.
@@ -197,7 +214,7 @@ final class DockStore: ObservableObject {
 
   /// Every section left to right; the Trash closes the dock.
   var sections: [[DockTile]] {
-    [pinned, running, others, minimized, system + (trash.map { [$0] } ?? [])]
+    [pinned, running, recent, others, minimized, system + (trash.map { [$0] } ?? [])]
   }
 
   /// Every drawable tile by ID, including the members of open groups. The
@@ -221,6 +238,7 @@ final class DockStore: ObservableObject {
     loadTheme()
     refreshTrash()
     loadAgents()
+    refreshNativeBadges()
     shelf.load(maxAge: settings.shelfDays * 86400)
     refresh()
     actions.refreshBadges(commands(\.badgeCommand))
@@ -271,20 +289,39 @@ final class DockStore: ObservableObject {
     return look
   }
 
-  /// A tile's badge: its badge command's output, the shelf's item count, or
-  /// how many agent sessions wait on you (summed over a group's apps).
-  /// Sessions that are only running badge nothing; the group callout counts them.
+  /// A tile's badge: its badge command's output, the shelf's item count,
+  /// how many agent sessions wait on you (summed over a group's apps), or
+  /// the native macOS app notification badge (`lsappinfo StatusLabel`).
   func badgeText(for tile: DockTile) -> String? {
     if let text = actions.badges[tile.id] { return text }
     if tile.item.kind == .shelf { return shelf.entries.isEmpty ? nil : "\(shelf.entries.count)" }
     let count = waiting(on: tile)
-    return count > 0 ? "\(count)" : nil
+    if count > 0 { return "\(count)" }
+    return nativeBadge(for: tile)
   }
 
-  /// Red when the badge counts sessions waiting on you, as the bar does.
+  /// Red when the badge counts waiting agent sessions or macOS app notifications.
   func badgeColor(for tile: DockTile) -> Color {
-    let counted = actions.badges[tile.id] == nil && tile.item.kind != .shelf
-    return counted && waiting(on: tile) > 0 ? theme.failure : theme.accent
+    if actions.badges[tile.id] != nil || tile.item.kind == .shelf { return theme.accent }
+    if waiting(on: tile) > 0 || nativeBadge(for: tile) != nil { return theme.failure }
+    return theme.accent
+  }
+
+  /// Native macOS notification badge for an app tile (or rolled up over a group's apps).
+  func nativeBadge(for tile: DockTile) -> String? {
+    guard settings.showNativeBadges, tile.section != .minimized else { return nil }
+    if tile.item.kind == .group {
+      let badges = tile.descendants.compactMap { child -> String? in
+        guard child.item.kind == .app, let id = child.item.bundleID else { return nil }
+        return nativeBadges[id]
+      }
+      guard !badges.isEmpty else { return nil }
+      let numericTotal = badges.compactMap(Int.init).reduce(0, +)
+      if numericTotal > 0 { return "\(numericTotal)" }
+      return badges.first
+    }
+    guard tile.item.kind == .app, let id = tile.item.bundleID else { return nil }
+    return nativeBadges[id]
   }
 
   /// Agent sessions in this app, or in this group's apps, that wait on you.
@@ -457,6 +494,14 @@ final class DockStore: ObservableObject {
       let item = DockItem(kind: .app, path: DockConfigFile.tilde(url.path), bundleID: app.bundleIdentifier)
       return tile(for: item, section: .running, app: app, pids: pidsByKey[key] ?? [app.processIdentifier])
     }
+    let knownKeys = Set((pinned + running + others + system).flatMap { [$0.id] + $0.descendants.map(\.id) })
+    let recent: [DockTile] = !settings.showRecentApps ? [] : recentItems.compactMap { item in
+      guard !knownKeys.contains(item.key),
+            let url = resolvedURL(for: item),
+            FileManager.default.fileExists(atPath: url.path)
+      else { return nil }
+      return tile(for: item, section: .recent, app: nil)
+    }
     let trash = !settings.showTrash ? nil : DockTile(
       id: "trash", item: DockItem(kind: .folder, path: "~/.Trash", title: "Trash"),
       url: Self.trashURL, section: .trash, pid: nil, isActive: false, isHidden: false)
@@ -469,11 +514,12 @@ final class DockStore: ObservableObject {
       return space?.matches(group.item.spaces ?? []) ?? false
     }.map(\.id))
 
-    let changed = pinned != self.pinned || running != self.running || others != self.others
-      || minimized != self.minimized || system != self.system || trash != self.trash
-      || expanded != self.expanded
+    let changed = pinned != self.pinned || running != self.running || recent != self.recent
+      || others != self.others || minimized != self.minimized || system != self.system
+      || trash != self.trash || expanded != self.expanded
     if pinned != self.pinned { self.pinned = pinned }
     if running != self.running { self.running = running }
+    if recent != self.recent { self.recent = recent }
     if others != self.others { self.others = others }
     if minimized != self.minimized { self.minimized = minimized }
     if system != self.system { self.system = system }
@@ -610,18 +656,41 @@ final class DockStore: ObservableObject {
 
   // MARK: Actions
 
-  /// Opens a tile's target. Folder stacks, the shelf, and the controls are
-  /// opened by the controller instead. A failed action shows its output; the next click runs it.
+  /// Opens a tile's target with macOS Dock modifier parity:
+  /// - ⌘-click on an app/file/folder reveals it in Finder
+  /// - ⌥-click on an app hides the current frontmost app first
+  /// - ⌥⌘-click on an app hides all other apps
+  /// - Clicking a running app whose windows are all minimized restores its first window.
   func open(_ tile: DockTile) {
     if let window = tile.window {
       focus(window)
       return
     }
+    let flags = NSEvent.modifierFlags.intersection([.command, .option])
+    if flags == .command, tile.section != .trash, tile.url?.isFileURL == true {
+      reveal(tile)
+      return
+    }
     switch tile.item.kind {
     case .app:
-      // Finder's tile is Finder's; Barista Files has a tile and an app of its own.
       guard let url = tile.url else { return }
       if let id = tile.item.bundleID { attention.clear(app: id) }
+      if flags == [.command, .option] {
+        hideOthers(except: tile)
+      } else if flags == .option,
+                let front = NSWorkspace.shared.frontmostApplication,
+                front.processIdentifier != tile.pid,
+                front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+        front.hide()
+      }
+      if let running = runningApplication(tile) {
+        if running.isHidden { running.unhide() }
+        let appWindows = windows(of: tile)
+        if !appWindows.isEmpty, appWindows.allSatisfy(\.isMinimized), let firstMin = appWindows.first {
+          focus(firstMin)
+          return
+        }
+      }
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = true
       NSWorkspace.shared.openApplication(at: url, configuration: configuration)
@@ -794,8 +863,73 @@ final class DockStore: ObservableObject {
 
   func hide(_ tile: DockTile) { runningApplication(tile)?.hide() }
   func unhide(_ tile: DockTile) { runningApplication(tile)?.unhide() }
+  func hideOthers(except tile: DockTile) {
+    let keepPIDs = Set(tile.pids.isEmpty ? (tile.pid.map { [$0] } ?? []) : tile.pids)
+    let me = ProcessInfo.processInfo.processIdentifier
+    for app in NSWorkspace.shared.runningApplications
+    where app.activationPolicy == .regular && !app.isTerminated && app.processIdentifier != me
+      && !keepPIDs.contains(app.processIdentifier) {
+      app.hide()
+    }
+  }
   func quit(_ tile: DockTile) { runningApplication(tile)?.terminate() }
   func forceQuit(_ tile: DockTile) { runningApplication(tile)?.forceTerminate() }
+
+  func setFolderSort(_ tile: DockTile, sort: DockItem.Sort) {
+    edit { $0.setFolderSort(tile.id, to: sort) }
+  }
+
+  /// Non-destructively imports any new apps or folders pinned in macOS's native Dock.
+  @discardableResult
+  func syncFromNativeDock() -> Int {
+    let native = DockConfigFile.seedFromNativeDock()
+    var imported = 0
+    edit { config in
+      imported = config.mergeFromNativeDock(native)
+    }
+    return imported
+  }
+
+  /// Replaces pinned apps and stacks with macOS's current native Dock layout while keeping settings and system tiles.
+  func replaceFromNativeDock() {
+    let native = DockConfigFile.seedFromNativeDock()
+    edit { config in
+      config.pinned = native.pinned
+      config.others = native.others
+      config.dedupe()
+    }
+  }
+
+  func removeRecent(_ tile: DockTile) {
+    recentItems.removeAll { $0.key == tile.id }
+    saveRecentItems()
+    refresh()
+  }
+
+  func clearRecents() {
+    recentItems.removeAll()
+    saveRecentItems()
+    refresh()
+  }
+
+  static var dockLaunchAgentURL: URL {
+    let env = ProcessInfo.processInfo.environment
+    if let override = env["BARISTA_AGENT_PLIST"], !override.isEmpty {
+      return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/LaunchAgents/dev.barista.agent.plist")
+  }
+
+  static var isBaristaDockEnabled: Bool {
+    FileManager.default.fileExists(atPath: dockLaunchAgentURL.path)
+  }
+
+  static func setBaristaDockEnabled(_ enabled: Bool, onExit: (() -> Void)? = nil) {
+    let script = ProcessInfo.processInfo.environment["BARISTA_AGENT_SCRIPT"]
+      ?? NSHomeDirectory() + "/.config/sketchybar/scripts/barista_agent.sh"
+    launch("/bin/bash", [script, "dock", enabled ? "barista" : "native"], onExit: onExit)
+  }
 
   func reveal(_ tile: DockTile) {
     if let url = tile.url, url.isFileURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -1235,6 +1369,99 @@ final class DockStore: ObservableObject {
     }
     // The menu that asked is gone; without a sound the drop just did nothing.
     if failed { DispatchQueue.main.async { NSSound.beep() } }
+  }
+
+  /// Parses chained `lsappinfo info -only CFBundleIdentifier -only StatusLabel -app <id>` output.
+  nonisolated static func parseStatusLabels(_ output: String) -> [String: String] {
+    var badges: [String: String] = [:]
+    var currentBundle: String?
+    for rawLine in output.split(whereSeparator: \.isNewline) {
+      let line = rawLine.trimmingCharacters(in: .whitespaces)
+      if line.hasPrefix("\"CFBundleIdentifier\"=") {
+        let rest = line.dropFirst("\"CFBundleIdentifier\"=".count).trimmingCharacters(in: .whitespaces)
+        if rest.hasPrefix("\""), rest.hasSuffix("\""), rest.count >= 2 {
+          currentBundle = String(rest.dropFirst().dropLast())
+        } else {
+          currentBundle = nil
+        }
+      } else if line.hasPrefix("\"StatusLabel\"="), let bundle = currentBundle {
+        // Matches `"StatusLabel"={ "label"="35" }`
+        if let marker = line.range(of: "\"label\"=\"") {
+          let tail = line[marker.upperBound...]
+          if let endQuote = tail.firstIndex(of: "\"") {
+            let value = String(tail[..<endQuote]).trimmingCharacters(in: .whitespaces)
+            if !value.isEmpty { badges[bundle] = value }
+          }
+        }
+        currentBundle = nil
+      }
+    }
+    return badges
+  }
+
+  /// Queries native macOS app Dock badges (`StatusLabel`) in a single non-blocking `lsappinfo` call.
+  func refreshNativeBadges() {
+    guard !passive else { return }
+    guard settings.showNativeBadges else {
+      if !nativeBadges.isEmpty { nativeBadges = [:] }
+      return
+    }
+    guard !nativeBadgesRefreshing else { return }
+    let bundleIDs = Array(Set(
+      NSWorkspace.shared.runningApplications
+        .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        .compactMap(\.bundleIdentifier)
+    )).sorted()
+    guard !bundleIDs.isEmpty else {
+      if !nativeBadges.isEmpty { nativeBadges = [:] }
+      return
+    }
+    nativeBadgesRefreshing = true
+    var args: [String] = []
+    args.reserveCapacity(bundleIDs.count * 7)
+    for id in bundleIDs {
+      args += ["info", "-only", "CFBundleIdentifier", "-only", "StatusLabel", "-app", id]
+    }
+    nativeBadgeQueue.async { [weak self] in
+      let output = Tool.output("/usr/bin/lsappinfo", args) ?? ""
+      let parsed = Self.parseStatusLabels(output)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.nativeBadgesRefreshing = false
+        if parsed != self.nativeBadges { self.nativeBadges = parsed }
+      }
+    }
+  }
+
+  private func loadRecentItems() {
+    guard let data = BaristaDefaults.shared.data(forKey: Self.recentAppsKey),
+          let decoded = try? JSONDecoder().decode([DockItem].self, from: data)
+    else { return }
+    recentItems = Array(decoded.prefix(Self.maxRecentApps))
+  }
+
+  private func saveRecentItems() {
+    if let data = try? JSONEncoder().encode(recentItems) {
+      BaristaDefaults.shared.set(data, forKey: Self.recentAppsKey)
+    }
+  }
+
+  private func recordRecentTermination(of app: NSRunningApplication) {
+    guard app.activationPolicy == .regular,
+          let bundleURL = app.bundleURL,
+          let bundleID = app.bundleIdentifier,
+          bundleID != "com.apple.finder",
+          app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    else { return }
+    let pinnedKeys = Set((config.pinned + config.others + config.system).flatMap(\.allKeys))
+    let item = DockItem(kind: .app, path: DockConfigFile.tilde(bundleURL.path), bundleID: bundleID)
+    guard !pinnedKeys.contains(item.key) else { return }
+    recentItems.removeAll { $0.key == item.key }
+    recentItems.insert(item, at: 0)
+    if recentItems.count > Self.maxRecentApps {
+      recentItems = Array(recentItems.prefix(Self.maxRecentApps))
+    }
+    saveRecentItems()
   }
 
   static func log(_ message: String) {

@@ -222,6 +222,29 @@ final class DockController {
         return nil
       },
     ].compactMap { $0 }
+    if !store.settings.autoHide, let primary = NSScreen.main ?? NSScreen.screens.first {
+      show(on: primary)
+    }
+  }
+
+  /// Reveals the dock immediately on the screen containing the pointer (or primary display).
+  func reveal() {
+    let mouse = NSEvent.mouseLocation
+    let target = screen ?? NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main ?? NSScreen.screens.first
+    guard let target else { return }
+    graceUntil = Date().addingTimeInterval(2.5)
+    show(on: target)
+  }
+
+  /// Handles display connect/disconnect/resolution changes: re-anchors if always-visible, hides otherwise.
+  func screenParametersChanged() {
+    if !store.settings.autoHide {
+      if let target = NSScreen.main ?? NSScreen.screens.first {
+        show(on: target)
+      }
+    } else {
+      hide()
+    }
   }
 
   func hide() {
@@ -344,9 +367,13 @@ final class DockController {
 
   private func activate(_ tile: DockTile) {
     let opensPopover = [.group, .shelf, .controls].contains(tile.item.kind)
-      || (tile.item.kind == .folder && tile.section != .trash)
+      || (tile.item.kind == .folder && tile.section != .trash
+          && !NSEvent.modifierFlags.contains(.command))
     guard opensPopover else {
       popover.close()
+      if tile.item.kind == .app, tile.pid == nil, !NSEvent.modifierFlags.contains(.command) {
+        scene.bounce(tile.id)
+      }
       store.open(tile)
       return
     }
@@ -448,6 +475,7 @@ final class DockController {
      .filter { store.hasFinished($0) || store.waiting(on: $0) > 0 }.map(\.id))
     scene.update(DockScene.Input(pinned: store.pinned.map(\.id),
                                  running: store.running.map(\.id),
+                                 recent: store.recent.map(\.id),
                                  others: store.others.map(\.id),
                                  minimized: store.minimized.map(\.id),
                                  system: store.system.map(\.id),
@@ -459,6 +487,10 @@ final class DockController {
                                  magnification: CGFloat(settings.magnification),
                                  spacing: CGFloat(settings.spacing),
                                  maxWidth: maxWidth))
+    if !settings.autoHide, screen == nil, let primary = NSScreen.main ?? NSScreen.screens.first {
+      show(on: primary)
+      return
+    }
     relayout()
     syncCard()
   }
@@ -502,7 +534,7 @@ final class DockController {
 
   private func checkPointer() {
     guard let screen else { return }
-    if menuOpen || scene.isDragging || popover.isModalOpen || NSApp.modalWindow != nil {
+    if !store.settings.autoHide || menuOpen || scene.isDragging || popover.isModalOpen || NSApp.modalWindow != nil {
       outsideSince = nil
       return
     }

@@ -489,9 +489,9 @@ final class DockConfigTests: XCTestCase {
     XCTAssertEqual(fresh.remove, [], "rules Barista didn't make stay")
     XCTAssertEqual(fresh.add, [
       ["rule", "--add", "label=barista-size-barista-agent-small", "app=^barista-agent$",
-       "title=- Barista Files$", "manage=off", "grid=4:4:1:1:2:2"],
+       "title=— Barista Hub$", "manage=off", "grid=4:4:1:1:2:2"],
       ["rule", "--add", "label=barista-size-barista-files-large", "app=^Barista Files$",
-       "title=- Barista Files$", "manage=off", "grid=10:10:1:1:8:8"],
+       "title=— Barista Hub$", "manage=off", "grid=10:10:1:1:8:8"],
       ["rule", "--add", "label=barista-size-ghostty-medium", "app=^Ghostty$", "grid=6:6:1:1:4:4"],
     ])
 
@@ -511,5 +511,85 @@ final class DockConfigTests: XCTestCase {
     XCTAssertEqual(Double(color?.redComponent ?? 0), 0x21 / 255.0, accuracy: 0.001)
     XCTAssertNil(DockTheme.color("purple"))
     XCTAssertNil(DockTheme.color(nil))
+  }
+
+  func testNativeDockParitySettingsDefaultsAndRoundTrip() throws {
+    let legacyJSON = #"{"settings":{"icon_size":52,"magnification":1.35}}"#
+    let decoded = try JSONDecoder().decode(DockConfig.self, from: Data(legacyJSON.utf8))
+    XCTAssertTrue(decoded.settings.autoHide)
+    XCTAssertTrue(decoded.settings.showRecentApps)
+    XCTAssertTrue(decoded.settings.showNativeBadges)
+    XCTAssertTrue(decoded.settings.showHoverLabels)
+
+    var updated = decoded
+    updated.settings.autoHide = false
+    updated.settings.showRecentApps = false
+    updated.settings.showNativeBadges = false
+    updated.settings.showHoverLabels = false
+
+    let data = try JSONEncoder().encode(updated)
+    let roundTripped = try JSONDecoder().decode(DockConfig.self, from: data)
+    XCTAssertFalse(roundTripped.settings.autoHide)
+    XCTAssertFalse(roundTripped.settings.showRecentApps)
+    XCTAssertFalse(roundTripped.settings.showNativeBadges)
+    XCTAssertFalse(roundTripped.settings.showHoverLabels)
+  }
+
+  func testMergeFromNativeDockImportsMissingTilesWithoutDuplicates() {
+    var config = DockConfig(
+      pinned: [
+        DockItem(kind: .app, path: "/Applications/Safari.app", bundleID: "com.apple.Safari"),
+        DockItem(kind: .group, title: "Dev", items: [
+          DockItem(kind: .app, path: "/System/Applications/Utilities/Terminal.app", bundleID: "com.apple.Terminal"),
+        ]),
+      ],
+      others: [
+        DockItem(kind: .folder, path: "~/Downloads"),
+      ]
+    )
+    let native = DockConfig(
+      pinned: [
+        DockItem(kind: .app, path: "/System/Library/CoreServices/Finder.app", bundleID: "com.apple.finder"),
+        DockItem(kind: .app, path: "/Applications/Safari.app", bundleID: "com.apple.Safari"),
+        DockItem(kind: .app, path: "/System/Applications/Utilities/Terminal.app", bundleID: "com.apple.Terminal"),
+        DockItem(kind: .app, path: "/System/Applications/Notes.app", bundleID: "com.apple.Notes"),
+      ],
+      others: [
+        DockItem(kind: .folder, path: "~/Downloads"),
+        DockItem(kind: .folder, path: "~/Documents"),
+      ]
+    )
+
+    let added = config.mergeFromNativeDock(native)
+    XCTAssertEqual(added, 3)
+    XCTAssertEqual(config.pinned.count, 4)
+    XCTAssertTrue(config.pinned.contains { $0.bundleID == "com.apple.finder" })
+    XCTAssertTrue(config.pinned.contains { $0.bundleID == "com.apple.Notes" })
+    XCTAssertEqual(config.others.count, 2)
+    XCTAssertTrue(config.others.contains { $0.path == "~/Documents" })
+
+    config.setFolderSort(config.others[0].key, to: DockItem.Sort.name)
+    XCTAssertEqual(config.others.first?.sort, DockItem.Sort.name)
+  }
+
+  func testParseStatusLabelsExtractsNativeBadges() {
+    let sample = """
+    "CFBundleIdentifier"="com.apple.MobileSMS"
+    "StatusLabel"={ "label"="12" }
+    "CFBundleIdentifier"="com.apple.Safari"
+    "StatusLabel"=[ NULL ]
+    "CFBundleIdentifier"="com.tinyspeck.slackmacgap"
+    "StatusLabel"={ "label"="•" }
+    "CFBundleIdentifier"="com.apple.mail"
+    "StatusLabel"={ "label"="" }
+    "CFBundleIdentifier"="com.hnc.Discord"
+    "StatusLabel"={ "label"="3+" }
+    """
+    let parsed = DockStore.parseStatusLabels(sample)
+    XCTAssertEqual(parsed, [
+      "com.apple.MobileSMS": "12",
+      "com.tinyspeck.slackmacgap": "•",
+      "com.hnc.Discord": "3+",
+    ])
   }
 }

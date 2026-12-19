@@ -284,11 +284,11 @@ run_test("create_popup_items: separates this space from global settings and app 
     assert_true(action.click_script:find("--set cc.more popup.drawing=off --set cc.settings popup.drawing=off --set control_center popup.drawing=off", 1, true) ~= nil,
       "actions close both children and the root")
   end
-  assert_equal(count_position(items, "popup.control_center"), 10, "space root has nine visible rows plus hidden feedback")
+  assert_equal(count_position(items, "popup.control_center"), 11, "space root has ten visible rows plus hidden feedback")
   assert_equal(count_position(items, "popup.cc.more"), 6, "arrange submenu keeps only layout operations")
-  assert_equal(count_position(items, "popup.cc.settings"), 8, "settings has visibility scope, choices, shortcuts, and dock switch")
+  assert_equal(count_position(items, "popup.cc.settings"), 7, "settings has visibility scope, choices, and shortcuts")
   local dock = find_item(items, "cc.dock")
-  assert_equal(dock.position, "popup.cc.settings", "dock switch belongs in settings")
+  assert_equal(dock.position, "popup.control_center", "dock switch sits directly in the root control center popup")
   assert_true(dock.click_script:find("barista_agent.sh' dock toggle", 1, true) ~= nil, "dock row toggles the dock mode")
   assert_true(more.label.string:find("Arrange Windows", 1, true) == 1, "submenu describes its scope")
   assert_equal(more.popup.align, "right", "submenu opens to the right")

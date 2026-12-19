@@ -41,6 +41,10 @@ struct SettingsView: View {
   @ObservedObject private var sidebarPrefs = SidebarPreferences.shared
   @State private var confirmingReset = false
   @State private var backupStatus: String?
+  @State private var dockSyncStatus: String?
+  @State private var baristaDockEnabled = DockStore.isBaristaDockEnabled
+  @State private var switchingDock = false
+  @State private var confirmingNativeDockReplace = false
   @AppStorage(AgentChatKeys.idleDays, store: BaristaDefaults.shared) private var agentIdleDays = AgentChatKeys.defaultIdleDays
   @AppStorage(AgentChatKeys.preferDirect, store: BaristaDefaults.shared) private var agentPreferDirect = true
   @AppStorage(AgentChatKeys.showNotes, store: BaristaDefaults.shared) private var agentShowNotes = false
@@ -102,6 +106,70 @@ struct SettingsView: View {
 
   private var dockTab: some View {
     Form {
+      Section("Active Dock") {
+        HStack(spacing: 10) {
+          Circle()
+            .fill(baristaDockEnabled ? Color.green : Color.secondary)
+            .frame(width: 9, height: 9)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(baristaDockEnabled ? "Barista Dock is active" : "macOS Dock is active")
+              .font(.callout.weight(.semibold))
+            Text("Toggle anytime from Control Center, ⌘⌥⇧D, or right-clicking the Dock.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button(baristaDockEnabled ? "Use macOS Dock" : "Enable Barista Dock") {
+            let next = !baristaDockEnabled
+            switchingDock = true
+            DockStore.setBaristaDockEnabled(next) {
+              baristaDockEnabled = DockStore.isBaristaDockEnabled
+              switchingDock = false
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          .disabled(switchingDock)
+        }
+
+        HStack(spacing: 8) {
+          Button("Import New Pins from macOS Dock") {
+            let imported = store.syncFromNativeDock()
+            dockSyncStatus = imported == 0
+              ? "All macOS Dock pins are already in Barista Dock."
+              : "Imported \(imported) pin\(imported == 1 ? "" : "s") from macOS Dock."
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button("Reset Pins to macOS Dock…") {
+            confirmingNativeDockReplace = true
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .confirmationDialog(
+            "Replace Barista Dock pins with your macOS Dock layout?",
+            isPresented: $confirmingNativeDockReplace,
+            titleVisibility: .visible
+          ) {
+            Button("Replace Pins", role: .destructive) {
+              store.replaceFromNativeDock()
+              dockSyncStatus = "Replaced pins and folders with current macOS Dock layout."
+            }
+            Button("Cancel", role: .cancel) {}
+          } message: {
+            Text("Custom groups and actions in pinned/others will be replaced. Your settings, shelf, and controls stay intact.")
+          }
+        }
+
+        if let dockSyncStatus {
+          Text(dockSyncStatus)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+      .onAppear { baristaDockEnabled = DockStore.isBaristaDockEnabled }
+
       Section("Icons & Magnification") {
         HStack {
           Slider(value: binding(\.iconSize), in: 24...96, step: 1) {
@@ -144,6 +212,9 @@ struct SettingsView: View {
       }
 
       Section("Auto-Hide & Reveal") {
+        Toggle("Automatically hide and show the Dock", isOn: binding(\.autoHide))
+          .help("Turn off to keep Barista Dock permanently visible along the bottom edge, just like macOS Dock.")
+
         HStack {
           Slider(value: binding(\.revealDelay), in: 0.0...2.0, step: 0.1) {
             Text("Reveal Delay")
@@ -153,6 +224,7 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
             .frame(width: 48, alignment: .trailing)
         }
+        .disabled(!store.settings.autoHide)
 
         HStack {
           Slider(value: binding(\.revealPush), in: 0...100, step: 2) {
@@ -163,6 +235,7 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
             .frame(width: 48, alignment: .trailing)
         }
+        .disabled(!store.settings.autoHide)
 
         HStack {
           Slider(value: binding(\.hideDelay), in: 0.0...3.0, step: 0.1) {
@@ -173,10 +246,14 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
             .frame(width: 48, alignment: .trailing)
         }
+        .disabled(!store.settings.autoHide)
       }
 
       Section("Contents & Behavior") {
         Toggle("Show unpinned running applications", isOn: binding(\.showRunning))
+        Toggle("Show recent applications in Dock", isOn: binding(\.showRecentApps))
+        Toggle("Show macOS app notification badges", isOn: binding(\.showNativeBadges))
+        Toggle("Show floating icon names on hover", isOn: binding(\.showHoverLabels))
         Toggle("Show Trash in Dock", isOn: binding(\.showTrash))
         Toggle("Show minimized windows in Dock", isOn: binding(\.showMinimized))
         Toggle("Expand active group automatically", isOn: binding(\.expandActiveGroup))

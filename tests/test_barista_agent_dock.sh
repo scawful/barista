@@ -67,6 +67,15 @@ run toggle >/dev/null
 [ "$(value autohide)" = 0 ] && [ "$(value autohide-delay)" = 0.5 ] \
   || fail "toggle back should restore autohide=0 and delay=0.5, got $(value autohide)/$(value autohide-delay)"
 
+run on >/dev/null
+[ "$(run status)" = "dock: barista" ] || fail "on alias should enable barista dock"
+run off >/dev/null
+[ "$(run status)" = "dock: native" ] || fail "off alias should restore native dock"
+run enable >/dev/null
+[ "$(run status)" = "dock: barista" ] || fail "enable alias should enable barista dock"
+run disable >/dev/null
+[ "$(run status)" = "dock: native" ] || fail "disable alias should restore native dock"
+
 # Paths are XML text in the plist; & and < must not break it.
 ODD_BUILD="$TMP_DIR/R&D <builds>"
 mkdir -p "$ODD_BUILD/release"

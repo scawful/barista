@@ -29,8 +29,11 @@ struct DockLayout {
   static let indicator: CGFloat = 6
   static let edgeGap: CGFloat = 6
   static let dividerWidth: CGFloat = 9
-  /// Transparent room for the bar's shadow and the drag "Remove" label.
+  /// Transparent room for the bar's shadow and horizontal padding.
   static let margin: CGFloat = 24
+  /// Extra transparent headroom above magnified icons for floating hover labels
+  /// and the drag "Remove" pill.
+  static let topMargin: CGFloat = 40
 
   let slots: [Slot]
   let icon: CGFloat
@@ -79,7 +82,7 @@ struct DockLayout {
       widest = widestBar()
     }
     canvas = CGSize(width: (widest + Self.margin * 2).rounded(.up),
-                    height: (Self.margin + headroom + barHeight + Self.edgeGap).rounded(.up))
+                    height: (Self.topMargin + headroom + barHeight + Self.edgeGap).rounded(.up))
   }
 
   private struct WidestKey: Hashable {

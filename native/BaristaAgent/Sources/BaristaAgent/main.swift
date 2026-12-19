@@ -50,7 +50,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     WindowMenu.setSize = { [weak self] app, size in self?.store.setWindowSize(app: app, size: size) }
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-    ) { [weak self] _ in self?.dock.hide() }
+    ) { [weak self] _ in self?.dock.screenParametersChanged() }
     // Add to Shelf from Crate.app or Barista Hub.
     DistributedNotificationCenter.default().addObserver(forName: shelfRequest, object: nil, queue: .main) { [weak self] note in
       guard let object = note.object as? String else { return }
@@ -99,6 +99,12 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     DistributedNotificationCenter.default().addObserver(forName: menusRequest, object: nil, queue: .main) { [weak self] _ in
       self?.menus.toggle()
     }
+    DistributedNotificationCenter.default().addObserver(forName: dockRevealRequest, object: nil, queue: .main) { [weak self] _ in
+      self?.dock.reveal()
+    }
+    DistributedNotificationCenter.default().addObserver(forName: dockSettingsRequest, object: nil, queue: .main) { _ in
+      SettingsWindowController.shared.show(tab: .dock)
+    }
     dock.start()
   }
 }
@@ -115,6 +121,10 @@ let newWindowRequest = Notification.Name("dev.barista.agent.new-window")
 let menusRequest = Notification.Name("dev.barista.agent.menus")
 /// `barista-agent media <action>` forwarded to Prism.app via DistributedNotificationCenter.
 let mediaFleetRequest = Notification.Name("dev.barista.agent.media")
+/// `barista-agent dock-reveal` reveals the Barista Dock immediately on the active screen.
+let dockRevealRequest = Notification.Name("dev.barista.agent.dock-reveal")
+/// `barista-agent dock-settings` opens the Dock tab of Barista Settings.
+let dockSettingsRequest = Notification.Name("dev.barista.agent.dock-settings")
 /// Add to Shelf notification sent by Crate.app or Barista Hub.
 let shelfRequest = Notification.Name("dev.barista.agent.shelf")
 
@@ -237,6 +247,10 @@ case "new-window" where arguments.count == 2:
   post(newWindowRequest, arguments[1])
 case "menus" where arguments.count == 1:
   post(menusRequest, "")
+case "dock-reveal" where arguments.count == 1:
+  post(dockRevealRequest, "")
+case "dock-settings" where arguments.count == 1:
+  post(dockSettingsRequest, "")
 case "media" where arguments.count == 2:
   DistributedNotificationCenter.default().postNotificationName(
     mediaFleetRequest, object: arguments[1], userInfo: nil, deliverImmediately: true)

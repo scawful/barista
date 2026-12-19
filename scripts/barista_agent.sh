@@ -206,6 +206,21 @@ write_plist() {
 EOF
 }
 
+sync_sketchybar_dock_row() {
+  local mode="$1"
+  [ "${BARISTA_SKIP_SKETCHYBAR_SYNC:-0}" = "1" ] && return 0
+  # Clear cached control_center rows so the next popup open reflects the new mode immediately.
+  rm -f "${TMPDIR:-/tmp}"/sketchybar_control_center/*.rows 2>/dev/null || true
+  local sb
+  sb="$(command -v sketchybar 2>/dev/null || true)"
+  [ -n "$sb" ] || return 0
+  if [ "$mode" = "barista" ]; then
+    "$sb" --set cc.dock "label=Dock: Barista" "icon.color=0xffa6e3a1" >/dev/null 2>&1 || true
+  else
+    "$sb" --set cc.dock "label=Dock: macOS" "icon.color=0xff74c7ec" >/dev/null 2>&1 || true
+  fi
+}
+
 use_barista_dock() {
   [ -x "$BINARY" ] || build
   if [ ! -f "$NATIVE_SETTINGS" ]; then
@@ -219,6 +234,7 @@ use_barista_dock() {
   write_plist
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   launchctl bootstrap "$DOMAIN" "$PLIST"
+  sync_sketchybar_dock_row barista
   echo "dock: barista"
 }
 
@@ -236,6 +252,7 @@ use_native_dock() {
   fi
   killall Dock 2>/dev/null || true
   rm -f "$PLIST"
+  sync_sketchybar_dock_row native
   echo "dock: native"
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 }
@@ -246,11 +263,19 @@ dock_mode() {
 
 dock() {
   case "${1:-status}" in
-    barista) use_barista_dock ;;
-    native) use_native_dock ;;
+    barista|on|enable) use_barista_dock ;;
+    native|off|disable) use_native_dock ;;
     toggle) if [ "$(dock_mode)" = barista ]; then use_native_dock; else use_barista_dock; fi ;;
     status) echo "dock: $(dock_mode)" ;;
-    *) echo "Usage: $0 dock {barista|native|toggle|status}" >&2; return 1 ;;
+    reveal)
+      [ -x "$BINARY" ] || build
+      "$BINARY" dock-reveal
+      ;;
+    settings)
+      [ -x "$BINARY" ] || build
+      "$BINARY" dock-settings
+      ;;
+    *) echo "Usage: $0 dock {barista|native|on|off|enable|disable|toggle|status|reveal|settings}" >&2; return 1 ;;
   esac
 }
 

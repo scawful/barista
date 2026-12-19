@@ -331,4 +331,26 @@ final class DockSceneTests: XCTestCase {
     scene.dragEnded(commit: true)
     XCTAssertFalse(outcomes.contains { if case .group = $0 { return true } else { return false } })
   }
+
+  func testRecentAppsFormTheirOwnSectionAndBounceAnimatesTile() {
+    var docked = input
+    docked.pinned = ["a", "b"]
+    docked.running = ["r1"]
+    docked.recent = ["rec1", "rec2"]
+    docked.others = ["f1"]
+    XCTAssertEqual(docked.sections, [["a", "b"], ["r1"], ["rec1", "rec2"], ["f1"], [], ["trash"]])
+
+    let scene = makeScene()
+    scene.update(docked)
+    scene.show()
+    run(scene, seconds: 1.5)
+    XCTAssertEqual(scene.frame.items.map(\.id),
+                   ["a", "b", "divider.1", "r1", "divider.2", "rec1", "rec2", "divider.3", "f1", "divider.4", "trash"])
+
+    let baselineY = rect(scene, "a").minY
+    scene.bounce("a")
+    run(scene, seconds: 0.08)
+    let liftedY = rect(scene, "a").minY
+    XCTAssertLessThan(liftedY, baselineY, "launch bounce should lift the tile upward")
+  }
 }

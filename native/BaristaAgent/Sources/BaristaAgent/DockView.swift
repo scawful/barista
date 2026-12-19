@@ -38,6 +38,20 @@ struct DockView: View {
           }
         }
       }
+      if store.settings.showHoverLabels,
+         frame.draggedID == nil,
+         scene.openPopoverID == nil,
+         let hoveredID = frame.hoveredID,
+         let hoveredTile = tiles[hoveredID],
+         !hoveredTile.name.isEmpty,
+         let hoveredItem = frame.items.first(where: { $0.id == hoveredID }) {
+        let labelY = max(14, hoveredItem.rect.minY - 18)
+        let labelX = min(max(hoveredItem.rect.midX, 56), max(56, frame.canvas.width - 56))
+        DockHoverLabel(title: hoveredTile.name, theme: store.theme)
+          .position(x: labelX, y: labelY)
+          .allowsHitTesting(false)
+          .zIndex(2)
+      }
     }
     .frame(width: frame.canvas.width, height: frame.canvas.height)
     .transaction { $0.animation = nil }
@@ -259,6 +273,10 @@ private struct DockMenu: View {
           Button("Remove from Group") { store.takeOut(tile, from: group) }
         } else if tile.section == .running {
           Button("Keep in Dock") { store.keepInDock(tile) }
+        } else if tile.section == .recent {
+          Button("Keep in Dock") { store.keepInDock(tile) }
+          Button("Remove from Recents") { store.removeRecent(tile) }
+          Button("Clear Recent Apps") { store.clearRecents() }
         } else {
           Button("Remove from Dock") { store.remove(tile) }
         }
@@ -272,10 +290,19 @@ private struct DockMenu: View {
   }
 
   @ViewBuilder private var dockItems: some View {
+    Button(store.settings.autoHide ? "Turn Hiding Off" : "Turn Hiding On") {
+      store.updateSettings { $0.autoHide.toggle() }
+    }
+    Button(store.settings.magnification > 1.0 ? "Turn Magnification Off" : "Turn Magnification On") {
+      store.updateSettings { $0.magnification = $0.magnification > 1.0 ? 1.0 : 1.6 }
+    }
+    Divider()
     if !store.has(.shelf) { Button("Add Shelf to Dock") { store.addToSystem(.shelf) } }
     if !store.has(.controls) { Button("Add Controls to Dock") { store.addToSystem(.controls) } }
+    Button("Sync Pins from macOS Dock") { _ = store.syncFromNativeDock() }
     Button("Dock Settings…") { SettingsWindowController.shared.show(tab: .dock) }
     Button("Edit dock.json…") { store.editConfig() }
+    Divider()
     Button("Use macOS Dock", action: actions.useNativeDock)
   }
 
@@ -296,7 +323,24 @@ private struct DockMenu: View {
       Button("Ungroup") { store.ungroup(tile) }
       Divider()
       Button("Remove from Dock") { store.remove(tile) }
-    case (_, .folder), (_, .file):
+    case (_, .folder):
+      Button("Open") { store.open(tile) }
+      Button("Show in Finder") { store.reveal(tile) }
+      Menu("Sort By") {
+        let current = tile.item.sort ?? .added
+        Button { store.setFolderSort(tile, sort: .added) } label: {
+          if current == .added { Label("Date Added", systemImage: "checkmark") } else { Text("Date Added") }
+        }
+        Button { store.setFolderSort(tile, sort: .name) } label: {
+          if current == .name { Label("Name", systemImage: "checkmark") } else { Text("Name") }
+        }
+        Button { store.setFolderSort(tile, sort: .modified) } label: {
+          if current == .modified { Label("Date Modified", systemImage: "checkmark") } else { Text("Date Modified") }
+        }
+      }
+      Divider()
+      Button("Remove from Dock") { store.remove(tile) }
+    case (_, .file):
       Button("Open") { store.open(tile) }
       Button("Show in Finder") { store.reveal(tile) }
       Divider()
@@ -393,8 +437,10 @@ struct AppMenu<Custom: View, Options: View>: View {
       Button("Open") { store.open(tile) }
     } else if tile.isHidden {
       Button("Show") { store.unhide(tile) }
+      Button("Hide Others") { store.hideOthers(except: tile) }
     } else {
       Button("Hide") { store.hide(tile) }
+      Button("Hide Others") { store.hideOthers(except: tile) }
     }
     if tile.canQuit { QuitItem(store: store, tile: tile) }
   }
@@ -477,6 +523,32 @@ private struct QuitItem: View {
     } else {
       Button("Quit") { store.quit(tile) }
     }
+  }
+}
+
+/// A macOS-style floating name pill centered above the hovered dock icon.
+private struct DockHoverLabel: View {
+  let title: String
+  let theme: DockTheme
+
+  var body: some View {
+    Text(title)
+      .font(.system(size: 12, weight: .medium))
+      .foregroundStyle(theme.label)
+      .lineLimit(1)
+      .truncationMode(.tail)
+      .frame(maxWidth: 220)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(
+        Capsule(style: .continuous)
+          .fill(theme.background?.opacity(0.94) ?? Color(nsColor: .windowBackgroundColor).opacity(0.92))
+      )
+      .overlay(
+        Capsule(style: .continuous)
+          .strokeBorder(theme.border.opacity(0.85), lineWidth: 1)
+      )
+      .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
   }
 }
 

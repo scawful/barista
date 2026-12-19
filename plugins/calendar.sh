@@ -11,8 +11,16 @@ SKETCHYBAR_BIN="${BARISTA_SKETCHYBAR_BIN:-${SKETCHYBAR_BIN:-$(command -v sketchy
 [ -n "$SKETCHYBAR_BIN" ] || SKETCHYBAR_BIN="/opt/homebrew/bin/sketchybar"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_DIR="${BARISTA_CONFIG_DIR:-$ROOT_DIR}"
-TASK_PROVIDER="${BARISTA_TASK_PROVIDER:-relay}"
 TASK_SOURCES="${BARISTA_CALENDAR_TASK_SOURCES:-${BARISTA_TASK_SOURCES:-}}"
+if [ -n "${BARISTA_TASK_PROVIDER:-}" ]; then
+  TASK_PROVIDER="$BARISTA_TASK_PROVIDER"
+elif [ -n "$TASK_SOURCES" ]; then
+  TASK_PROVIDER="files"
+elif [ -r "$HOME/Library/Application Support/Relay/library.json" ]; then
+  TASK_PROVIDER="relay"
+else
+  TASK_PROVIDER="files"
+fi
 SYSHELP_BIN="${BARISTA_SYSHELP_BIN:-syshelp}"
 TASK_SNAPSHOT_SCRIPT="${BARISTA_TASK_SNAPSHOT_SCRIPT:-$CONFIG_DIR/scripts/task_snapshot.py}"
 TASK_CACHE_DIR="${BARISTA_TASK_CACHE_DIR:-$CONFIG_DIR/cache/task_focus}"

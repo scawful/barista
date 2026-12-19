@@ -332,6 +332,85 @@ def load_syshelp(binary: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]
     return tasks, sources
 
 
+def default_relay_library_path() -> Path:
+    env_path = os.environ.get("BARISTA_RELAY_LIBRARY_PATH")
+    if env_path:
+        return Path(env_path).expanduser()
+    return Path.home() / "Library" / "Application Support" / "Relay" / "library.json"
+
+
+def load_relay(library_path_value: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load open tasks from Relay's live library.json (ADHD single-spine provider)."""
+    library_path = (
+        Path(library_path_value).expanduser()
+        if library_path_value
+        else default_relay_library_path()
+    )
+    canonical = canonical_path(str(library_path))
+    tasks: list[dict[str, Any]] = []
+    if not library_path.is_file():
+        return tasks, [
+            {
+                "path": canonical,
+                "exists": False,
+                "format": "relay",
+                "task_count": 0,
+            }
+        ]
+    try:
+        payload = json.loads(library_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return tasks, [
+            {
+                "path": canonical,
+                "exists": True,
+                "format": "relay",
+                "task_count": 0,
+                "error": str(error),
+            }
+        ]
+
+    projects = payload.get("projects") if isinstance(payload, dict) else []
+    if not isinstance(projects, list):
+        projects = []
+    ordinal = 0
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        proj_name = str(proj.get("name") or "Relay").strip()
+        for raw_task in proj.get("inboxTasks") or []:
+            if not isinstance(raw_task, dict):
+                continue
+            ordinal += 1
+            title = str(raw_task.get("title") or "").strip()
+            if not title:
+                continue
+            completed = bool(raw_task.get("completed", False))
+            has_due = raw_task.get("due") is not None
+            has_run = bool(raw_task.get("runID"))
+            if completed:
+                state = "DONE"
+            elif has_run:
+                state = "WAITING"
+            elif has_due:
+                state = "ACTIVE"
+            else:
+                state = "NEXT"
+            display_title = f"[{proj_name}] {title}" if proj_name.lower() != "personal" else title
+            task = make_task(canonical, ordinal, proj_name, state, display_title)
+            if task:
+                tasks.append(task)
+
+    return tasks, [
+        {
+            "path": canonical,
+            "exists": True,
+            "format": "relay",
+            "task_count": len(tasks),
+        }
+    ]
+
+
 def count_tasks(tasks: list[dict[str, Any]]) -> dict[str, int]:
     counts = {
         "total": len(tasks),
@@ -528,6 +607,83 @@ def atomic_write(path_value: str, content: str) -> None:
         raise
 
 
+def load_afs_pickup(afs_bin: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load read-only native AFS tasks, open handoffs, and pickup queue via `afs pickup --json`."""
+    candidates = [
+        afs_bin,
+        os.environ.get("BARISTA_AFS_PYTHON"),
+        str(Path.home() / "src" / "lab" / "afs" / ".venv" / "bin" / "python"),
+    ]
+    py = next((c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+    if not py:
+        raise SnapshotError("AFS python runtime not found for afs-pickup provider")
+    afs_src = str(Path.home() / "src" / "lab" / "afs" / "src")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = afs_src + (f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else "")
+    proc = subprocess.run(
+        [py, "-m", "afs.cli", "pickup", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=env,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SnapshotError(f"afs pickup failed: {proc.stderr.strip()[:200]}")
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise SnapshotError(f"invalid afs pickup JSON: {exc}") from exc
+
+    tasks: list[dict[str, Any]] = []
+    idx = 1
+    for item in payload.get("open_tasks", []):
+        task = make_task(
+            str(item.get("source") or "afs:tasks"),
+            idx,
+            str(item.get("section") or "AFS"),
+            str(item.get("state") or "TODO"),
+            str(item.get("title") or ""),
+        )
+        if task:
+            tasks.append(task)
+            idx += 1
+    for h in payload.get("open_handoffs", []):
+        prefix = "[Handoff · unacked] " if h.get("unacked") else "[Handoff] "
+        task = make_task(
+            f"afs:handoff:{h.get('stream_id', '')}",
+            idx,
+            "AFS Handoffs",
+            "NEXT" if h.get("unacked") else "WAITING",
+            prefix + str(h.get("title") or h.get("stream_id") or ""),
+        )
+        if task:
+            tasks.append(task)
+            idx += 1
+    for req in payload.get("queue_requests", []):
+        task = make_task(
+            str(payload.get("inbox_path") or "afs:pickup"),
+            idx,
+            "AFS Pickup (read-only)",
+            "WAITING",
+            f"[{req.get('repo', '')}] {req.get('request_id', '')}: {req.get('summary', '')}",
+        )
+        if task:
+            tasks.append(task)
+            idx += 1
+
+    sources = [
+        {
+            "path": str(payload.get("inbox_path") or "afs:pickup"),
+            "format": "afs-pickup",
+            "exists": bool(payload.get("inbox_present")),
+            "readable": True,
+            "task_count": len(tasks),
+        }
+    ]
+    return tasks, sources
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -544,9 +700,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--provider",
-        choices=("files", "syshelp"),
+        choices=("files", "syshelp", "relay", "afs-pickup"),
         default="files",
-        help="Snapshot provider; syshelp is never selected automatically",
+        help="Snapshot provider; relay reads live Relay library.json, afs-pickup reads AFS tasks/handoffs/pickup",
+    )
+    parser.add_argument(
+        "--relay-library",
+        default=os.environ.get("BARISTA_RELAY_LIBRARY_PATH"),
+        help="Optional path to Relay library.json for the relay provider",
     )
     parser.add_argument(
         "--output",
@@ -591,6 +752,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.provider == "syshelp":
             tasks, sources = load_syshelp(args.syshelp_bin)
+        elif args.provider == "relay":
+            tasks, sources = load_relay(args.relay_library)
+        elif args.provider == "afs-pickup":
+            tasks, sources = load_afs_pickup()
         else:
             tasks, sources = load_files(source_paths)
         snapshot = build_snapshot(args.provider, tasks, sources)
